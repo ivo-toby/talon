@@ -65,9 +65,15 @@ adopted).
   dots, ≤ 128 chars), not replaced; an empty result becomes `attachment-<n>`.
 - **Voice runs** never send attachments.
 
-## Not yet decided / follow-ups
+- **The final reply carries no files.** A run answers with a file by calling
+  `channel_send` (no `externalChatId`, so it lands in the current
+  conversation) and then responding `NO_REPLY`. Parsing attachment directives
+  out of the final text was rejected: text the agent merely quotes (an email,
+  a web page) could then trigger an upload the agent never decided on, while
+  a tool call is always an explicit, capability-checked decision.
 
-- A run's final reply (`RunDelivery`) carrying attachments without a tool call.
+## Follow-ups
+
 - Reading an agent's own outbound artifacts back (an `artifacts` table).
 
 ## Connector notes
