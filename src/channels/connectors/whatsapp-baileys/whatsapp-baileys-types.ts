@@ -62,6 +62,15 @@ export interface WhatsAppBaileysConfig {
    */
   triggerMatch?: 'start' | 'anywhere';
   /**
+   * Whether direct (1:1) messages must contain one of the `triggerWords`
+   * (at the start, or anywhere with `triggerMatch: anywhere`).
+   * Defaults to true. Set to false to answer every direct message from an
+   * allowed sender while groups still need to address the bot; a leading
+   * trigger word is still stripped. Has no effect without `triggerWords`
+   * (direct messages then always pass) and none in self-chat mode.
+   */
+  requireTriggerInDirectChats?: boolean;
+  /**
    * Allow messages from WhatsApp group chats (JIDs ending in @g.us).
    * In group chats the bot only responds when its account is @mentioned,
    * when a message starts with one of the configured triggerWords, or when a

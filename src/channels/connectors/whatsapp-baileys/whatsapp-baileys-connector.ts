@@ -718,7 +718,24 @@ export class WhatsAppBaileysConnector implements ChannelConnector {
     } else if (triggerWords && triggerWords.length > 0) {
       // ── Trigger word filter (direct and self-chat) ──────────────────
       const content = matchTriggerWord(text, triggerWords, triggerMatch);
-      if (content === null) {
+      if (content !== null) {
+        // A leading trigger word and the whitespace after it are stripped.
+        text = content;
+        // Trigger word only and no media slot: nothing to deliver. A media
+        // message whose caption was trigger-only still proceeds as image-only.
+        if (!text && selection.images.length === 0) return;
+      } else if (!selfChat && this.config.requireTriggerInDirectChats === false) {
+        // requireTriggerInDirectChats: false — every direct message from an
+        // allowed sender addresses the bot. Groups never reach this branch
+        // and self-chat keeps the filter, so notes-to-self stay quiet.
+        if (text === '' && selection.images.length === 0) {
+          this.logger.debug(
+            { channelName: this.name, jid, messageType: Object.keys(msg.message)[0] },
+            'whatsapp-baileys: skipping non-text message',
+          );
+          return;
+        }
+      } else {
         this.logger.debug(
           { channelName: this.name, jid },
           'whatsapp-baileys: no trigger word matched, dropping',
@@ -726,11 +743,6 @@ export class WhatsAppBaileysConnector implements ChannelConnector {
         // Authorization failed BEFORE any media request: no download happens.
         return;
       }
-      // A leading trigger word and the whitespace after it are stripped.
-      text = content;
-      // Trigger word only and no media slot: nothing to deliver. A media
-      // message whose caption was trigger-only still proceeds as image-only.
-      if (!text && selection.images.length === 0) return;
     } else if (text === '' && selection.images.length === 0) {
       // No caption and no media content type: keep the legacy behavior for
       // video/audio/location/etc. (dropped, logged, never downloaded).

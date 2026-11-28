@@ -163,6 +163,7 @@ channels:
 | `selfChat` | Optional self-chat mode. Default: `false` |
 | `triggerWords` | Optional case-insensitive prefixes that must start the message |
 | `triggerMatch` | Where a trigger word may appear: `start` (default) or `anywhere` in the message, as a whole word. A leading trigger word is stripped; one found mid-message is kept |
+| `requireTriggerInDirectChats` | Whether direct (1:1) messages must contain a trigger word (see `triggerMatch`). Default: `true`. Set `false` to answer every direct message from an allowed sender while groups still need to address the bot. No effect in self-chat mode |
 | `allowGroupChats` | Answer in group chats (dedicated number only). Default: `false` |
 | `requireMention` | Whether a group message must address the bot (an @mention of its account, a trigger word, or a reply to one of its messages). Default: `true`. Set `false` to answer every message in its groups |
 | `replyToTrigger` | When an answer quotes the message that triggered it: `groups` (default), `always`, or `never` |

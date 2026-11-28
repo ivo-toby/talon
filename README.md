@@ -899,6 +899,8 @@ Useful in self-chat mode (so not every note-to-self triggers the bot) or with a 
 
 Add `triggerMatch: anywhere` to also accept a trigger word elsewhere in the message, as a whole word: `hey Talon, what's the weather?` is processed, `my talons are sharp` is not. A trigger word found mid-message stays in the text, so the sentence reaches the agent unchanged; a leading one is still stripped. The default, `start`, keeps the prefix-only behaviour.
 
+With a dedicated number in groups, the same `triggerWords` also apply to direct chats. Add `requireTriggerInDirectChats: false` to answer every direct message from an allowed sender, while group messages still have to address the bot. A leading trigger word is still stripped. Self-chat mode is not affected.
+
 #### Group Chats
 
 Off by default. With `allowGroupChats: true` (dedicated number only) the bot answers a group message that:

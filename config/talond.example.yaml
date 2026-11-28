@@ -58,6 +58,7 @@ channels:
   #       - '96490886312027'            # Use sender ID from logs (phone number or LID)
   #     # allowGroupChats: true          # answer @mentions, trigger words and replies to the bot in groups
   #     # requireMention: false          # answer every group message (default: true)
+  #     # requireTriggerInDirectChats: false  # answer every direct message without a trigger word
   #
   # Self-chat (personal number):
   # - type: whatsappBaileys

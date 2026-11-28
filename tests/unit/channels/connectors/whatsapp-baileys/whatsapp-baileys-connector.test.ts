@@ -969,6 +969,155 @@ describe('WhatsAppBaileysConnector', () => {
   });
 
   // -------------------------------------------------------------------------
+  // requireTriggerInDirectChats
+  // -------------------------------------------------------------------------
+
+  describe('requireTriggerInDirectChats', () => {
+    function collect(config: WhatsAppBaileysConfig): {
+      c: WhatsAppBaileysConnector;
+      received: InboundEvent[];
+    } {
+      const c = makeConnector(config);
+      const received: InboundEvent[] = [];
+      c.onMessage(async (event) => { received.push(event); });
+      return { c, received };
+    }
+
+    it('still requires a trigger word in direct chats by default', async () => {
+      const { c, received } = collect({ triggerWords: ['@Talon'] });
+
+      await handle(c, makeMsg({ text: 'how are you' }));
+
+      expect(received).toHaveLength(0);
+    });
+
+    it('answers every direct message when set to false', async () => {
+      const { c, received } = collect({
+        triggerWords: ['@Talon'],
+        requireTriggerInDirectChats: false,
+      });
+
+      await handle(c, makeMsg({ text: 'how are you' }));
+
+      expect(received).toHaveLength(1);
+      expect(received[0].content).toBe('how are you');
+    });
+
+    it('still strips a leading trigger word in direct chats', async () => {
+      const { c, received } = collect({
+        triggerWords: ['@Talon'],
+        requireTriggerInDirectChats: false,
+      });
+
+      await handle(c, makeMsg({ text: '@Talon how are you' }));
+
+      expect(received[0].content).toBe('how are you');
+    });
+
+    it('still drops a trigger-word-only direct message', async () => {
+      const { c, received } = collect({
+        triggerWords: ['@Talon'],
+        requireTriggerInDirectChats: false,
+      });
+
+      await handle(c, makeMsg({ text: '@Talon' }));
+
+      expect(received).toHaveLength(0);
+    });
+
+    it('still enforces allowedSenders', async () => {
+      const { c, received } = collect({
+        triggerWords: ['@Talon'],
+        requireTriggerInDirectChats: false,
+        allowedSenders: ['31612345678'],
+      });
+
+      await handle(c, makeMsg({ remoteJid: '447700900000@s.whatsapp.net', text: 'hi' }));
+
+      expect(received).toHaveLength(0);
+    });
+
+    it('still drops a non-text direct message', async () => {
+      const { c, received } = collect({
+        triggerWords: ['@Talon'],
+        requireTriggerInDirectChats: false,
+      });
+
+      await handle(c, makeMsg({ messageType: 'videoMessage' }));
+
+      expect(received).toHaveLength(0);
+    });
+
+    it('does not change group chats', async () => {
+      const { c, received } = collect({
+        allowGroupChats: true,
+        triggerWords: ['@Talon'],
+        requireTriggerInDirectChats: false,
+      });
+      setSelfIds(c, '31624544584:49@s.whatsapp.net', '96490886312027:49@lid');
+
+      await handle(c, {
+        key: {
+          fromMe: false,
+          remoteJid: '120363001234567890@g.us',
+          participant: '31612345678@s.whatsapp.net',
+          id: 'grp-dm-option',
+        },
+        message: { conversation: 'just chatting' },
+        messageTimestamp: 1700000000,
+      });
+
+      expect(received).toHaveLength(0);
+    });
+
+    it('combines with triggerMatch: anywhere', async () => {
+      const { c, received } = collect({
+        triggerWords: ['Talon'],
+        triggerMatch: 'anywhere',
+        requireTriggerInDirectChats: false,
+      });
+
+      await handle(c, makeMsg({ id: 'm-1', text: 'Talon what is on today?' }));
+      await handle(c, makeMsg({ id: 'm-2', text: 'thanks Talon' }));
+      await handle(c, makeMsg({ id: 'm-3', text: 'no trigger at all' }));
+
+      expect(received.map((e) => e.content)).toEqual([
+        'what is on today?',
+        'thanks Talon',
+        'no trigger at all',
+      ]);
+    });
+
+    it('self-chat still needs a trigger word with triggerMatch: anywhere', async () => {
+      const { c, received } = collect({
+        selfChat: true,
+        triggerWords: ['Talon'],
+        triggerMatch: 'anywhere',
+        requireTriggerInDirectChats: false,
+      });
+      setSelfIds(c, '31612345678:5@s.whatsapp.net');
+
+      await handle(c, makeMsg({ fromMe: true, remoteJid: '31612345678@s.whatsapp.net', id: 's-1', text: 'note to self' }));
+      await handle(c, makeMsg({ fromMe: true, remoteJid: '31612345678@s.whatsapp.net', id: 's-2', text: 'ask Talon later' }));
+
+      expect(received.map((e) => e.content)).toEqual(['ask Talon later']);
+    });
+
+    it('does not change self-chat mode', async () => {
+      const { c, received } = collect({
+        selfChat: true,
+        triggerWords: ['@Talon'],
+        requireTriggerInDirectChats: false,
+      });
+      setSelfIds(c, '31612345678:5@s.whatsapp.net');
+
+      await handle(c, makeMsg({ fromMe: true, remoteJid: '31612345678@s.whatsapp.net', text: 'note to self' }));
+
+      expect(received).toHaveLength(0);
+    });
+  });
+
+  // -------------------------------------------------------------------------
   // Handler error resilience
   // -------------------------------------------------------------------------
 
