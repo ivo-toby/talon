@@ -255,7 +255,8 @@ agentRunner:
         # envPassthrough: [GH_TOKEN]
         #
         # Long-running limits for slow local models (wrapper process only;
-        # the persona's queryTimeoutMinutes stays the outer bound).
+        # the persona's queryTimeoutMinutes stays the outer bound). Provider
+        # options need a daemon restart; `talonctl reload` does not apply them.
         # requestIdleTimeoutSeconds: max silence waiting for response headers
         # or between streamed chunks (undici headersTimeout/bodyTimeout).
         # Default 1800; 0 = no limit; max 86400. Without it Node's 300 s

@@ -167,7 +167,8 @@ GROQ_API_KEY=gsk_...                           # name matches whatever you used 
   request may stay silent (response headers, or between streamed chunks)
   before it fails; raise it for slow local models. `commandTimeoutSeconds`
   (default 30) is the default timeout of the native `execute_command` tool;
-  agents can still pass `timeout` per call.
+  agents can still pass `timeout` per call. Restart the daemon after
+  changing provider options; a reload does not apply them.
 - For local Ollama on macOS Docker Desktop, use
   `http://host.docker.internal:11434/v1` (the special Docker DNS name).
   On Linux you may need `--network host` or `--add-host` instead.
