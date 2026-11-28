@@ -79,6 +79,10 @@ interface WrapperPayload {
    * specs/2026-04-20-tool-output-excerpting-stage1.md for rationale.
    */
   toolOutputCap?: number;
+  /** Idle limit (s) for HTTP response headers / body chunks in the wrapper; 0 = no limit. */
+  requestIdleTimeoutSeconds?: number;
+  /** Default timeout (s) for the wrapper's native execute_command tool. */
+  commandTimeoutSeconds?: number;
 }
 
 /** NDJSON event shape emitted by the wrapper CLI. */
@@ -592,6 +596,12 @@ export class OpenAiCompatibleProvider implements AgentProvider {
       ...(options.outputFilePath ? { outputFilePath: options.outputFilePath } : {}),
       ...(this.readNumericOption('toolOutputCap') !== undefined
         ? { toolOutputCap: this.readNumericOption('toolOutputCap') }
+        : {}),
+      ...(this.readNumericOption('requestIdleTimeoutSeconds') !== undefined
+        ? { requestIdleTimeoutSeconds: this.readNumericOption('requestIdleTimeoutSeconds') }
+        : {}),
+      ...(this.readNumericOption('commandTimeoutSeconds') !== undefined
+        ? { commandTimeoutSeconds: this.readNumericOption('commandTimeoutSeconds') }
         : {}),
     };
 
