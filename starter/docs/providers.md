@@ -163,6 +163,11 @@ GROQ_API_KEY=gsk_...                           # name matches whatever you used 
 - `toolOutputCap` caps a single tool result's size before it enters the
   agent's message history. Recommended for small-window models. Set to
   `0` to disable.
+- `requestIdleTimeoutSeconds` (default 1800, `0` = no limit) is how long a
+  request may stay silent (response headers, or between streamed chunks)
+  before it fails; raise it for slow local models. `commandTimeoutSeconds`
+  (default 30) is the default timeout of the native `execute_command` tool;
+  agents can still pass `timeout` per call.
 - For local Ollama on macOS Docker Desktop, use
   `http://host.docker.internal:11434/v1` (the special Docker DNS name).
   On Linux you may need `--network host` or `--add-host` instead.
