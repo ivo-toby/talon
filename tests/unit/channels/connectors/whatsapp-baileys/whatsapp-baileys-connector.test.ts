@@ -895,6 +895,80 @@ describe('WhatsAppBaileysConnector', () => {
   });
 
   // -------------------------------------------------------------------------
+  // triggerMatch: anywhere
+  // -------------------------------------------------------------------------
+
+  describe('triggerMatch: anywhere', () => {
+    it('accepts a mid-message trigger word in a direct chat and keeps the text', async () => {
+      const c = makeConnector({ triggerWords: ['Talon'], triggerMatch: 'anywhere' });
+      const received: InboundEvent[] = [];
+      c.onMessage(async (event) => { received.push(event); });
+
+      await handle(c, makeMsg({ text: 'hey Talon, what is on today?' }));
+
+      expect(received).toHaveLength(1);
+      expect(received[0].content).toBe('hey Talon, what is on today?');
+    });
+
+    it('still strips a leading trigger word', async () => {
+      const c = makeConnector({ triggerWords: ['Talon'], triggerMatch: 'anywhere' });
+      const received: InboundEvent[] = [];
+      c.onMessage(async (event) => { received.push(event); });
+
+      await handle(c, makeMsg({ text: 'Talon what is on today?' }));
+
+      expect(received[0].content).toBe('what is on today?');
+    });
+
+    it('does not match part of a word', async () => {
+      const c = makeConnector({ triggerWords: ['Talon'], triggerMatch: 'anywhere' });
+      const received: InboundEvent[] = [];
+      c.onMessage(async (event) => { received.push(event); });
+
+      await handle(c, makeMsg({ text: 'my talons are sharp' }));
+
+      expect(received).toHaveLength(0);
+    });
+
+    it('accepts a mid-message trigger word in a group chat', async () => {
+      const c = makeConnector({
+        allowGroupChats: true,
+        triggerWords: ['Talon'],
+        triggerMatch: 'anywhere',
+      });
+      setSelfIds(c, '31624544584:49@s.whatsapp.net', '96490886312027:49@lid');
+      const received: InboundEvent[] = [];
+      c.onMessage(async (event) => { received.push(event); });
+
+      const groupMsg = (text: string): unknown => ({
+        key: {
+          fromMe: false,
+          remoteJid: '120363001234567890@g.us',
+          participant: '31612345678@s.whatsapp.net',
+          id: 'grp-anywhere',
+        },
+        message: { conversation: text },
+        messageTimestamp: 1700000000,
+      });
+      await handle(c, groupMsg('can talon check the lights?'));
+      await handle(c, groupMsg('just chatting'));
+
+      expect(received).toHaveLength(1);
+      expect(received[0].content).toBe('can talon check the lights?');
+    });
+
+    it('defaults to start: a mid-message trigger word is ignored', async () => {
+      const c = makeConnector({ triggerWords: ['Talon'] });
+      const received: InboundEvent[] = [];
+      c.onMessage(async (event) => { received.push(event); });
+
+      await handle(c, makeMsg({ text: 'hey Talon, what is on today?' }));
+
+      expect(received).toHaveLength(0);
+    });
+  });
+
+  // -------------------------------------------------------------------------
   // Handler error resilience
   // -------------------------------------------------------------------------
 

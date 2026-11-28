@@ -69,7 +69,11 @@ import {
   extractReaction,
 } from './whatsapp-baileys-replies.js';
 import { isBaileysInternalRejection } from './whatsapp-baileys-rejection-matcher.js';
-import { extractMentionedJids, resolveGroupContent } from './whatsapp-baileys-addressing.js';
+import {
+  extractMentionedJids,
+  matchTriggerWord,
+  resolveGroupContent,
+} from './whatsapp-baileys-addressing.js';
 
 /**
  * Baileys socket type. Type-only import: erased at compile time, so Baileys
@@ -177,6 +181,13 @@ export class WhatsAppBaileysConnector implements ChannelConnector {
       this.logger.warn(
         { channelName: this.name },
         'whatsapp-baileys requireMention is false without allowedSenders: the bot answers every message from anyone in every group it is in',
+      );
+    }
+    const triggerMatch: unknown = this.config.triggerMatch;
+    if (triggerMatch !== undefined && triggerMatch !== 'start' && triggerMatch !== 'anywhere') {
+      this.logger.warn(
+        { channelName: this.name, triggerMatch },
+        "whatsapp-baileys triggerMatch must be 'start' or 'anywhere'; using 'start'",
       );
     }
 
@@ -682,6 +693,7 @@ export class WhatsAppBaileysConnector implements ChannelConnector {
     // from Talon's account — unless requireMention is false. Self-chat
     // threads are never groups, so they keep the trigger-word filter below.
     const triggerWords = this.config.triggerWords;
+    const triggerMatch = this.config.triggerMatch === 'anywhere' ? 'anywhere' : 'start';
     if (!selfChat && jid.endsWith('@g.us')) {
       const content = resolveGroupContent({
         text,
@@ -689,6 +701,7 @@ export class WhatsAppBaileysConnector implements ChannelConnector {
         ...(replyTo?.senderId !== undefined ? { quotedSenderId: replyTo.senderId } : {}),
         selfIds: this.selfIds,
         triggerWords: triggerWords ?? [],
+        triggerMatch,
         requireMention: this.config.requireMention !== false,
       });
       if (content === null) {
@@ -704,9 +717,8 @@ export class WhatsAppBaileysConnector implements ChannelConnector {
       if (!text && selection.images.length === 0) return;
     } else if (triggerWords && triggerWords.length > 0) {
       // ── Trigger word filter (direct and self-chat) ──────────────────
-      const lower = text.toLowerCase();
-      const matched = triggerWords.find((tw) => lower.startsWith(tw.toLowerCase()));
-      if (!matched) {
+      const content = matchTriggerWord(text, triggerWords, triggerMatch);
+      if (content === null) {
         this.logger.debug(
           { channelName: this.name, jid },
           'whatsapp-baileys: no trigger word matched, dropping',
@@ -714,8 +726,8 @@ export class WhatsAppBaileysConnector implements ChannelConnector {
         // Authorization failed BEFORE any media request: no download happens.
         return;
       }
-      // Strip the trigger word and any leading whitespace after it.
-      text = text.slice(matched.length).trimStart();
+      // A leading trigger word and the whitespace after it are stripped.
+      text = content;
       // Trigger word only and no media slot: nothing to deliver. A media
       // message whose caption was trigger-only still proceeds as image-only.
       if (!text && selection.images.length === 0) return;

@@ -897,6 +897,8 @@ Set `selfChat: true` to use your personal WhatsApp number. The bot only listens 
 
 Useful in self-chat mode (so not every note-to-self triggers the bot) or with a dedicated number in group-like scenarios. When omitted or empty, all direct and self-chat messages pass through.
 
+Add `triggerMatch: anywhere` to also accept a trigger word elsewhere in the message, as a whole word: `hey Talon, what's the weather?` is processed, `my talons are sharp` is not. A trigger word found mid-message stays in the text, so the sentence reaches the agent unchanged; a leading one is still stripped. The default, `start`, keeps the prefix-only behaviour.
+
 #### Group Chats
 
 Off by default. With `allowGroupChats: true` (dedicated number only) the bot answers a group message that:

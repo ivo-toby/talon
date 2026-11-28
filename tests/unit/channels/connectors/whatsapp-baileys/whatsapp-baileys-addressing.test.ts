@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   bareJid,
   extractMentionedJids,
+  matchTriggerWord,
   resolveGroupContent,
   type GroupAddressingInput,
 } from '../../../../../src/channels/connectors/whatsapp-baileys/whatsapp-baileys-addressing.js';
@@ -11,6 +12,7 @@ const base: GroupAddressingInput = {
   mentionedJids: [],
   selfIds: new Set(['31624544584', '96490886312027']),
   triggerWords: ['@Talon'],
+  triggerMatch: 'start',
   requireMention: true,
 };
 
@@ -139,5 +141,58 @@ describe('resolveGroupContent', () => {
         mentionedJids: ['96490886312027@lid'],
       }),
     ).toBe('hi');
+  });
+});
+
+describe('matchTriggerWord', () => {
+  it('strips a leading trigger word in both modes', () => {
+    expect(matchTriggerWord('Talon, what time is it?', ['Talon'], 'start')).toBe(
+      ', what time is it?',
+    );
+    expect(matchTriggerWord('talon what time is it?', ['Talon'], 'anywhere')).toBe(
+      'what time is it?',
+    );
+  });
+
+  it('keeps the legacy prefix test in start mode', () => {
+    expect(matchTriggerWord('hey talon how are you', ['Talon'], 'start')).toBeNull();
+    expect(matchTriggerWord('anything', [''], 'start')).toBe('anything');
+  });
+
+  it('matches a whole word anywhere and keeps the text intact', () => {
+    expect(matchTriggerWord('hey Talon, how are you?', ['Talon'], 'anywhere')).toBe(
+      'hey Talon, how are you?',
+    );
+    expect(matchTriggerWord('thanks talon', ['Talon'], 'anywhere')).toBe('thanks talon');
+  });
+
+  it('does not match part of a word in anywhere mode', () => {
+    expect(matchTriggerWord('my talons are sharp', ['Talon'], 'anywhere')).toBeNull();
+    expect(matchTriggerWord('mail me at x@talon.example', ['@Talon'], 'anywhere')).toBeNull();
+  });
+
+  it('matches a non-Latin or @-prefixed trigger word anywhere', () => {
+    expect(matchTriggerWord('ok @Talon do it', ['@Talon'], 'anywhere')).toBe('ok @Talon do it');
+    expect(matchTriggerWord('скажи Талон привет', ['Талон'], 'anywhere')).toBe(
+      'скажи Талон привет',
+    );
+  });
+
+  it('matches nothing without trigger words', () => {
+    expect(matchTriggerWord('hello', [], 'anywhere')).toBeNull();
+  });
+});
+
+describe('resolveGroupContent with triggerMatch: anywhere', () => {
+  it('addresses the bot on a mid-message trigger word', () => {
+    expect(
+      resolveGroupContent({ ...base, triggerMatch: 'anywhere', text: 'can @Talon check this' }),
+    ).toBe('can @Talon check this');
+  });
+
+  it('still drops a message without any trigger', () => {
+    expect(
+      resolveGroupContent({ ...base, triggerMatch: 'anywhere', text: 'just chatting' }),
+    ).toBeNull();
   });
 });

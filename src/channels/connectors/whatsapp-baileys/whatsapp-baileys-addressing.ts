@@ -45,6 +45,42 @@ export function extractMentionedJids(content: Record<string, unknown> | undefine
   return [];
 }
 
+/** Where a trigger word may appear in a message. */
+export type TriggerMatch = 'start' | 'anywhere';
+
+/** Case-insensitive whole-word match; also works for words like '@Talon'. */
+function wholeWordRegExp(word: string): RegExp {
+  return new RegExp(`(?<![\\p{L}\\p{N}_])${escapeRegExp(word)}(?![\\p{L}\\p{N}_])`, 'iu');
+}
+
+/**
+ * The content to hand to the agent when `text` contains a trigger word, or
+ * null when it does not.
+ *
+ * A trigger word at the start is matched as a case-insensitive prefix and
+ * stripped, exactly as before. With `triggerMatch: 'anywhere'` a trigger word
+ * elsewhere in the message also matches, as a whole word, and the text is
+ * left intact: "thanks Talon, and can you…" reads naturally to the agent,
+ * while cutting the word out mid-sentence would mangle it.
+ */
+export function matchTriggerWord(
+  text: string,
+  triggerWords: readonly string[],
+  triggerMatch: TriggerMatch,
+): string | null {
+  const lower = text.toLowerCase();
+  // Same prefix test as before this option existed (and as on Telegram).
+  const leading = triggerWords.find((tw) => lower.startsWith(tw.toLowerCase()));
+  if (leading !== undefined) {
+    return text.slice(leading.length).trimStart();
+  }
+  if (triggerMatch === 'anywhere') {
+    const found = triggerWords.some((tw) => tw !== '' && wholeWordRegExp(tw).test(text));
+    if (found) return text;
+  }
+  return null;
+}
+
 export interface GroupAddressingInput {
   /** Message text or media caption. */
   text: string;
@@ -54,8 +90,10 @@ export interface GroupAddressingInput {
   quotedSenderId?: string;
   /** Bare IDs of Talon's own account: phone number and LID. */
   selfIds: ReadonlySet<string>;
-  /** Configured trigger words (case-insensitive prefixes). */
+  /** Configured trigger words (case-insensitive). */
   triggerWords: readonly string[];
+  /** Where a trigger word may appear; see {@link matchTriggerWord}. */
+  triggerMatch: TriggerMatch;
   /** Whether a group message must address Talon. */
   requireMention: boolean;
 }
@@ -66,8 +104,8 @@ export interface GroupAddressingInput {
  * mention or trigger word was the whole text (an image may still proceed).
  *
  * Checked in Telegram's order: an @mention of Talon's account (its `@<id>`
- * token is stripped), a leading trigger word (stripped), a quoted reply to a
- * message from Talon's account, then `requireMention: false`.
+ * token is stripped), a trigger word (see {@link matchTriggerWord}), a quoted
+ * reply to a message from Talon's account, then `requireMention: false`.
  */
 export function resolveGroupContent(input: GroupAddressingInput): string | null {
   const { text, selfIds } = input;
@@ -83,10 +121,9 @@ export function resolveGroupContent(input: GroupAddressingInput): string | null 
     return stripped.replace(/[ \t]{2,}/g, ' ').trim();
   }
 
-  const lower = text.toLowerCase();
-  const matched = input.triggerWords.find((tw) => tw !== '' && lower.startsWith(tw.toLowerCase()));
-  if (matched !== undefined) {
-    return text.slice(matched.length).trimStart();
+  const triggered = matchTriggerWord(text, input.triggerWords, input.triggerMatch);
+  if (triggered !== null) {
+    return triggered;
   }
 
   if (input.quotedSenderId !== undefined && selfIds.has(bareJid(input.quotedSenderId))) {

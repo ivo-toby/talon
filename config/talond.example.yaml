@@ -67,6 +67,7 @@ channels:
   #     authDir: './baileys-auth'
   #     selfChat: true                   # Listen only to your "Message Yourself" thread
   #     triggerWords: ['@Talon']         # Optional — require trigger word to activate
+  #     # triggerMatch: anywhere         # also accept the trigger word mid-message (default: start)
 
   # --- Multi-connector example (multiple Slack bots in one workspace) ---
   # Each entry creates an independent bot with its own credentials.

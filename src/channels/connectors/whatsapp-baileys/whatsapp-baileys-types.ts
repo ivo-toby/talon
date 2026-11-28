@@ -45,13 +45,22 @@ export interface WhatsAppBaileysConfig {
   selfChat?: boolean;
   /**
    * Optional list of trigger words that must appear at the start of a message
-   * for it to be processed (case-insensitive). The trigger word is stripped
-   * before the message reaches the agent. Example: ['@Talon', '@Bot'].
+   * (or anywhere, see `triggerMatch`) for it to be processed
+   * (case-insensitive). A leading trigger word is stripped before the message
+   * reaches the agent. Example: ['@Talon', '@Bot'].
    * When empty or omitted, direct and self-chat messages pass through without
    * filtering. In group chats a trigger word is one of the ways to address
    * the bot; see `allowGroupChats`.
    */
   triggerWords?: string[];
+  /**
+   * Where a trigger word may appear: `start` (default) or `anywhere`. With
+   * `anywhere` a trigger word elsewhere in the message also matches, as a
+   * whole word ("hey Talon, …" but not "Talons"), and the message is passed
+   * on unchanged; a leading trigger word is still stripped. Applies to direct,
+   * self-chat and group messages.
+   */
+  triggerMatch?: 'start' | 'anywhere';
   /**
    * Allow messages from WhatsApp group chats (JIDs ending in @g.us).
    * In group chats the bot only responds when its account is @mentioned,
