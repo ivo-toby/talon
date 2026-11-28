@@ -192,6 +192,8 @@ export interface ImapClient {
 export interface SmtpSendOptions {
   /** Recipient email address. */
   to: string;
+  /** MIME attachments (bytes already validated by the host). */
+  attachments?: Array<{ filename: string; content: Buffer; contentType: string }>;
   /** Email subject line. */
   subject: string;
   /** HTML body of the email. */

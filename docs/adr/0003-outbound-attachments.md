@@ -68,8 +68,7 @@ adopted).
 ## Not yet decided / follow-ups
 
 - A run's final reply (`RunDelivery`) carrying attachments without a tool call.
-- WhatsApp Baileys and Business, and email; each declares
-  `outboundAttachments` when implemented.
+- Reading an agent's own outbound artifacts back (an `artifacts` table).
 
 ## Connector notes
 
@@ -85,4 +84,14 @@ adopted).
 - **Discord:** one multipart Create Message per file (`payload_json` +
   `files[0]`) with the caption as content, reusing the 429 retry. 20 MB per
   file (the non-boosted default); a larger server limit is not assumed.
-- Reading an agent's own outbound artifacts back (an `artifacts` table).
+- **WhatsApp (Baileys and Cloud API):** JPEG and PNG up to 5 MB go as image
+  messages; everything else (GIF and WebP included, which WhatsApp treats as
+  animations and stickers) as documents, up to 100 MB. The Cloud API needs an
+  upload to `/{phone-number-id}/media` first, then a message referencing the
+  media ID; text types the Cloud API does not list (CSV, Markdown, JSON) are
+  declared `text/plain` with the original filename. The quote or reply
+  context goes on the first message only.
+- **Email:** one mail, every file a MIME part, captions listed (HTML-escaped)
+  under the body. SMTP servers have their own total-size limits, so when the
+  mail with files is refused the text is sent alone and every attachment is
+  reported failed. Email messages have no ledger IDs.

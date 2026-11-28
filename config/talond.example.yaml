@@ -631,8 +631,10 @@ images:
 # symlink resolution), the built-in denylist (system dirs, .ssh/.aws/.git,
 # .env, *.pem, id_* …, plus Talon's data dir and this config file), the size
 # caps and the MIME type sniffed from the bytes. Any refusal sends nothing.
-# Supported on Telegram, Slack (needs the files:write scope) and Discord (needs
-# Attach Files; 20 MB per file); other channels refuse with channel_unsupported.
+# Supported on Telegram, Slack (needs the files:write scope), Discord (needs
+# Attach Files; 20 MB per file), WhatsApp (both connectors; images up to 5 MB,
+# documents up to 100 MB) and email (MIME parts; text-only fallback when the
+# server refuses the mail). Terminal refuses with channel_unsupported.
 #
 attachments:
   outbound:

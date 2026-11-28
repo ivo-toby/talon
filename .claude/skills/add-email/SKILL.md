@@ -197,6 +197,10 @@ Email-specific behaviour, which differs sharply from chat channels:
   only image deadline is the shared 60-second normalization one (at most 3 attempts
   per Image) — plus ordinary IMAP polling latency, which is not an image budget.
 
+## Sending files (optional)
+
+Add `channel.attach` next to `channel.send:*` (`npx talonctl set-capabilities --persona <name> --add "channel.attach"`). The agent can then attach files from its thread's `artifacts/` directory (or any `attachments.outbound.allowedRoots`) to `channel_send`; they go out as MIME attachments on the reply, with captions listed under the body. Up to 20 MB per file. Many SMTP providers refuse mails over 20–25 MB in total. Talon then sends the text alone and tells the recipient which attachments did not arrive.
+
 ## Troubleshooting
 
 | Problem | Fix |

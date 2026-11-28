@@ -238,3 +238,7 @@ channels:
 - **Replies**: when a user quotes a message, the agent sees which one. `replyToTrigger` decides whether the bot's answer quotes the message that triggered it: in group chats only (`groups`, the default), everywhere (`always`), or not at all (`never`).
 - **Reactions from the bot**: add the `channel.react:*` capability to the persona (`npx talonctl set-capabilities --persona <name> --add "channel.react:*"`). The agent can then react with 👍 instead of writing "understood".
 - **Reactions from users**: a reaction on one of the bot's messages starts an agent run. It passes the same sender checks as a message but needs no trigger word. Set `inboundReactions: false` to turn this off.
+
+### Sending files
+
+Add `channel.attach` next to `channel.send:*` (`npx talonctl set-capabilities --persona <name> --add "channel.attach"`). The agent can then attach files from its thread's `artifacts/` directory (or any `attachments.outbound.allowedRoots`) to `channel_send`. JPEG and PNG up to 5 MB arrive as photos; everything else, including GIF and WebP, arrives as a document (up to 100 MB). Works on both Baileys and the Business Cloud API (which uploads the file to Meta first).

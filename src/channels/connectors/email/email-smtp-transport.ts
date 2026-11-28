@@ -61,6 +61,9 @@ export function createNodemailerTransport(config: EmailConfig): SmtpTransport {
           text: htmlToPlainText(options.html),
           inReplyTo: options.inReplyTo,
           references: options.references,
+          ...(options.attachments !== undefined && options.attachments.length > 0
+            ? { attachments: options.attachments }
+            : {}),
         });
         return ok(undefined);
       } catch (sendErr) {
