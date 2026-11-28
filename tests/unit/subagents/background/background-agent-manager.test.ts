@@ -7,6 +7,7 @@ import { BackgroundTaskRepository } from '../../../../src/core/database/reposito
 import { BackgroundAgentManager } from '../../../../src/subagents/background/background-agent-manager.js';
 import { BackgroundAgentError } from '../../../../src/core/errors/error-types.js';
 import { createVoiceObservationContext } from '../../../../src/observability/langfuse/voice-observation.js';
+import { HOST_TOOLS_MCP_CLIENT_TIMEOUT_MS } from '../../../../src/tools/tool-timeouts.js';
 
 function createTestDb(): Database.Database {
   const db = new Database(':memory:');
@@ -476,6 +477,20 @@ describe('BackgroundAgentManager', () => {
       }),
     });
     expect((mcpServers['__talond_host_tools'] as any).env).not.toHaveProperty('HOME');
+  });
+
+  it('gives the host-tools MCP server the long client timeout', async () => {
+    // Without it a Mastra-based background worker cuts every host tool at 60 s.
+    const manager = createManager();
+
+    await manager.spawn({ ...spawnInput, allowedMcpTools: ['channel_send'] });
+
+    const mcpServers = prepareBackgroundInvocation.mock.calls[0]?.[0]?.mcpServers as Record<
+      string,
+      any
+    >;
+    expect(mcpServers['__talond_host_tools'].timeoutMs).toBe(HOST_TOOLS_MCP_CLIENT_TIMEOUT_MS);
+    expect(mcpServers['__talond_host_tools'].timeoutMs).toBeGreaterThan(30 * 60 * 1000);
   });
 
   it('builds the append-system-prompt from persona and task context', async () => {

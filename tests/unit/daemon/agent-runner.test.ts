@@ -1318,6 +1318,12 @@ describe('AgentRunner', () => {
       const result = await runner.run(makeQueueItem());
 
       expect(result.isOk()).toBe(true);
+      // The canonical host-tools server handed to the provider carries the
+      // long MCP client timeout (Mastra would otherwise cut tools at 60 s).
+      const providerInput = sdkRun.mock.calls[0]![0] as {
+        mcpServers: Record<string, { timeoutMs?: number }>;
+      };
+      expect(providerInput.mcpServers.__talond_host_tools?.timeoutMs).toBe(1_865_000);
       expect(ctx.contextRoller.checkAndRotate).toHaveBeenCalledWith(
         'thread-001',
         'persona-001',
