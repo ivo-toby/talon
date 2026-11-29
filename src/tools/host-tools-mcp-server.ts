@@ -427,9 +427,10 @@ const TOOLS = [
         attachments: {
           type: 'array' as const,
           description:
-            'Optional files to attach (needs the channel.attach capability). Each item names an absolute host path; '
+            'Files to send with this message. This parameter is the only way to send a file: there is no separate attach tool, and naming a file in your reply sends nothing. '
+            + 'Needs the channel.attach permission. Each item names an absolute host path; '
             + 'by default only files in this thread\'s `artifacts/` directory (under your working directory) can be sent, plus any directories the operator allowed. '
-            + 'Write the file there first. Never pass file contents or base64. Images (PNG, JPEG, GIF, WebP) arrive as photos, everything else as a document; '
+            + 'Get the file there first (for a file made in execution_env: `download` to `artifacts/<name>` and use the returned destinationPath). Never pass file contents or base64. Images (PNG, JPEG, GIF, WebP) arrive as photos, everything else as a document; '
             + 'the type is detected from the bytes. `content` may be empty when attachments are given. '
             + 'If any item is refused (outside the allowed directories, too large, disallowed type, …) nothing is sent and the error lists each refusal with a code. '
             + 'If the text is delivered but an attachment fails at the channel, the result lists which ones failed and the recipient is told.',
@@ -632,6 +633,12 @@ const TOOLS = [
           type: 'string' as const,
           description: 'Optional namespace/layer to scope the operation',
         },
+        scope: {
+          type: 'string' as const,
+          enum: ['thread', 'conversation'],
+          description:
+            'Whose memory: "thread" (default) is this run\'s own thread. In a scheduled run, "conversation" is the chat the schedule was created in (its notes and observations); the schedule\'s own state stays under "thread".',
+        },
       },
       required: ['operation'],
     },
@@ -798,6 +805,12 @@ const TOOLS = [
         input: {
           type: 'object' as const,
           description: 'Task-specific input for the sub-agent',
+        },
+        scope: {
+          type: 'string' as const,
+          enum: ['thread', 'conversation'],
+          description:
+            'For memory sub-agents (memory-groomer, memory-retriever): "thread" (default) works on this run\'s memory; in a scheduled run, "conversation" works on the chat the schedule was created in.',
         },
       },
       required: ['name'],

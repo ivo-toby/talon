@@ -34,7 +34,7 @@ export class SpritesClient implements SpritesClientAdapter {
     resourceLimits: ExecutionEnvResourceLimits;
     workingDirectory: string;
     metadata: Record<string, string>;
-  }): Promise<{ spriteId: string }> {
+  }): Promise<{ spriteId: string; workingDirectory?: string }> {
     this.ensureConfigured();
     if (input.baseSnapshot) {
       throw new ExecutionEnvError(
@@ -50,9 +50,50 @@ export class SpritesClient implements SpritesClientAdapter {
           storageGB: input.resourceLimits.diskGb,
         },
       );
-      return { spriteId: sprite.name };
+      const workingDirectory = await this.ensureWorkingDirectory(
+        sprite.name,
+        input.workingDirectory,
+      );
+      return {
+        spriteId: sprite.name,
+        ...(workingDirectory !== undefined ? { workingDirectory } : {}),
+      };
     } catch (cause) {
       throw this.wrapSpritesError('SPRITES_CREATE_FAILED', 'failed to create sprite', cause);
+    }
+  }
+
+  /**
+   * A new sprite does not contain the configured working directory (default
+   * `/workspace`), and every exec without its own `cwd` starts there. Create
+   * it; when that is not allowed (a root-owned parent and no passwordless
+   * sudo), fall back to the sprite user's home. Returns the directory that
+   * exists, or undefined when the check itself failed; the sprite is still
+   * usable then, and execs fail with the provider's own cwd error.
+   */
+  private async ensureWorkingDirectory(
+    spriteId: string,
+    requested: string,
+  ): Promise<string | undefined> {
+    const quoted = `'${requested.replace(/'/g, `'\\''`)}'`;
+    const script = [
+      `d=${quoted}`,
+      'if mkdir -p "$d" 2>/dev/null && [ -w "$d" ]; then cd "$d"',
+      'elif sudo -n mkdir -p "$d" 2>/dev/null && sudo -n chown "$(id -u):$(id -g)" "$d" 2>/dev/null; then cd "$d"',
+      'else cd ~',
+      'fi',
+      'pwd',
+    ].join('\n');
+    try {
+      const result = await this.runForegroundCommand(this.client.sprite(spriteId), {
+        command: script,
+        cwd: '/',
+        timeoutMs: Math.min(this.config.createTimeoutMs, 30_000),
+      });
+      const resolved = result.stdout.trim().split('\n').pop()?.trim() ?? '';
+      return result.exitCode === 0 && resolved.startsWith('/') ? resolved : undefined;
+    } catch {
+      return undefined;
     }
   }
 
@@ -137,13 +178,23 @@ export class SpritesClient implements SpritesClientAdapter {
     overwrite?: boolean;
   }): Promise<{ bytes: number }> {
     this.ensureConfigured();
-    if (await this.remotePathIsDirectory(input.spriteId, input.sourcePath)) {
-      throw new ExecutionEnvError(
-        'execution_env: [SPRITES_TRANSFER_FAILED] directories are not supported for download; download files individually',
+    // Read first: fs/read is authoritative for files. fs/list is documented
+    // for directories only and answers 2xx for an existing file too, so it is
+    // consulted only to explain a failed read.
+    let bytes: Uint8Array;
+    try {
+      bytes = await this.readRemoteFile(input.spriteId, input.sourcePath);
+    } catch (readError) {
+      const isDirectory = await this.remotePathIsDirectory(input.spriteId, input.sourcePath).catch(
+        () => false,
       );
+      if (isDirectory) {
+        throw new ExecutionEnvError(
+          'execution_env: [SPRITES_TRANSFER_FAILED] directories are not supported for download; download files individually',
+        );
+      }
+      throw readError;
     }
-
-    const bytes = await this.readRemoteFile(input.spriteId, input.sourcePath);
     await mkdir(dirname(input.destinationPath), { recursive: true });
     await writeFile(input.destinationPath, bytes, {
       flag: input.overwrite ? 'w' : 'wx',
@@ -442,6 +493,11 @@ export class SpritesClient implements SpritesClientAdapter {
     return new Uint8Array(await response.arrayBuffer());
   }
 
+  /**
+   * True when `remotePath` is a directory. A 2xx from fs/list alone is not
+   * enough: the listing of a single file names only that file with
+   * `isDir: false`, which is treated as "not a directory".
+   */
   private async remotePathIsDirectory(spriteId: string, remotePath: string): Promise<boolean> {
     const response = await this.requestFilesystem(spriteId, 'list', remotePath, {
       method: 'GET',
@@ -450,7 +506,26 @@ export class SpritesClient implements SpritesClientAdapter {
       return false;
     }
     await this.assertOk(response, 'inspect remote path');
-    return true;
+    let body: unknown;
+    try {
+      body = await response.json();
+    } catch {
+      return false;
+    }
+    const entries = Array.isArray(body)
+      ? body
+      : (body as { entries?: unknown } | null)?.entries;
+    if (!Array.isArray(entries)) {
+      return false;
+    }
+    const [only] = entries as Array<{ isDir?: unknown; name?: unknown; path?: unknown }>;
+    const listsItselfAsFile =
+      entries.length === 1 &&
+      only?.isDir === false &&
+      posix.basename(
+        typeof only.path === 'string' ? only.path : typeof only.name === 'string' ? only.name : '',
+      ) === posix.basename(remotePath);
+    return !listsItselfAsFile;
   }
 
   private async consumeNdjsonResponse(

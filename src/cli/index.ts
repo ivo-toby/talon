@@ -46,6 +46,7 @@ import {
   scriptShowCommand,
 } from './commands/script.js';
 import { removeScheduleCommand } from './commands/remove-schedule.js';
+import { setScheduleOriginCommand } from './commands/set-schedule-origin.js';
 import { runSubAgentCommand } from './commands/run-subagent.js';
 import { listProvidersCommand } from './commands/list-providers.js';
 import { addProviderCommand } from './commands/add-provider.js';
@@ -585,6 +586,10 @@ program
   )
   .option('--script <name>', 'Stored script of the persona to run (mutually exclusive with --prompt and --prompt-file)')
   .option('--input <json>', 'JSON input of the script run (needs --script)')
+  .option(
+    '--origin <chatId>',
+    'Chat the schedule serves (e.g. a Telegram chat_id or <chat_id>:<topic_id>): outbound defaults to it and memory tools reach it with scope "conversation"',
+  )
   .option('--config <path>', 'Path to talond.yaml', DEFAULT_CONFIG_PATH)
   .action(
     async (opts: {
@@ -596,6 +601,7 @@ program
       promptFile?: string;
       script?: string;
       input?: string;
+      origin?: string;
       config: string;
     }) => {
       if (opts.script !== undefined) {
@@ -635,10 +641,23 @@ program
         ...(opts.promptFile !== undefined ? { promptFile: opts.promptFile } : {}),
         ...(opts.script !== undefined ? { script: opts.script } : {}),
         ...(opts.input !== undefined ? { input: opts.input } : {}),
+        ...(opts.origin !== undefined ? { origin: opts.origin } : {}),
         configPath: opts.config,
       });
     },
   );
+
+program
+  .command('set-schedule-origin')
+  .description(
+    'Move a schedule onto the dedicated thread of a chat, so it serves that chat (outbound default, memory scope "conversation")',
+  )
+  .argument('<scheduleId>', 'Schedule ID (see list-schedules)')
+  .requiredOption('--origin <chatId>', 'Chat external ID (e.g. Telegram chat_id or <chat_id>:<topic_id>)')
+  .option('--config <path>', 'Path to talond.yaml', DEFAULT_CONFIG_PATH)
+  .action(async (scheduleId: string, opts: { origin: string; config: string }) => {
+    await setScheduleOriginCommand({ scheduleId, origin: opts.origin, configPath: opts.config });
+  });
 
 program
   .command('list-schedules')

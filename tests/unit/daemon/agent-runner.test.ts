@@ -50,6 +50,7 @@ import type { DaemonContext } from '../../../src/daemon/daemon-context.js';
 import { type QueueItem, QueueItemStatus } from '../../../src/queue/queue-types.js';
 import { QueueDeferral } from '../../../src/queue/queue-processor.js';
 import { ProviderRegistry } from '../../../src/providers/provider-registry.js';
+import { DbError } from '../../../src/core/errors/index.js';
 import { ClaudeCodeProvider } from '../../../src/providers/claude-code-provider.js';
 import type {
   ObservationHandle,
@@ -166,6 +167,7 @@ function makeMockContext(): DaemonContext {
             external_id: 'ext-001',
           }),
         ),
+        findByExternalId: vi.fn().mockReturnValue(ok(null)),
       } as any,
       channel: {
         findById: vi.fn().mockReturnValue(
@@ -188,16 +190,21 @@ function makeMockContext(): DaemonContext {
       audit: {} as any,
       message: {
         insert: vi.fn().mockReturnValue(ok({})),
+        findCrossThreadOutbound: vi.fn().mockReturnValue(ok({ total: 0, messages: [] })),
       } as any,
       run: {
         insert: vi.fn().mockReturnValue(ok({})),
+        findCompletedRunWatermark: vi.fn().mockReturnValue(ok(null)),
         updateStatus: vi.fn().mockReturnValue(ok({})),
         updateSessionId: vi.fn().mockReturnValue(ok({})),
         updateTokens: vi.fn().mockReturnValue(ok({})),
         getLatestSessionId: vi.fn().mockReturnValue(ok(null)),
         getLatestProviderName: vi.fn().mockReturnValue(ok(null)),
       } as any,
-      binding: {} as any,
+      binding: {
+        findByChannelAndThread: vi.fn().mockReturnValue(ok(null)),
+        findDefaultForChannel: vi.fn().mockReturnValue(ok(null)),
+      } as any,
       memory: {} as any,
     },
     channelRegistry: {
@@ -3035,6 +3042,342 @@ describe('AgentRunner', () => {
   // -------------------------------------------------------------------------
   // Session restore from DB (BUG-008)
   // -------------------------------------------------------------------------
+
+  describe('cross-thread outbound notices on resumed sessions', () => {
+    const scheduledOutbound = {
+      id: 'msg-sched-1',
+      thread_id: 'thread-001',
+      direction: 'outbound' as const,
+      content: JSON.stringify({ body: 'What is on your plate today?' }),
+      idempotency_key: 'channel-send:run-sched:tool-1',
+      provider_id: null,
+      run_id: 'run-sched',
+      created_at: new Date(2026, 10, 28, 8, 0).getTime(),
+      source_thread_id: 'schedule-thread-001',
+      source_thread_external_id: 'schedule:assistant:test-channel:ext-001',
+      source_queue_type: 'schedule',
+      external_message_id: '4521',
+    };
+
+    beforeEach(() => {
+      vi.mocked(ctx.repos.run.insert).mockImplementation((row: any) =>
+        ok({ ...row, created_at: 5_000 }),
+      );
+      vi.mocked(ctx.repos.run.findCompletedRunWatermark).mockReturnValue(ok(1_000));
+      vi.mocked(ctx.repos.message.findCrossThreadOutbound).mockReturnValue(
+        ok({ total: 1, messages: [scheduledOutbound] }),
+      );
+    });
+
+    it('resumes the session and prepends unseen outbound messages to the live prompt', async () => {
+      vi.mocked(ctx.sessionTracker.getSessionId).mockReturnValue('live-session');
+
+      const result = await runner.run(
+        makeQueueItem({ payload: { personaId: 'persona-001', content: 'Mostly meetings' } }),
+      );
+
+      expect(result.isOk()).toBe(true);
+      const call = mockQuery.mock.calls[0]![0] as { prompt: string; options: { resume?: string } };
+      expect(call.options.resume).toBe('live-session');
+      expect(call.prompt).toBe(
+        '[You sent this message to this chat at 2026-11-28 08:00, from a scheduled task (id 4521)]\n' +
+          'What is on your plate today?\n\n' +
+          '[New message in this chat]\n' +
+          'Mostly meetings',
+      );
+      expect(ctx.repos.run.findCompletedRunWatermark).toHaveBeenCalledWith(
+        'thread-001',
+        5_000,
+        'live-session',
+      );
+      expect(ctx.repos.message.findCrossThreadOutbound).toHaveBeenCalledWith('thread-001', {
+        fromInclusive: 1_000,
+        beforeExclusive: 5_000,
+        limit: 20,
+      });
+      expect(ctx.sessionTracker.rotateSession).not.toHaveBeenCalled();
+    });
+
+    it('shows nothing and does not query on a fresh session (Recent Messages already has it)', async () => {
+      vi.mocked(ctx.sessionTracker.getSessionId).mockReturnValue(undefined);
+      vi.mocked(ctx.repos.run.getLatestSessionId).mockReturnValue(ok(null));
+
+      await runner.run(
+        makeQueueItem({ payload: { personaId: 'persona-001', content: 'Mostly meetings' } }),
+      );
+
+      const call = mockQuery.mock.calls[0]![0] as { prompt: string; options: { resume?: string } };
+      expect(call.options.resume).toBeUndefined();
+      expect(call.prompt).toBe('Mostly meetings');
+      expect(ctx.repos.message.findCrossThreadOutbound).not.toHaveBeenCalled();
+    });
+
+    it('drops the notices on the fresh retry after a resumed session fails', async () => {
+      vi.mocked(ctx.sessionTracker.getSessionId).mockReturnValue('stale-session');
+      mockQuery
+        .mockImplementationOnce(() => {
+          throw new Error('Session not found');
+        })
+        .mockReturnValueOnce(makeAgentStream());
+
+      await runner.run(
+        makeQueueItem({ payload: { personaId: 'persona-001', content: 'Mostly meetings' } }),
+      );
+
+      const first = mockQuery.mock.calls[0]![0] as { prompt: string };
+      const second = mockQuery.mock.calls[1]![0] as { prompt: string; options: { resume?: string } };
+      expect(first.prompt).toContain('What is on your plate today?');
+      expect(second.options.resume).toBeUndefined();
+      expect(second.prompt).toBe('Mostly meetings');
+    });
+
+    it('keeps schedule runs isolated: no resume, no notices', async () => {
+      vi.mocked(ctx.sessionTracker.getSessionId).mockReturnValue('live-session');
+
+      await runner.run(
+        makeQueueItem({
+          type: 'schedule',
+          payload: { personaId: 'persona-001', content: 'Run the morning check' },
+        }),
+      );
+
+      const call = mockQuery.mock.calls[0]![0] as { prompt: string; options: { resume?: string } };
+      expect(call.options.resume).toBeUndefined();
+      expect(call.prompt).not.toContain('You sent this message');
+      expect(ctx.repos.message.findCrossThreadOutbound).not.toHaveBeenCalled();
+    });
+
+    it('continues on the resumed session without notices when the lookup fails', async () => {
+      vi.mocked(ctx.sessionTracker.getSessionId).mockReturnValue('live-session');
+      vi.mocked(ctx.repos.message.findCrossThreadOutbound).mockReturnValue(
+        err(new DbError('boom')) as any,
+      );
+
+      const result = await runner.run(
+        makeQueueItem({ payload: { personaId: 'persona-001', content: 'Mostly meetings' } }),
+      );
+
+      expect(result.isOk()).toBe(true);
+      const call = mockQuery.mock.calls[0]![0] as { prompt: string; options: { resume?: string } };
+      expect(call.options.resume).toBe('live-session');
+      expect(call.prompt).toBe('Mostly meetings');
+      expect(ctx.logger.warn).toHaveBeenCalledWith(
+        expect.objectContaining({ threadId: 'thread-001' }),
+        'agent-runner: failed to load cross-thread outbound notices',
+      );
+    });
+  });
+
+  describe('recent-window observation for stateless providers', () => {
+    function useOpenAiCompatible(opts: { resumable: boolean; summarizer: string }) {
+      const sdkRun = vi.fn().mockImplementation(() =>
+        makeProviderStream({ usage: { inputTokens: 4_000, outputTokens: 20 } }),
+      );
+      vi.mocked(ctx.personaLoader.getByName).mockReturnValue(
+        ok({
+          config: {
+            model: 'glm-flash',
+            provider: 'openai-compatible',
+            skills: [],
+            capabilities: { allow: [] },
+          },
+          systemPromptContent: 'You are a stateless test bot.',
+          resolvedCapabilities: { allow: [], requireApproval: [] },
+        } as any),
+      );
+      ctx.config.agentRunner.defaultProvider = 'openai-compatible';
+      ctx.contextRoller = {
+        checkAndRotate: vi.fn().mockResolvedValue({ rotated: false, hasOpenThreads: false }),
+        checkAndRotateOM: vi.fn().mockResolvedValue({ rotated: false, hasOpenThreads: false }),
+        observeRecentWindowOverflow: vi.fn().mockResolvedValue({ observed: true }),
+      } as any;
+      const entry = {
+        type: 'openai-compatible',
+        provider: {
+          name: 'openai-compatible',
+          skillLoaderTransport: 'stdio',
+          createExecutionStrategy: () =>
+            opts.resumable
+              ? {
+                  type: 'sdk' as const,
+                  supportsSessionResumption: true as const,
+                  requiresContinuationAfterContextRotation: true as const,
+                  run: sdkRun,
+                }
+              : { type: 'sdk' as const, supportsSessionResumption: false as const, run: sdkRun },
+          prepareBackgroundInvocation: vi.fn(),
+          parseBackgroundResult: vi.fn(),
+          estimateContextUsage: (u: { inputTokens?: number }) => ({
+            inputTokens: u.inputTokens ?? 0,
+            metrics: { input_tokens: u.inputTokens ?? 0 },
+          }),
+        },
+        config: makeAgentRunnerProviderConfig({
+          command: 'node',
+          contextWindowTokens: 250_000,
+          contextManagement: makeContextManagement({
+            triggerMetric: 'input_tokens',
+            thresholdRatio: 0.7,
+            recentMessageCount: 10,
+            summarizer: opts.summarizer,
+          }),
+        }),
+      };
+      ctx.providerRegistry = {
+        get: vi.fn().mockImplementation((name: string) =>
+          name === 'openai-compatible' ? entry : undefined,
+        ),
+        getDefault: vi.fn().mockReturnValue(entry),
+      } as any;
+      runner = new AgentRunner(ctx);
+      return sdkRun;
+    }
+
+    it('observes the overflow and shows twice the recent window to a stateless provider', async () => {
+      useOpenAiCompatible({ resumable: false, summarizer: 'session-observer' });
+
+      const result = await runner.run(makeQueueItem());
+
+      expect(result.isOk()).toBe(true);
+      expect(ctx.contextAssembler.assemble).toHaveBeenCalledWith('thread-001', 20, expect.anything());
+      expect(ctx.contextRoller!.checkAndRotateOM).toHaveBeenCalled();
+      expect(ctx.contextRoller!.observeRecentWindowOverflow).toHaveBeenCalledWith(
+        'thread-001',
+        'persona-001',
+        expect.objectContaining({
+          recentMessageCount: 10,
+          observerName: 'session-observer',
+          diagnostics: expect.objectContaining({ privacy: 'nonvoice' }),
+        }),
+      );
+      // A window observation never enqueues a continuation.
+      expect(ctx.repos.message.insert).not.toHaveBeenCalledWith(
+        expect.objectContaining({ idempotency_key: expect.stringContaining('context-rotation-continue') }),
+      );
+    });
+
+    it('skips the window observation when the threshold already rotated this run', async () => {
+      useOpenAiCompatible({ resumable: false, summarizer: 'session-observer' });
+      vi.mocked(ctx.contextRoller!.checkAndRotateOM).mockResolvedValue({
+        rotated: true,
+        hasOpenThreads: false,
+      });
+
+      await runner.run(makeQueueItem());
+
+      expect(ctx.contextRoller!.observeRecentWindowOverflow).not.toHaveBeenCalled();
+    });
+
+    it('leaves resumable providers on the threshold path only', async () => {
+      useOpenAiCompatible({ resumable: true, summarizer: 'session-observer' });
+
+      await runner.run(makeQueueItem());
+
+      expect(ctx.contextRoller!.observeRecentWindowOverflow).not.toHaveBeenCalled();
+    });
+
+    it('leaves the legacy summarizer unchanged on stateless providers', async () => {
+      useOpenAiCompatible({ resumable: false, summarizer: 'session-summarizer' });
+
+      await runner.run(makeQueueItem());
+
+      expect(ctx.contextAssembler.assemble).toHaveBeenCalledWith('thread-001', 10, expect.anything());
+      expect(ctx.contextRoller!.observeRecentWindowOverflow).not.toHaveBeenCalled();
+    });
+
+    it('never runs for schedule runs', async () => {
+      useOpenAiCompatible({ resumable: false, summarizer: 'session-observer' });
+
+      await runner.run(makeQueueItem({ type: 'schedule' }));
+
+      expect(ctx.contextRoller!.observeRecentWindowOverflow).not.toHaveBeenCalled();
+    });
+
+    it('logs and completes the run when the window observation throws', async () => {
+      useOpenAiCompatible({ resumable: false, summarizer: 'session-observer' });
+      vi.mocked(ctx.contextRoller!.observeRecentWindowOverflow).mockRejectedValue(new Error('boom'));
+
+      const result = await runner.run(makeQueueItem());
+
+      expect(result.isOk()).toBe(true);
+      expect(ctx.logger.error).toHaveBeenCalledWith(
+        expect.objectContaining({ threadId: 'thread-001' }),
+        'agent-runner: recent-window observation failed',
+      );
+    });
+  });
+
+  describe('schedule origin for memory tools', () => {
+    function useScheduleThread(opts: { routedPersonaId: string | null; originExists?: boolean }) {
+      vi.mocked(ctx.repos.thread.findById).mockReturnValue(
+        ok({
+          id: 'thread-001',
+          channel_id: 'chan-001',
+          external_id: 'schedule:persona-001:test-channel:chat-42',
+          metadata: JSON.stringify({ kind: 'schedule', originExternalId: 'chat-42' }),
+        } as any),
+      );
+      (ctx.repos.thread as any).findByExternalId = vi.fn().mockReturnValue(
+        ok(
+          opts.originExists === false
+            ? null
+            : { id: 'chat-thread-001', channel_id: 'chan-001', external_id: 'chat-42', metadata: '{}' },
+        ),
+      );
+      (ctx.repos as any).binding = {
+        findByChannelAndThread: vi.fn().mockReturnValue(ok(null)),
+        findDefaultForChannel: vi.fn().mockReturnValue(
+          ok(opts.routedPersonaId ? { persona_id: opts.routedPersonaId } : null),
+        ),
+      };
+      runner = new AgentRunner(ctx);
+    }
+
+    it('registers the origin chat for a schedule run routed to the same persona', async () => {
+      useScheduleThread({ routedPersonaId: 'persona-001' });
+
+      await runner.run(makeQueueItem({ type: 'schedule' }));
+
+      expect(ctx.hostToolsBridge.registerRunAuthentication).toHaveBeenCalledWith(
+        expect.objectContaining({
+          threadId: 'thread-001',
+          originThreadId: 'chat-thread-001',
+          scheduleRun: true,
+        }),
+      );
+      expect(ctx.logger.info).toHaveBeenCalledWith(
+        expect.objectContaining({ originThreadId: 'chat-thread-001' }),
+        'agent-runner: schedule run can reach its origin conversation (memory scope "conversation")',
+      );
+    });
+
+    it('registers no origin when the chat belongs to another persona or is gone', async () => {
+      useScheduleThread({ routedPersonaId: 'persona-other' });
+      await runner.run(makeQueueItem({ type: 'schedule' }));
+      expect(ctx.hostToolsBridge.registerRunAuthentication).toHaveBeenLastCalledWith(
+        expect.not.objectContaining({ originThreadId: expect.anything() }),
+      );
+
+      useScheduleThread({ routedPersonaId: 'persona-001', originExists: false });
+      await runner.run(makeQueueItem({ type: 'schedule' }));
+      expect(ctx.hostToolsBridge.registerRunAuthentication).toHaveBeenLastCalledWith(
+        expect.not.objectContaining({ originThreadId: expect.anything() }),
+      );
+    });
+
+    it('registers no origin for a message run, even on a schedule thread', async () => {
+      useScheduleThread({ routedPersonaId: 'persona-001' });
+
+      await runner.run(makeQueueItem());
+
+      expect(ctx.hostToolsBridge.registerRunAuthentication).toHaveBeenCalledWith(
+        expect.not.objectContaining({ originThreadId: expect.anything() }),
+      );
+      expect(ctx.hostToolsBridge.registerRunAuthentication).toHaveBeenCalledWith(
+        expect.not.objectContaining({ scheduleRun: expect.anything() }),
+      );
+    });
+  });
 
   describe('session restore from DB on restart', () => {
     it('falls back to DB session when in-memory tracker has none', async () => {

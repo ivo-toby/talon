@@ -37,7 +37,14 @@ import {
 } from '../skills/skill-runtime-text.js';
 import { getProviderAffinityResetAt } from '../threads/thread-metadata.js';
 import { resolveThreadRecipient } from './schedule-thread-utils.js';
+import { resolveScheduleOriginThread } from './schedule-origin.js';
 import { buildTimeContext } from '../core/time-context.js';
+import {
+  loadPendingCrossThreadOutbound,
+  NO_PENDING_CROSS_THREAD_OUTBOUND,
+  type PendingCrossThreadOutbound,
+} from './cross-thread-outbound.js';
+import { prependOutboundNotices } from '../pipeline/message-context.js';
 import { formatToolCall } from './tool-name-formatter.js';
 import { RunDelivery } from './run-delivery.js';
 import type {
@@ -142,6 +149,91 @@ export class AgentRunner {
     return this.imageContextSource === undefined
       ? undefined
       : { source: this.imageContextSource, imageLookupExposed };
+  }
+
+  /**
+   * Outbound messages persisted to `threadId` by runs on other threads that
+   * the resumed session has not been shown yet. A lookup failure only costs
+   * the notices: it is logged and the run continues on its session.
+   */
+  private resolvePendingCrossThreadOutbound(
+    threadId: string,
+    runId: string,
+    sessionId: string,
+    runCreatedAt: number,
+  ): PendingCrossThreadOutbound {
+    const result = loadPendingCrossThreadOutbound(
+      { messageRepository: this.ctx.repos.message, runRepository: this.ctx.repos.run },
+      { threadId, sessionId, currentRunCreatedAt: runCreatedAt },
+    );
+    if (result.isErr()) {
+      this.ctx.logger.warn(
+        { runId, threadId, err: result.error },
+        'agent-runner: failed to load cross-thread outbound notices',
+      );
+      return NO_PENDING_CROSS_THREAD_OUTBOUND;
+    }
+    if (result.value.rendered.length > 0 || result.value.omitted > 0) {
+      this.ctx.logger.info(
+        {
+          runId,
+          threadId,
+          shown: result.value.rendered.length,
+          omitted: result.value.omitted,
+          charCount: result.value.charCount,
+        },
+        'agent-runner: showing cross-thread outbound notices to resumed session',
+      );
+    }
+    return result.value;
+  }
+
+  /**
+   * The origin conversation thread of a schedule thread, or undefined when
+   * the thread has none, it no longer exists, or it is routed to another
+   * persona. Lookup failures are logged and leave the run on its own thread.
+   */
+  private resolveScheduleOriginThreadId(
+    scheduleThread: { id: string; channel_id: string; metadata: string | null },
+    personaId: string,
+    runId: string,
+  ): string | undefined {
+    let resolved: ReturnType<typeof resolveScheduleOriginThread>;
+    try {
+      resolved = resolveScheduleOriginThread(
+        { threadRepository: this.ctx.repos.thread, bindingRepository: this.ctx.repos.binding },
+        scheduleThread,
+        personaId,
+      );
+    } catch (cause) {
+      // The origin only widens memory-tool scope; it must never fail the run.
+      this.ctx.logger.warn(
+        { runId, threadId: scheduleThread.id, err: cause },
+        'agent-runner: schedule origin lookup failed; memory tools stay on the schedule thread',
+      );
+      return undefined;
+    }
+    if (resolved.isErr()) {
+      this.ctx.logger.warn(
+        { runId, threadId: scheduleThread.id, err: resolved.error },
+        'agent-runner: schedule origin lookup failed; memory tools stay on the schedule thread',
+      );
+      return undefined;
+    }
+    if (resolved.value.thread === null) {
+      if (resolved.value.reason !== 'not_schedule_thread') {
+        this.ctx.logger.info(
+          { runId, threadId: scheduleThread.id, reason: resolved.value.reason },
+          'agent-runner: schedule has no usable origin conversation; memory tools stay on the schedule thread',
+        );
+      }
+      return undefined;
+    }
+    this.ctx.logger.info(
+      { runId, threadId: scheduleThread.id, originThreadId: resolved.value.thread.id },
+      'agent-runner: schedule run can reach its origin conversation (memory scope "conversation")',
+    );
+    return resolved.value.thread.id;
   }
 
   /**
@@ -495,6 +587,22 @@ export class AgentRunner {
       return err(new Error(`failed to create run record: ${runInsert.error.message}`));
     }
 
+    // Exclusive upper bound of the cross-thread outbound window: everything
+    // persisted from here on belongs to the next run on this thread.
+    const runCreatedAt = runInsert.value.created_at;
+    let pendingOutbound: PendingCrossThreadOutbound | undefined;
+    const getPendingOutbound = (resumeSessionId: string): PendingCrossThreadOutbound => {
+      if (pendingOutbound === undefined) {
+        pendingOutbound = this.resolvePendingCrossThreadOutbound(
+          item.threadId,
+          runId,
+          resumeSessionId,
+          runCreatedAt,
+        );
+      }
+      return pendingOutbound;
+    };
+
     if (isVoiceTask && voiceSink) {
       const startedResult = voiceSink.executionStarted(voiceRequest.delegationId, now);
       if (startedResult.isErr()) {
@@ -561,11 +669,21 @@ export class AgentRunner {
     // the queue item must complete rather than retry.
     let a2aSuppressRetry = false;
     const bridgeSecret = generateBridgeSecret();
+    // A schedule run on a dedicated schedule thread serves the chat it was
+    // created in. Memory tools reach that chat only on an explicit
+    // `scope: 'conversation'` and only when it is routed to the same persona;
+    // by default they stay on the schedule thread. Never for A2A or voice runs.
+    const scheduleOriginThreadId =
+      isScheduleTask && threadResult.isOk() && threadResult.value
+        ? this.resolveScheduleOriginThreadId(threadResult.value, personaId, runId)
+        : undefined;
     this.ctx.hostToolsBridge.registerRunAuthentication?.({
       runId,
       threadId: item.threadId,
       personaId,
       bridgeSecret,
+      ...(scheduleOriginThreadId !== undefined ? { originThreadId: scheduleOriginThreadId } : {}),
+      ...(isScheduleTask ? { scheduleRun: true } : {}),
       ...(voiceToolAccess
         ? {
             deniedToolNames: voiceToolAccess.deniedMcpTools.map(
@@ -836,8 +954,21 @@ export class AgentRunner {
             // need recent messages for multi-turn continuity even when automatic
             // context management (rotation) is disabled.
             const DEFAULT_FRESH_SESSION_RECENT_MESSAGES = 10;
+            // Providers without a provider-side session rebuild their whole
+            // context from the database every run. With observational memory,
+            // the roller observes everything but the newest
+            // `recentMessageCount` messages once `2 × recentMessageCount` are
+            // unobserved (ContextRoller.observeRecentWindowOverflow), so the
+            // assembler must show up to twice the configured count for no
+            // message to fall between the observation log and the window.
+            const usesRecentWindowObservation =
+              !strategy.supportsSessionResumption &&
+              enabledContextManagement?.summarizer === 'session-observer' &&
+              enabledContextManagement.recentMessageCount >= 1;
             const freshSessionRecentMessageCount = enabledContextManagement
-              ? enabledContextManagement.recentMessageCount
+              ? usesRecentWindowObservation
+                ? enabledContextManagement.recentMessageCount * 2
+                : enabledContextManagement.recentMessageCount
               : (contextManagement?.recentMessageCount ?? DEFAULT_FRESH_SESSION_RECENT_MESSAGES);
             const getPreviousContext = async (imageReplay: {
               live: LiveImageDescriptorBlock;
@@ -960,10 +1091,25 @@ export class AgentRunner {
                 isA2ATask || isScheduleTask,
                 imageLookupExposed,
               );
+              // A resumed session never re-reads the database, so outbound
+              // messages another thread's run (a scheduled task, a
+              // broadcast, a background task) persisted here since this
+              // session's last run are shown ahead of the current message.
+              // Fresh attempts get them from ContextAssembler's Recent
+              // Messages instead, so they are never shown twice.
+              const outboundNotices =
+                resumeSessionId !== undefined && !isVoiceTask && !isA2ATask && !isScheduleTask
+                  ? getPendingOutbound(resumeSessionId)
+                  : NO_PENDING_CROSS_THREAD_OUTBOUND;
+              const liveContent = prependOutboundNotices(
+                outboundNotices.rendered,
+                outboundNotices.omitted,
+                content,
+              );
               const livePrompt =
                 liveImages !== undefined && liveImages.text.length > 0
-                  ? `${content}\n\n${liveImages.text}`
-                  : content;
+                  ? `${liveContent}\n\n${liveImages.text}`
+                  : liveContent;
 
               const toolInstructionsBlock = resolveToolInstructions(
                 this.ctx.toolInstructions,
@@ -1751,6 +1897,7 @@ export class AgentRunner {
               // the 524K threshold. Use cumulative `usage` for codex-cli
               // resumed runs so the roller fires when the session log
               // itself crosses the threshold.
+              let rotatedByThreshold = false;
               const usageForRotation = ranOnResumedCodexSession ? usage : (lastStepUsage ?? usage);
               const contextUsage: ContextUsage =
                 providerEntry.provider.estimateContextUsage(usageForRotation);
@@ -1807,6 +1954,8 @@ export class AgentRunner {
                           rotationImage,
                           rotationDiagnostics,
                         );
+
+                    rotatedByThreshold = rotation.rotated;
 
                     // Some providers need a fresh turn after context rotation
                     // to continue open work. Stateless providers need it
@@ -1865,6 +2014,38 @@ export class AgentRunner {
                       ? { threadId: item.threadId, voice: true, errorCategory: 'unknown' }
                       : { threadId: item.threadId, err: e },
                     'agent-runner: context rotation failed',
+                  );
+                }
+              }
+
+              // Stateless providers rarely reach the usage threshold, so
+              // observe the messages that are about to leave the recent
+              // window instead. Never for A2A runs: they execute another
+              // persona on this thread. Never implies a continuation.
+              if (usesRecentWindowObservation && !rotatedByThreshold && !isA2ATask) {
+                try {
+                  const windowImageContext = this.imageRotationContext(imageLookupExposed);
+                  await this.ctx.contextRoller.observeRecentWindowOverflow(
+                    item.threadId,
+                    personaId,
+                    {
+                      recentMessageCount: enabledContextManagement.recentMessageCount,
+                      observerName: enabledContextManagement.summarizer,
+                      reflectorName: 'session-reflector',
+                      reflectionThresholdChars: enabledContextManagement.reflectionThresholdChars,
+                      threadMetadata:
+                        threadResult.isOk() && threadResult.value ? threadResult.value.metadata : null,
+                      ...(threadResult.isOk() && threadResult.value
+                        ? { channelId: threadResult.value.channel_id }
+                        : {}),
+                      ...(windowImageContext !== undefined ? { imageContext: windowImageContext } : {}),
+                      diagnostics: rotationDiagnostics,
+                    },
+                  );
+                } catch (e: unknown) {
+                  this.ctx.logger.error(
+                    { threadId: item.threadId, err: e },
+                    'agent-runner: recent-window observation failed',
                   );
                 }
               }

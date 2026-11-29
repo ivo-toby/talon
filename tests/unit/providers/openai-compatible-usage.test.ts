@@ -51,6 +51,77 @@ describe('openai-compatible wrapper usage extraction', () => {
     });
   });
 
+  describe('output.usage by chunk type (Mastra 1.83 stream)', () => {
+    // Shapes recorded from a three-call tool loop against a chat-completions
+    // server: every step-finish carries its own count in output.usage, the
+    // finish chunk carries the total in the same location.
+    const chunks = [
+      {
+        type: 'step-finish',
+        payload: { output: { usage: { inputTokens: 1000, outputTokens: 10 } } },
+      },
+      {
+        type: 'step-finish',
+        payload: { output: { usage: { inputTokens: 2000, outputTokens: 20 } } },
+      },
+      {
+        type: 'step-finish',
+        payload: { output: { usage: { inputTokens: 3000, outputTokens: 30 } } },
+      },
+      { type: 'finish', payload: { output: { usage: { inputTokens: 6000, outputTokens: 60 } } } },
+    ];
+
+    it('reads output.usage of a step-finish chunk as per-step, not cumulative', () => {
+      const payload = chunks[0].payload;
+      expect(extractPerStepUsage(payload, 'step-finish')).toEqual({
+        inputTokens: 1000,
+        outputTokens: 10,
+      });
+      expect(extractCumulativeUsage(payload, 'step-finish')).toBeUndefined();
+    });
+
+    it('reads output.usage of a finish chunk as cumulative, not per-step', () => {
+      const payload = chunks[3].payload;
+      expect(extractPerStepUsage(payload, 'finish')).toBeUndefined();
+      expect(extractCumulativeUsage(payload, 'finish')).toEqual({
+        inputTokens: 6000,
+        outputTokens: 60,
+      });
+    });
+
+    it('keeps the last model call as last-step usage and the loop total as cumulative', () => {
+      let perStep: ReturnType<typeof extractPerStepUsage>;
+      let cumulative: ReturnType<typeof extractCumulativeUsage>;
+      for (const chunk of chunks) {
+        const step = extractPerStepUsage(chunk.payload, chunk.type);
+        if (step) perStep = mergeUsage(perStep, step);
+        const total = extractCumulativeUsage(chunk.payload, chunk.type);
+        if (total) cumulative = mergeUsage(cumulative, total);
+      }
+      expect(perStep).toEqual({
+        inputTokens: 3000,
+        outputTokens: 30,
+        cachedInputTokens: undefined,
+      });
+      expect(cumulative).toEqual({
+        inputTokens: 6000,
+        outputTokens: 60,
+        cachedInputTokens: undefined,
+      });
+    });
+
+    it('still honours a step-finish totalUsage as cumulative', () => {
+      const payload = {
+        output: { usage: { inputTokens: 2000, outputTokens: 20 } },
+        totalUsage: { inputTokens: 3000, outputTokens: 30 },
+      };
+      expect(extractCumulativeUsage(payload, 'step-finish')).toEqual({
+        inputTokens: 3000,
+        outputTokens: 30,
+      });
+    });
+  });
+
   describe('extractCumulativeUsage', () => {
     it('reads the top-level payload.totalUsage shape (step-finish cumulative)', () => {
       const usage = extractCumulativeUsage({
@@ -142,9 +213,15 @@ describe('openai-compatible wrapper usage extraction', () => {
       // overwritten — this is the inflated-ratio regression guard.
       const { perStep, cumulative } = simulate([
         // First step-finish: per-step 20K, cumulative 20K.
-        { usage: { inputTokens: 20_000, outputTokens: 500 }, totalUsage: { inputTokens: 20_000, outputTokens: 500 } },
+        {
+          usage: { inputTokens: 20_000, outputTokens: 500 },
+          totalUsage: { inputTokens: 20_000, outputTokens: 500 },
+        },
         // Second step-finish: per-step 30K, cumulative 50K.
-        { usage: { inputTokens: 30_000, outputTokens: 800 }, totalUsage: { inputTokens: 50_000, outputTokens: 1_300 } },
+        {
+          usage: { inputTokens: 30_000, outputTokens: 800 },
+          totalUsage: { inputTokens: 50_000, outputTokens: 1_300 },
+        },
         // Trailing finish chunk: only cumulative (546K) present, no per-step.
         { output: { usage: { inputTokens: 546_000, outputTokens: 1_500 } } },
       ]);
@@ -214,10 +291,7 @@ describe('openai-compatible wrapper usage extraction', () => {
     });
 
     it('preserves earlier fields when the newer chunk omits them', () => {
-      const merged = mergeUsage(
-        { inputTokens: 50, cachedInputTokens: 12 },
-        { outputTokens: 8 },
-      );
+      const merged = mergeUsage({ inputTokens: 50, cachedInputTokens: 12 }, { outputTokens: 8 });
       expect(merged).toEqual({
         inputTokens: 50,
         outputTokens: 8,
