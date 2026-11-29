@@ -338,6 +338,44 @@ describe('TalondDaemon.reload()', () => {
     });
   });
 
+  describe('attachments config', () => {
+    const startupAttachments = {
+      outbound: {
+        threadArtifacts: true,
+        allowedRoots: [],
+        deniedPaths: [],
+        maxBytes: 20_971_520,
+        maxPerMessage: 5,
+        allowedMimeTypes: ['image/png'],
+      },
+    };
+
+    it('keeps the running attachment policy and warns when it changed', async () => {
+      const ctx = setupSuccessfulStart({ attachments: startupAttachments });
+      const logger = createDiscardLogger('silent');
+      const localDaemon = new TalondDaemon(logger);
+      await localDaemon.start('/config.yaml');
+      const warn = vi.spyOn(logger, 'warn');
+
+      const changed = {
+        outbound: { ...startupAttachments.outbound, allowedRoots: ['/srv/reports'] },
+      };
+      vi.mocked(loadConfig).mockReturnValue(ok(makeConfig({ attachments: changed }) as any));
+
+      expect((await localDaemon.reload('/config.yaml')).isOk()).toBe(true);
+      expect((ctx.config as unknown as { attachments: unknown }).attachments).toEqual(
+        startupAttachments,
+      );
+      expect(
+        warn.mock.calls.some(
+          (args) => typeof args[0] === 'string' && args[0].includes('attachments config changed'),
+        ),
+      ).toBe(true);
+      warn.mockRestore();
+      await localDaemon.stop();
+    });
+  });
+
   describe('log level changes', () => {
     it('updates logger level when logLevel changes', async () => {
       setupSuccessfulStart({ logLevel: 'info' });

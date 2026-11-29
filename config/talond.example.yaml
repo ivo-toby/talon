@@ -658,6 +658,9 @@ images:
 # documents up to 100 MB) and email (MIME parts; text-only fallback when the
 # server refuses the mail). Terminal refuses with channel_unsupported.
 #
+# Changing this block needs a daemon restart; `talonctl reload` keeps the
+# running values and logs a warning.
+#
 attachments:
   outbound:
     threadArtifacts: true   # the run's own <dataDir>/threads/<id>/artifacts/ is a root
