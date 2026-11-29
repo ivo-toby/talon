@@ -493,6 +493,34 @@ langfuse:
 
 ---
 
+## `attachments`
+
+Files an agent may attach to outbound messages with `channel_send` `attachments`. Personas also need the `channel.attach:*` capability. Supported on every channel except terminal and browser voice. Fixed for the process lifetime (a reload keeps the running values). Design: [ADR 0003](../adr/0003-outbound-attachments.md).
+
+```yaml
+attachments:
+  outbound:
+    threadArtifacts: true
+    allowedRoots: [/srv/talon/reports]
+    deniedPaths: []
+    maxBytes: 20971520
+    maxPerMessage: 5
+    allowedMimeTypes: [image/png, image/jpeg, image/gif, image/webp, application/pdf, text/plain, text/csv, text/markdown, application/json]
+```
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `outbound.threadArtifacts` | boolean | `true` | The run's own `<dataDir>/threads/<id>/artifacts/` is an allowed root |
+| `outbound.allowedRoots` | absolute paths | `[]` | Extra directories files may be sent from |
+| `outbound.deniedPaths` | absolute paths | `[]` | Extra path prefixes that are never sent, on top of the built-in denylist and Talon's data dir, database and config file |
+| `outbound.maxBytes` | integer ≥ 1 | `20971520` | Per-file cap in bytes; each connector may cap lower |
+| `outbound.maxPerMessage` | integer 1-20 | `5` | Attachments per message; each connector may cap lower |
+| `outbound.allowedMimeTypes` | string[] | common images, PDF, plain text, CSV, Markdown, JSON | MIME types sniffed from the file contents; the extension is never trusted |
+
+With `threadArtifacts: false` and no `allowedRoots`, attachments are off. The path checks limit which paths an agent can name. A persona with `nativeTools: true` can copy any file it can read into an allowed root first, so Talon warns at startup for personas that combine `channel.attach` with native tools.
+
+---
+
 ## `subagents`
 
 ```yaml

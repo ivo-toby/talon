@@ -24,7 +24,16 @@ import type {
   AgentOutput,
   MessageTarget,
   SendReceipt,
+  AttachmentDeliveryReceipt,
+  OutboundAttachment,
+  OutboundAttachmentSupport,
 } from '../../channel-types.js';
+import {
+  WHATSAPP_OUTBOUND_ATTACHMENTS,
+  whatsappCaption,
+  whatsappDocumentMime,
+  whatsappMessageType,
+} from './whatsapp-outbound-media.js';
 import { resolveReplyToTriggerMode, shouldSendAsReply } from '../../channel-types.js';
 import type { Result } from '../../../core/types/result.js';
 import { ok, err } from '../../../core/types/result.js';
@@ -85,6 +94,8 @@ const MEDIA_DOWNLOAD_FAILED = 'whatsapp media download failed';
 export class WhatsAppConnector implements ChannelConnector {
   readonly type = 'whatsappBusiness';
   readonly name: string;
+  /** Uploaded to /media first; JPEG/PNG ≤ 5 MB as images, else documents. */
+  readonly outboundAttachments: OutboundAttachmentSupport = WHATSAPP_OUTBOUND_ATTACHMENTS;
 
   private handler?: (event: InboundEvent) => void | Promise<void>;
   /** Per-sender ordering: webhook requests are handled concurrently. */
@@ -212,22 +223,127 @@ export class WhatsAppConnector implements ChannelConnector {
     // The Cloud API has no group chats, so `groups` never applies here.
     const replyTarget = shouldSendAsReply(output.replyTo, mode, false) ? output.replyTo : undefined;
 
+    const context = (target: MessageTarget | undefined): Record<string, unknown> =>
+      target !== undefined ? { context: { message_id: target.externalMessageId } } : {};
+    const sendText = async (target: MessageTarget | undefined): Promise<Result<string | undefined, ChannelError>> => {
+      const result = await this.postMessage('send', {
+        messaging_product: 'whatsapp',
+        to: externalThreadId,
+        type: 'text',
+        text: { body: text },
+        ...context(target),
+      });
+      return result.map((data) => sentMessageId(data));
+    };
+
+    const attachments = output.attachments ?? [];
+    if (attachments.length === 0) {
+      const sent = await sendText(replyTarget);
+      if (sent.isErr()) return err(sent.error);
+      return sent.value !== undefined ? ok({ externalMessageId: sent.value }) : ok(undefined);
+    }
+
+    // Text first (carrying the reply context), then upload each file and
+    // send it as an image or document message. A failed text uploads nothing.
+    let receiptId: string | undefined;
+    let pendingReply = replyTarget;
+    if (output.body.trim() !== '') {
+      const sent = await sendText(pendingReply);
+      if (sent.isErr()) return err(sent.error);
+      receiptId = sent.value;
+      pendingReply = undefined;
+    }
+    const delivered: AttachmentDeliveryReceipt[] = [];
+    for (const [index, attachment] of attachments.entries()) {
+      const sent = await this.sendAttachment(externalThreadId, attachment, context(pendingReply));
+      if (sent.isErr()) {
+        this.logger.warn(
+          { channelName: this.name, index, mimeType: attachment.mimeType, size: attachment.size, err: sent.error.message },
+          'whatsapp: attachment send failed',
+        );
+        delivered.push({ index, status: 'failed', error: sent.error.message });
+        continue;
+      }
+      pendingReply = undefined;
+      receiptId ??= sent.value;
+      delivered.push({
+        index,
+        status: 'sent',
+        ...(sent.value !== undefined ? { externalMessageId: sent.value } : {}),
+      });
+    }
+    return ok({
+      ...(receiptId !== undefined ? { externalMessageId: receiptId } : {}),
+      attachments: delivered,
+    });
+  }
+
+  /**
+   * Uploads one file to `/{phone-number-id}/media` and sends it as an image
+   * or document message. Returns the sent message's `wamid`.
+   */
+  private async sendAttachment(
+    to: string,
+    attachment: OutboundAttachment,
+    context: Record<string, unknown>,
+  ): Promise<Result<string | undefined, ChannelError>> {
+    const type = whatsappMessageType(attachment);
+    const uploadMime = type === 'image' ? attachment.mimeType : whatsappDocumentMime(attachment.mimeType);
+    const mediaId = await this.uploadMedia(attachment, uploadMime);
+    if (mediaId.isErr()) return err(mediaId.error);
+
+    const caption = whatsappCaption(attachment);
+    const media: Record<string, unknown> = {
+      id: mediaId.value,
+      ...(caption !== undefined ? { caption } : {}),
+      ...(type === 'document' ? { filename: attachment.filename } : {}),
+    };
     const result = await this.postMessage('send', {
       messaging_product: 'whatsapp',
-      to: externalThreadId,
-      type: 'text',
-      text: { body: text },
-      ...(replyTarget !== undefined
-        ? { context: { message_id: replyTarget.externalMessageId } }
-        : {}),
+      recipient_type: 'individual',
+      to,
+      type,
+      [type]: media,
+      ...context,
     });
-    if (result.isErr()) {
-      return err(result.error);
+    return result.map((data) => sentMessageId(data));
+  }
+
+  /** Uploads bytes to the Cloud API media endpoint and returns the media ID. */
+  private async uploadMedia(
+    attachment: OutboundAttachment,
+    mimeType: string,
+  ): Promise<Result<string, ChannelError>> {
+    const apiVersion = this.config.apiVersion ?? DEFAULT_API_VERSION;
+    const url = `${GRAPH_API_BASE}/${apiVersion}/${this.config.phoneNumberId}/media`;
+    const form = new FormData();
+    form.append('messaging_product', 'whatsapp');
+    form.append('type', mimeType);
+    form.append('file', new Blob([new Uint8Array(attachment.data)], { type: mimeType }), attachment.filename);
+
+    let response: Response;
+    try {
+      response = await fetch(url, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${this.config.accessToken}` },
+        body: form,
+      });
+    } catch (fetchErr) {
+      return err(new ChannelError(`WhatsApp media upload network error: ${String(fetchErr)}`));
     }
-    const sentId = result.value.messages?.[0]?.id;
-    return typeof sentId === 'string' && sentId !== ''
-      ? ok({ externalMessageId: sentId })
-      : ok(undefined);
+    let data: { id?: unknown; error?: { code?: number; message?: string } };
+    try {
+      data = (await response.json()) as typeof data;
+    } catch {
+      return err(new ChannelError(`WhatsApp media upload: could not parse response (HTTP ${response.status})`));
+    }
+    if (data.error) {
+      return err(new ChannelError(`WhatsApp media upload failed (${data.error.code ?? response.status}): ${data.error.message ?? 'unknown error'}`));
+    }
+    if (!response.ok || typeof data.id !== 'string' || data.id === '') {
+      return err(new ChannelError(`WhatsApp media upload failed with HTTP ${response.status}`));
+    }
+    return ok(data.id);
   }
 
   /**
@@ -654,4 +770,10 @@ function parseFileSize(value: string | number | undefined): number | undefined {
   }
   const parsed = Number(value);
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined;
+}
+
+/** The `wamid` of the message a Cloud API send created, if reported. */
+function sentMessageId(data: WhatsAppSendResult): string | undefined {
+  const id = data.messages?.[0]?.id;
+  return typeof id === 'string' && id !== '' ? id : undefined;
 }
