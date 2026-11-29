@@ -293,6 +293,30 @@ export class QueueRepository extends BaseRepository {
     }
   }
 
+  /**
+   * IDs of the thread's non-collaboration items that still wait to run
+   * ('pending', or 'failed' awaiting a retry) and were enqueued no later than
+   * the given item. Used to keep steering in order.
+   */
+  findOlderWaiting(threadId: string, queueItemId: string): Result<string[], DbError> {
+    try {
+      const rows = this.db
+        .prepare(
+          `SELECT id FROM queue_items
+           WHERE thread_id = @threadId
+             AND id != @id
+             AND type != 'collaboration'
+             AND status IN ('pending', 'failed')
+             AND created_at <= (SELECT created_at FROM queue_items WHERE id = @id)
+           ORDER BY created_at ASC`,
+        )
+        .all({ threadId, id: queueItemId }) as Array<{ id: string }>;
+      return ok(rows.map((row) => row.id));
+    } catch (cause) {
+      return err(new DbError(`Failed to look up waiting queue items: ${String(cause)}`, cause instanceof Error ? cause : undefined));
+    }
+  }
+
   /** Moves a queue item directly to dead_letter state. */
   markDeadLetter(id: string, errorMessage: string): Result<void, DbError> {
     try {

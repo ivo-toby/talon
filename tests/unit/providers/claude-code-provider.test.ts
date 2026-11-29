@@ -467,6 +467,8 @@ describe('ClaudeCodeProvider', () => {
         }
         expect(steer.attach).toHaveBeenCalledTimes(1);
         expect(seen[0]).toMatchObject({ type: 'user', message: { content: 'put 5 milk on the list' } });
+        // The prompt carries a client uuid so the CLI echoes consumption.
+        expect(typeof seen[0]!.uuid).toBe('string');
         expect(seen[0]).not.toHaveProperty('client_composed');
         expect(seen[1]).toMatchObject({
           uuid: '11111111-1111-4111-8111-111111111111',
@@ -512,9 +514,14 @@ describe('ClaudeCodeProvider', () => {
         expect(result).toMatchObject({
           output: 'Added 5.\n\nChanged to 2.',
           sessionId: 's1',
-          usage: { inputTokens: 22, outputTokens: 5, totalCostUsd: 0.03 },
+          // Tokens are per turn (summed); total_cost_usd is cumulative (last wins).
+          usage: { inputTokens: 22, outputTokens: 5, totalCostUsd: 0.02 },
+          // Rotation gates on the last turn, not the sum.
+          lastStepUsage: { inputTokens: 12, outputTokens: 3 },
           isError: false,
         });
+        // Each turn ends with turn_end so the runner delivers it separately.
+        expect(events.filter((e) => e.type === 'turn_end')).toHaveLength(2);
         expect(steer.consumed).toHaveBeenCalledWith('22222222-2222-4222-8222-222222222222');
       } finally {
         vi.doUnmock('@anthropic-ai/claude-agent-sdk');
@@ -545,7 +552,10 @@ describe('ClaudeCodeProvider', () => {
           }
           finished = true;
         })();
-        for (let i = 0; i < 40 && !finished; i++) {
+        // Advance fake time until the run ends, bounded by real time: on a cold
+        // module cache the provider may arm its guard only after a while.
+        const deadline = Date.now() + 4_000;
+        while (!finished && Date.now() < deadline) {
           await new Promise<void>((resolve) => setImmediate(resolve));
           await vi.advanceTimersByTimeAsync(1_000);
         }
@@ -554,6 +564,68 @@ describe('ClaudeCodeProvider', () => {
         expect(steer.close).toHaveBeenCalled();
       } finally {
         vi.useRealTimers();
+        vi.doUnmock('@anthropic-ai/claude-agent-sdk');
+      }
+    });
+
+    it('a system frame after the turn does not disarm the follow-up guard', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const steer = steeringSpy();
+      const queryMock = vi.fn((args: { prompt: AsyncIterable<Streamed> }) =>
+        (async function* () {
+          const input = args.prompt[Symbol.asyncIterator]();
+          await input.next();
+          steer.send('44444444-4444-4444-8444-444444444444', 'make that 2');
+          yield { type: 'result', result: 'Added 5.', usage: {}, is_error: false, user_message_uuids: ['first'] };
+          // A non-turn frame (e.g. a session-state notice) arrives, then nothing.
+          yield { type: 'system', subtype: 'session_state' };
+          await input.next();
+          const end = await input.next();
+          if (!end.done) throw new Error('input stream should be closed');
+        })(),
+      );
+      vi.doMock('@anthropic-ai/claude-agent-sdk', () => ({ query: queryMock }));
+      try {
+        let finished = false;
+        const done = (async () => {
+          for await (const _e of provider.createExecutionStrategy().run(runInput(steer))) {
+            // drain
+          }
+          finished = true;
+        })();
+        const deadline = Date.now() + 4_000;
+        while (!finished && Date.now() < deadline) {
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          await vi.advanceTimersByTimeAsync(1_000);
+        }
+        await done;
+        expect(finished).toBe(true);
+        expect(steer.consumed).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+        vi.doUnmock('@anthropic-ai/claude-agent-sdk');
+      }
+    });
+
+    it('accepts the singular user_message_uuid when the list is missing', async () => {
+      const steer = steeringSpy();
+      const queryMock = vi.fn((args: { prompt: AsyncIterable<Streamed> }) =>
+        (async function* () {
+          const input = args.prompt[Symbol.asyncIterator]();
+          await input.next();
+          steer.send('55555555-5555-4555-8555-555555555555', 'make that 2');
+          await input.next();
+          yield { type: 'result', result: 'ok', usage: {}, is_error: false, user_message_uuid: '55555555-5555-4555-8555-555555555555' };
+          await input.next();
+        })(),
+      );
+      vi.doMock('@anthropic-ai/claude-agent-sdk', () => ({ query: queryMock }));
+      try {
+        for await (const _e of provider.createExecutionStrategy().run(runInput(steer))) {
+          // drain
+        }
+        expect(steer.consumed).toHaveBeenCalledWith('55555555-5555-4555-8555-555555555555');
+      } finally {
         vi.doUnmock('@anthropic-ai/claude-agent-sdk');
       }
     });

@@ -26,6 +26,8 @@ import {
 import type { ActiveRunInfo, RunRegistry } from './run-registry.js';
 
 export const STOPPED_REPLY = 'Stopped.';
+/** Stop commands remembered for redelivery dedup. */
+const MAX_REMEMBERED_STOP_KEYS = 1_000;
 export const NOTHING_RUNNING_REPLY = 'Nothing is running.';
 
 export interface StopRequester {
@@ -164,6 +166,13 @@ export interface StopCommandHandlerDeps {
  * photo captioned "/stop" is not swallowed.
  */
 export class StopCommandHandler implements InboundCommandHandler {
+  /**
+   * Delivery keys of stop commands already handled. A stop is never stored,
+   * so the pipeline's dedup cannot catch a redelivered update; without this a
+   * redelivery could stop a later run.
+   */
+  private readonly handledKeys = new Set<string>();
+
   constructor(private readonly deps: StopCommandHandlerDeps) {}
 
   async handle(context: InboundCommandContext): Promise<InboundCommandOutcome> {
@@ -171,6 +180,17 @@ export class StopCommandHandler implements InboundCommandHandler {
     if ((event.attachments?.length ?? 0) > 0) return 'pass';
     const command = parseStopCommand(event.content);
     if (command === null) return 'pass';
+
+    const deliveryKey = `${event.channelName}:${event.idempotencyKey}`;
+    if (this.handledKeys.has(deliveryKey)) {
+      this.deps.logger.debug({ channelName: event.channelName }, 'stop command: redelivered, ignored');
+      return 'handled';
+    }
+    this.handledKeys.add(deliveryKey);
+    if (this.handledKeys.size > MAX_REMEMBERED_STOP_KEYS) {
+      const oldest = this.handledKeys.values().next().value;
+      if (oldest !== undefined) this.handledKeys.delete(oldest);
+    }
 
     // No thread yet means nothing ever ran here; the request is still audited.
     const stopped = this.deps.stopService.stopThread(threadId, {

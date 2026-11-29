@@ -6789,7 +6789,7 @@ describe('AgentRunner stop requests', () => {
       content: 'make that 2',
     };
 
-    it('hands a mid-run message to a steering provider and completes its queue item once consumed', async () => {
+    it('a stop drops every message handed to the run, consumed or not', async () => {
       const { started } = makeSteerable(true);
       const running = runner.run(makeQueueItem());
       const input = await started;
@@ -6800,16 +6800,104 @@ describe('AgentRunner stop requests', () => {
       expect(runRegistry.offerSteering(offer)).toBe(true);
       expect(delivered[0]?.id).toBe('msg-002');
       expect(delivered[0]?.content).toContain('make that 2');
-      expect((ctx.repos as any).queue.completeSteered).not.toHaveBeenCalled();
-
+      // Consumption only records; queue items are settled when the run ends.
       input.steering!.consumed('msg-002');
-      expect((ctx.repos as any).queue.completeSteered).toHaveBeenCalledWith('qi-002');
+      expect((ctx.repos as any).queue.completeSteered).not.toHaveBeenCalled();
 
       const [run] = runRegistry.list();
       runRegistry.abortRun(run!.runId, { kind: 'stopped', source: 'cli', requestedBy: 't' });
       await running;
+      expect((ctx.repos as any).queue.completeSteered).toHaveBeenCalledWith('qi-002');
       // A stopped run takes no more messages.
       expect(runRegistry.offerSteering({ ...offer, messageId: 'msg-003' })).toBe(false);
+    });
+
+    function useResolvableSteeringProvider() {
+      let release!: (result: { output: string; isError: boolean }) => void;
+      let failWith!: (error: Error) => void;
+      let started!: (input: AgentRunInputLike) => void;
+      const startedP = new Promise<AgentRunInputLike>((r) => (started = r));
+      ctx.providerRegistry = {
+        getDefault: vi.fn().mockReturnValue({
+          provider: {
+            name: 'steer-cli',
+            createExecutionStrategy: () => ({
+              type: 'cli' as const,
+              supportsSessionResumption: false as const,
+              supportsSteering: true,
+              run: (input: AgentRunInputLike) => {
+                started(input);
+                return new Promise((resolve, reject) => {
+                  release = ({ output, isError }) =>
+                    resolve({ output, sessionId: undefined, usage: { inputTokens: 1, outputTokens: 1 }, isError });
+                  failWith = reject;
+                });
+              },
+            }),
+            prepareBackgroundInvocation: vi.fn(),
+            parseBackgroundResult: vi.fn(),
+            estimateContextUsage: vi.fn().mockReturnValue({ inputTokens: 0, metrics: {} }),
+          },
+          config: makeAgentRunnerProviderConfig(),
+        }),
+      } as any;
+      (ctx.repos as any).queue = { completeSteered: vi.fn().mockReturnValue(ok(true)) };
+      return {
+        started: startedP,
+        release: (output: string) => release({ output, isError: false }),
+        fail: (message: string) => failWith(new Error(message)),
+      };
+    }
+
+    it('a run that succeeds completes only the messages its model consumed', async () => {
+      const provider = useResolvableSteeringProvider();
+      const running = runner.run(makeQueueItem());
+      const input = await provider.started;
+      input.steering!.attach(() => {});
+      runRegistry.offerSteering(offer);
+      runRegistry.offerSteering({ ...offer, queueItemId: 'qi-003', messageId: 'msg-003' });
+      input.steering!.consumed('msg-002');
+      provider.release('Changed to 2.');
+      expect((await running).isOk()).toBe(true);
+      expect((ctx.repos as any).queue.completeSteered).toHaveBeenCalledTimes(1);
+      expect((ctx.repos as any).queue.completeSteered).toHaveBeenCalledWith('qi-002');
+    });
+
+    it('a run that fails completes nothing, so its steered messages run after the retry', async () => {
+      const provider = useResolvableSteeringProvider();
+      const running = runner.run(makeQueueItem());
+      const input = await provider.started;
+      input.steering!.attach(() => {});
+      runRegistry.offerSteering(offer);
+      input.steering!.consumed('msg-002');
+      provider.fail('provider crashed');
+      expect((await running).isErr()).toBe(true);
+      expect((ctx.repos as any).queue.completeSteered).not.toHaveBeenCalled();
+    });
+
+    it('once the provider is done the run can no longer be stopped (no false "Stopped.")', async () => {
+      const provider = useResolvableSteeringProvider();
+      const connector = ctx.channelRegistry.get('test-channel')!;
+      let releaseSend!: () => void;
+      let sending!: () => void;
+      const sendingP = new Promise<void>((r) => (sending = r));
+      vi.mocked(connector.send).mockImplementation(async (_target, output) => {
+        // Hold only the delivery of the answer; other sends pass through.
+        if ((output as { body?: string }).body === 'Added 2 milk.') {
+          sending();
+          await new Promise<void>((r) => (releaseSend = r));
+        }
+        return ok(undefined);
+      });
+      const running = runner.run(makeQueueItem());
+      await provider.started;
+      provider.release('Added 2 milk.');
+      await sendingP;
+      // Delivery is in progress: the run is no longer stoppable or steerable.
+      expect(runRegistry.list()).toHaveLength(0);
+      expect(runRegistry.offerSteering(offer)).toBe(false);
+      releaseSend();
+      expect((await running).isOk()).toBe(true);
     });
 
     it('gives no steering channel to a provider that cannot steer, or when steering is off', async () => {
@@ -6849,5 +6937,31 @@ describe('AgentRunner stop requests', () => {
     expect(result.isErr()).toBe(true);
     expect(input.abortSignal?.aborted).toBe(true);
     expect(ctx.repos.run.updateStatus).toHaveBeenCalledWith(expect.any(String), 'failed', expect.anything());
+  });
+});
+
+describe('AgentRunner multi-turn delivery (steering)', () => {
+  it('delivers each turn separately, so a NO_REPLY turn stays silent and turns are not glued', async () => {
+    vi.clearAllMocks();
+    const ctx = makeMockContext();
+    const runner = new AgentRunner(ctx, { runRegistry: new RunRegistry() });
+    mockQuery.mockReset();
+    mockQuery.mockReturnValue(
+      (async function* () {
+        yield { type: 'assistant', message: { content: [{ type: 'text', text: 'NO_REPLY' }] } };
+        yield { type: 'result', result: 'NO_REPLY', session_id: 's1', usage: { input_tokens: 1, output_tokens: 1 }, is_error: false };
+        yield { type: 'assistant', message: { content: [{ type: 'text', text: 'Changed it to 2.' }] } };
+        yield { type: 'result', result: 'Changed it to 2.', session_id: 's1', usage: { input_tokens: 1, output_tokens: 1 }, is_error: false };
+      })(),
+    );
+
+    const result = await runner.run(makeQueueItem());
+    expect(result.isOk()).toBe(true);
+    const bodies = vi
+      .mocked(ctx.channelRegistry.get('test-channel')!.send)
+      .mock.calls.map((call) => (call[1] as { body: string }).body);
+    expect(bodies).toContain('Changed it to 2.');
+    expect(bodies.some((body) => body.includes('NO_REPLY'))).toBe(false);
+    expect(bodies.some((body) => body.includes('NO_REPLYChanged'))).toBe(false);
   });
 });

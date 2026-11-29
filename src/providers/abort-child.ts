@@ -8,7 +8,8 @@ export const ABORT_KILL_GRACE_MS = 5_000;
  * CLI can shut down its own MCP server children, then SIGKILL after
  * `graceMs` when it is still running.
  *
- * @returns a function that detaches the listener; call it when the child exits.
+ * @returns a function that detaches the abort listener. An escalation that
+ *          already started keeps running until the child exits.
  */
 export function killChildOnAbort(
   child: ChildProcess,
@@ -16,7 +17,6 @@ export function killChildOnAbort(
   graceMs: number = ABORT_KILL_GRACE_MS,
 ): () => void {
   if (!signal) return () => {};
-  let forceTimer: ReturnType<typeof setTimeout> | undefined;
   const onAbort = (): void => {
     if (child.exitCode !== null || child.signalCode !== null) return;
     try {
@@ -24,7 +24,9 @@ export function killChildOnAbort(
     } catch {
       // The child may already be gone.
     }
-    forceTimer = setTimeout(() => {
+    // The SIGKILL escalation is tied to the child, not to the caller: a
+    // caller that detaches (e.g. a generator's finally) must not cancel it.
+    const forceTimer = setTimeout(() => {
       if (child.exitCode === null && child.signalCode === null) {
         try {
           child.kill('SIGKILL');
@@ -34,6 +36,7 @@ export function killChildOnAbort(
       }
     }, graceMs);
     forceTimer.unref?.();
+    child.once('exit', () => clearTimeout(forceTimer));
   };
   if (signal.aborted) {
     onAbort();
@@ -42,6 +45,5 @@ export function killChildOnAbort(
   }
   return () => {
     signal.removeEventListener('abort', onAbort);
-    if (forceTimer) clearTimeout(forceTimer);
   };
 }

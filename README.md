@@ -659,23 +659,25 @@ A message you send while the agent is still working on your previous one reaches
 The agent sees the second message between its tool calls, marked as sent while it was working, and can correct course before it answers.
 
 - **Providers:** claude-code (the SDK's streaming input; the message is folded in between tool rounds, or answered in a follow-up turn of the same run) and openai-compatible (added before the wrapper's next model step; the Responses API mode does not steer). Gemini CLI and Codex CLI cannot take a message mid-run: there the message waits in the queue and runs next, as before.
-- **Nothing gets lost:** the message is stored and queued as usual before it is offered to the run, and its queue item is completed only once the provider reports that the model has seen it. A message that arrives too late, after the run's last step, simply runs next on its own.
+- **Nothing gets lost:** the message is stored and queued as usual before it is offered to the run. Its queue item is settled when the run ends: completed when the run succeeded and its model saw the message; left in the queue when the message arrived too late (after the run's last step) or the run failed, so it then runs on its own, after the retry. A daemon crash leaves it queued too.
+- **Order is kept:** a message is not steered while an older message of the conversation still waits in the queue (for example a photo sent just before "use that one"); it then waits behind it.
 - **Scope:** only foreground runs of the same conversation and persona. Schedule, A2A and voice runs never take steering messages; reactions and image messages never steer. At most 10 messages are steered into one run; more queue.
-- **One answer:** the run answers both messages together. Token usage of all its turns is summed on the run.
+- **Answers:** when the message arrives after Claude finished its turn, Claude answers it in a follow-up turn of the same run. Each turn's answer is delivered as soon as that turn ends, as its own message (a turn that is only `NO_REPLY` stays silent). Token usage of all turns is summed on the run; the cost is the query's running total.
 - Set `agentRunner.steering: false` to turn it off (every message then waits in the queue). Hot reload applies it to new messages.
 
-`/stop` still stops a run outright.
+`/stop` still stops a run outright, and also drops the messages already handed to it: after "put 5 milk on the list", "oh wait, make that 2" and `/stop`, nothing more happens.
 
 #### Stopping a Run
 
-Send `/stop` or `/cancel` in a conversation to abort the agent run that is working on it. The command works in every chat channel (Telegram, Slack, Discord, WhatsApp, email, terminal) and is answered by Talon itself:
+Send `/stop` or `/cancel` in a conversation to abort the agent run that is working on it. The command is answered by Talon itself, in every chat channel (Telegram, Slack, Discord, WhatsApp, email, terminal):
 
 - It is handled before queueing, so it never waits behind the run it should stop, and it is never stored as a message or shown to the agent.
 - Only a sender who passes the chat's normal gates (`allowedChatIds`, allowed senders, group rules such as `requireMention`) can use it. In a Telegram group with `requireMention`, send `@YourBot /stop` or reply to one of the bot's messages with `/stop`; `/stop@OtherBot` is ignored.
 - Talon replies `Stopped.`, or `Nothing is running.` when no run is in flight.
-- The whole message must be the command. An email reply that quotes the previous mail is a normal message, and Slack's client may treat `/stop` as a slash command (start it with a space, or use the CLI).
+- The whole message must be the command, apart from leading bot mentions: in a Slack channel, where Talon only sees messages that mention it, send `@YourBot /stop`. A reply in a Slack thread is a separate conversation from the channel message that started the run, so `/stop` there answers "Nothing is running." An email reply that quotes the previous mail is a normal message, and Slack's client may treat a bare `/stop` as a slash command (start it with a space or a mention, or use the CLI).
+- A stop that arrives after the agent finished working (while its answer is being delivered) answers "Nothing is running.": the answer is already on its way.
 - The provider is stopped, not just ignored: the Claude SDK query is aborted, and CLI providers (Gemini CLI, Codex CLI, the openai-compatible wrapper) get SIGTERM and, after 5 s, SIGKILL. In-flight host-tool calls of the run stop waiting, and `execution_env` sandboxes the run created with `autoDestroy` are destroyed.
-- The run is recorded as `cancelled` and its queue item completes without a retry, so it does not come back after a restart.
+- The run is recorded as `cancelled` and its queue item completes without a retry, so it does not come back after a restart. An A2A run stopped with `talonctl run cancel` is stopped by canceling its A2A task: the task is `canceled`, and the run is recorded `failed` with "A2A task canceled", as for `persona_task_cancel`.
 - Messages queued behind the run are kept and run next, in their normal order. A2A tasks the run delegated and background agents keep running; cancel those with `persona_task_cancel`, `talonctl a2a cancel` or `background_agent` `cancel`. Voice sessions end with their own lifecycle and are not stopped by `/stop`.
 - Every stop request is audit-logged as `run.cancel` (who, which channel, which run, and whether anything was running).
 

@@ -357,6 +357,26 @@ describe('QueueRepository', () => {
       expect(repo.defer(id, 1)._unsafeUnwrap()).toBe(false);
     });
 
+    it('findOlderWaiting lists waiting non-collaboration items enqueued before the given one', async () => {
+      const add = (type: 'message' | 'collaboration'): string => {
+        const id = uuid();
+        repo.enqueue({ id, thread_id: threadId, message_id: null, type, payload: '{}', max_attempts: 1 });
+        return id;
+      };
+      const running = add('message');
+      repo.claimNext(threadId);
+      const photo = add('message');
+      const collab = add('collaboration');
+      await new Promise((r) => setTimeout(r, 5));
+      const text = add('message');
+      const older = repo.findOlderWaiting(threadId, text)._unsafeUnwrap();
+      expect(older).toContain(photo);
+      expect(older).not.toContain(running);
+      expect(older).not.toContain(collab);
+      expect(older).not.toContain(text);
+      expect(repo.findOlderWaiting(threadId, photo)._unsafeUnwrap()).not.toContain(text);
+    });
+
     it('completeSteered completes only a pending item, so a steered message never runs twice', () => {
       const pending = enqueue();
       expect(repo.completeSteered(pending)._unsafeUnwrap()).toBe(true);

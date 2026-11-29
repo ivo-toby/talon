@@ -143,7 +143,8 @@ export class OpenAiCompatibleProvider implements AgentProvider {
         type: 'sdk' as const,
         supportsSessionResumption: true as const,
         requiresContinuationAfterContextRotation: true as const,
-        supportsSteering: true,
+        // Responses-API mode runs without Mastra's prepareStep: no steering.
+        supportsSteering: false,
         run: (input: AgentRunInput) => this.streamForeground(input),
       };
     }
@@ -151,7 +152,9 @@ export class OpenAiCompatibleProvider implements AgentProvider {
     return {
       type: 'sdk' as const,
       supportsSessionResumption: false as const,
-      supportsSteering: true,
+      // Steering needs the Mastra agent loop (prepareStep); the Responses-API
+      // mode does not have it.
+      supportsSteering: this.resolveApiMode() !== 'responses',
       run: (input: AgentRunInput) => this.streamForeground(input),
     };
   }

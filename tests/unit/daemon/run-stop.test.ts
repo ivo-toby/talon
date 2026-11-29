@@ -160,6 +160,27 @@ describe('StopCommandHandler', () => {
     expect(send).toHaveBeenCalledWith('12345', { body: NOTHING_RUNNING_REPLY });
   });
 
+  it('ignores a redelivered stop command (same delivery key)', async () => {
+    const first = registry.register(info());
+    await handler.handle({ event: event({ idempotencyKey: 'upd-7' }), channelId: 'c1', threadId: 'thread-1' });
+    expect(first.signal.aborted).toBe(true);
+    first.unregister();
+
+    // A later run must not be stopped by a redelivery of the same update.
+    const later = registry.register(info({ runId: 'run-2' }));
+    expect(
+      await handler.handle({ event: event({ idempotencyKey: 'upd-7' }), channelId: 'c1', threadId: 'thread-1' }),
+    ).toBe('handled');
+    expect(later.signal.aborted).toBe(false);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops a run from a Slack-style message that mentions the bot', async () => {
+    const registration = registry.register(info());
+    await handler.handle({ event: event({ content: '<@U0BOT> /stop', idempotencyKey: 'k-slack' }), channelId: 'c1', threadId: 'thread-1' });
+    expect(registration.signal.aborted).toBe(true);
+  });
+
   it('passes other messages and stop commands with attachments', async () => {
     registry.register(info());
     expect(

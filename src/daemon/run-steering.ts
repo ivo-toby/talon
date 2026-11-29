@@ -6,11 +6,21 @@
  *
  * The queue stays the source of truth. The pipeline persists and enqueues the
  * message as usual and then offers it here. The run's provider delivers it to
- * the model; only when the provider reports the model has seen it is its
- * queue item completed (`QueueRepository.completeSteered`). A message the
- * provider never consumes, because the run ended first, was rejected, or the
- * provider cannot steer, simply runs next from the queue: steering can make a
- * message arrive earlier, never get lost.
+ * the model and reports when the model has seen it (`consumed`). The queue
+ * items are settled by the runner when the run ends, never earlier:
+ *
+ * - the run succeeds: the consumed messages are completed
+ *   (`QueueRepository.completeSteered`); the others run next on their own;
+ * - the run is stopped: every message handed to it is completed, because a
+ *   stop means stop, also for "oh wait, make that 2";
+ * - the run fails: nothing is completed, so the messages run after the
+ *   retry (the retried run does not see them), and a daemon crash leaves
+ *   them queued as well.
+ *
+ * Steering therefore makes a message arrive earlier; it never loses one.
+ * Order is kept: a message is not steered while an older message of the
+ * thread still waits in the queue (a photo, a reaction, an earlier message
+ * that arrived before the provider started).
  */
 
 import type pino from 'pino';
@@ -32,19 +42,13 @@ export function frameSteeringMessage(content: string): string {
   ].join('\n');
 }
 
-interface PendingSteer {
-  offer: SteeringOffer;
-  message: SteeringMessage;
-}
-
-/** Daemon side of {@link RunSteering} for one run. */
+/** Daemon side of {@link RunSteering} for one provider attempt. */
 export class SteeringInbox implements RunSteering {
   private deliver: ((message: SteeringMessage) => void) | null = null;
   private closed = false;
-  private accepted = 0;
-  private readonly pending = new Map<string, PendingSteer>();
-
-  constructor(private readonly onConsumed: (offer: SteeringOffer) => void) {}
+  /** Offers handed to the provider, in order, keyed by message ID. */
+  private readonly delivered = new Map<string, SteeringOffer>();
+  private readonly consumedIds = new Set<string>();
 
   attach(deliver: (message: SteeringMessage) => void): void {
     if (this.closed) return;
@@ -52,10 +56,7 @@ export class SteeringInbox implements RunSteering {
   }
 
   consumed(id: string): void {
-    const pending = this.pending.get(id);
-    if (!pending) return;
-    this.pending.delete(id);
-    this.onConsumed(pending.offer);
+    if (this.delivered.has(id)) this.consumedIds.add(id);
   }
 
   close(): void {
@@ -68,29 +69,48 @@ export class SteeringInbox implements RunSteering {
     return !this.closed && this.deliver !== null;
   }
 
+  /** Every offer handed to the provider, consumed or not. */
+  deliveredOffers(): SteeringOffer[] {
+    return [...this.delivered.values()];
+  }
+
+  /** The offers the provider reported the model has seen. */
+  consumedOffers(): SteeringOffer[] {
+    return [...this.delivered.values()].filter((offer) => this.consumedIds.has(offer.messageId));
+  }
+
+  /** Queue item IDs this inbox holds; they do not block later messages. */
+  heldQueueItemIds(): Set<string> {
+    return new Set([...this.delivered.values()].map((offer) => offer.queueItemId));
+  }
+
   /**
    * Hands a message to the provider. Returns false when the inbox is closed,
    * the provider has not attached yet, or the per-run cap is reached; the
    * message then stays in the queue.
    */
   offer(offer: SteeringOffer): boolean {
-    if (!this.isOpen || this.accepted >= MAX_STEERED_MESSAGES_PER_RUN) return false;
+    if (!this.isOpen || this.delivered.size >= MAX_STEERED_MESSAGES_PER_RUN) return false;
+    if (this.delivered.has(offer.messageId)) return true;
     const message: SteeringMessage = {
       id: offer.messageId,
       content: frameSteeringMessage(offer.content),
     };
-    this.pending.set(message.id, { offer, message });
-    this.accepted++;
     try {
       this.deliver!(message);
     } catch {
-      this.pending.delete(message.id);
-      this.accepted--;
       return false;
     }
+    this.delivered.set(offer.messageId, offer);
     return true;
   }
 }
+
+/**
+ * Queue lookup for steering order: IDs of the thread's queue items that wait
+ * to run and are older than the offered one.
+ */
+export type OlderWaitingItems = (threadId: string, queueItemId: string) => string[];
 
 export class RunSteeringService implements SteeringTarget {
   constructor(
@@ -99,12 +119,19 @@ export class RunSteeringService implements SteeringTarget {
       logger: pino.Logger;
       /** Read per offer so a hot reload of `agentRunner.steering` applies. */
       isEnabled: () => boolean;
+      /** Without it, order is not checked (tests). */
+      olderWaitingItems?: OlderWaitingItems;
     },
   ) {}
 
   offer(offer: SteeringOffer): boolean {
     if (!this.deps.isEnabled()) return false;
-    const accepted = this.deps.registry.offerSteering(offer);
+    const accepted = this.deps.registry.offerSteering(offer, (held) => {
+      // Keep order: an older message still waiting (not one this run already
+      // holds) must be answered first, so this one waits behind it.
+      const older = this.deps.olderWaitingItems?.(offer.threadId, offer.queueItemId) ?? [];
+      return older.some((id) => !held.has(id));
+    });
     if (accepted) {
       this.deps.logger.info(
         { threadId: offer.threadId, queueItemId: offer.queueItemId, messageId: offer.messageId },

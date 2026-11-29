@@ -243,17 +243,25 @@ export class ClaudeCodeProvider implements AgentProvider {
       steering?.close();
       inputStream?.end();
     };
-    const markConsumed = (uuids: unknown): void => {
-      if (!steering || !Array.isArray(uuids)) return;
+    // Consumption is read from `user_message_uuids`, with the singular
+    // `user_message_uuid` as fallback for producers that send only that.
+    const markConsumed = (frame: { user_message_uuids?: unknown; user_message_uuid?: unknown }): void => {
+      if (!steering) return;
+      const uuids = Array.isArray(frame.user_message_uuids)
+        ? frame.user_message_uuids
+        : [frame.user_message_uuid];
       for (const uuid of uuids) {
         if (typeof uuid === 'string' && pendingSteers.delete(uuid)) steering.consumed(uuid);
       }
     };
     if (steering && inputStream) {
+      // A client uuid on the prompt makes the CLI echo the uuids a turn
+      // consumed (`user_message_uuids`) on its frames and result.
       inputStream.push({
         type: 'user',
         message: { role: 'user', content: input.prompt },
         parent_tool_use_id: null,
+        uuid: randomUUID(),
       });
       steering.attach((steer) => {
         pendingSteers.add(steer.id);
@@ -281,9 +289,11 @@ export class ClaudeCodeProvider implements AgentProvider {
 
     try {
       for await (const message of agentQuery) {
-        clearSteeringGuard();
         if (message.type === 'assistant') {
-          markConsumed((message as { user_message_uuids?: unknown }).user_message_uuids);
+          // A turn is running: the follow-up guard is no longer needed.
+          // Other frames (system, hooks, tasks) do not count as a turn.
+          clearSteeringGuard();
+          markConsumed(message);
         }
         if (message.type === 'assistant' && message.message?.content) {
           for (const block of this.getContentBlocks(message.message.content)) {
@@ -323,6 +333,7 @@ export class ClaudeCodeProvider implements AgentProvider {
             total_cost_usd?: number;
             is_error?: boolean;
             user_message_uuids?: unknown;
+            user_message_uuid?: unknown;
           };
 
           results.push({
@@ -339,7 +350,9 @@ export class ClaudeCodeProvider implements AgentProvider {
           });
 
           if (inputStream) {
-            markConsumed(result.user_message_uuids);
+            // Each turn's answer is delivered when the turn ends.
+            yield { type: 'turn_end' };
+            markConsumed(result);
             if (pendingSteers.size === 0 || result.is_error) {
               // Everything sent has been answered (or the turn failed): end
               // the query. Messages offered from now on stay queued.
@@ -639,6 +652,12 @@ function combineResults(results: readonly RunResult[]): RunResult | null {
     return total;
   };
   const last = results[results.length - 1];
+  // total_cost_usd is cumulative across the turns of one streaming-input
+  // query (each result carries the running total), so the last value is the
+  // run's cost; usage is per turn and is summed for accounting, while the
+  // last turn's usage is what context rotation must gate on.
+  const lastCost = [...results].reverse().find((r) => r.usage.totalCostUsd !== undefined)?.usage
+    .totalCostUsd;
   return {
     output: results
       .map((r) => r.output)
@@ -650,8 +669,9 @@ function combineResults(results: readonly RunResult[]): RunResult | null {
       outputTokens: sum((r) => r.usage.outputTokens) ?? 0,
       cacheReadTokens: sum((r) => r.usage.cacheReadTokens),
       cacheWriteTokens: sum((r) => r.usage.cacheWriteTokens),
-      totalCostUsd: sum((r) => r.usage.totalCostUsd),
+      ...(lastCost !== undefined ? { totalCostUsd: lastCost } : {}),
     },
+    lastStepUsage: last.usage,
     isError: last.isError,
   };
 }

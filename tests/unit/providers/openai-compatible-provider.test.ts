@@ -1262,6 +1262,19 @@ describe('OpenAiCompatibleProvider steering', () => {
     });
     const strategy = provider.createExecutionStrategy();
     expect(strategy.supportsSteering).toBe(true);
+    // The Responses-API mode has no prepareStep, so it does not steer.
+    for (const options of [
+      { apiMode: 'responses' },
+      { apiMode: 'responses', sessionMode: 'previous_response_id' },
+    ]) {
+      const responses = new OpenAiCompatibleProvider({
+        enabled: true,
+        command: 'node',
+        contextWindowTokens: 128_000,
+        options: { defaultModel: 'm', baseUrl: 'http://127.0.0.1:1/v1', ...options },
+      });
+      expect(responses.createExecutionStrategy().supportsSteering).toBe(false);
+    }
 
     const events: AgentStreamEvent[] = [];
     for await (const event of strategy.run({

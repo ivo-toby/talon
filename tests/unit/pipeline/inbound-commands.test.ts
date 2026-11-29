@@ -7,11 +7,16 @@ describe('parseStopCommand', () => {
     ['/STOP', 'stop'],
     ['  /cancel  ', 'cancel'],
     ['/stop@my_bot', 'stop'],
+    // Slack and Discord pass the bot mention through unchanged.
+    ['<@U0123ABC> /stop', 'stop'],
+    ['<@!123456789> /cancel', 'cancel'],
+    ['@talon_bot /stop', 'stop'],
+    ['<@U1>, /stop', 'stop'],
   ])('%j is %s', (input, expected) => {
     expect(parseStopCommand(input)).toBe(expected);
   });
 
-  it.each(['stop', '/stop now', '/stopping', 'please /stop', '/stop@', ''])(
+  it.each(['stop', '/stop now', '/stopping', 'please /stop', '/stop@', '', '<@U1> please /stop', '<@U1>'])(
     '%j is not a command',
     (input) => {
       expect(parseStopCommand(input)).toBeNull();

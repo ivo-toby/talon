@@ -23,7 +23,7 @@ import type { SteeringOffer } from '../pipeline/steering.js';
 import type { SteeringInbox } from './run-steering.js';
 
 /** What kind of work a registered run is doing. */
-export type RunKind = 'foreground' | 'schedule' | 'a2a' | 'voice';
+export type RunKind = 'foreground' | 'schedule' | 'a2a';
 
 /** Why a run was aborted. */
 export type RunAbortReason =
@@ -145,13 +145,17 @@ export class RunRegistry {
    * runs the same persona and takes steering messages. Returns true when the
    * run's provider accepted it. A stopped run never takes messages.
    */
-  offerSteering(offer: SteeringOffer): boolean {
+  offerSteering(
+    offer: SteeringOffer,
+    isBlocked: (heldQueueItemIds: Set<string>) => boolean = () => false,
+  ): boolean {
     const candidates = this.forThread(offer.threadId)
       .filter((info) => info.kind === 'foreground' && info.personaId === offer.personaId)
       .reverse();
     for (const info of candidates) {
       const entry = this.runs.get(info.runId);
-      if (!entry || entry.reason !== null || !entry.steering) continue;
+      if (!entry || entry.reason !== null || !entry.steering?.isOpen) continue;
+      if (isBlocked(entry.steering.heldQueueItemIds())) return false;
       if (entry.steering.offer(offer)) return true;
     }
     return false;

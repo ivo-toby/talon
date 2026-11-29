@@ -103,6 +103,11 @@ export type AgentStreamEvent =
       excerptChars?: number;
     }
   | { type: 'result'; result: AgentRunResult }
+  /**
+   * A query that answers several messages (steering) finished one of its
+   * turns; the runner delivers that turn's text as its own block.
+   */
+  | { type: 'turn_end' }
   | { type: 'error'; message: string; diagnostic?: ProviderErrorDiagnostic };
 
 export interface SDKExecutionStrategy {

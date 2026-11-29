@@ -82,7 +82,7 @@ import {
   type RunAbortReason,
   type RunRegistration,
 } from './run-registry.js';
-import { SteeringInbox, type SteeringOffer } from './run-steering.js';
+import { SteeringInbox } from './run-steering.js';
 
 /** Default maximum time (ms) a provider query (SDK or CLI) may run before being aborted. */
 const DEFAULT_QUERY_TIMEOUT_MS = 10 * 60 * 1000; // 10 minutes
@@ -668,6 +668,8 @@ export class AgentRunner {
       },
       { once: true },
     );
+    // Steering inboxes of this run's provider attempts; settled when the run ends.
+    const steeringInboxes: SteeringInbox[] = [];
     const runStopReason = (): Extract<RunAbortReason, { kind: 'stopped' }> | null => {
       const reason = runRegistration?.reason() ?? null;
       return reason?.kind === 'stopped' ? reason : null;
@@ -1421,16 +1423,19 @@ export class AgentRunner {
                   const attemptAbort = new AbortController();
                   // Steering: chat messages sent while this foreground run works
                   // are handed to it (see run-steering.ts). One inbox per
-                  // attempt, so a fresh-session retry starts clean; a message
-                  // the attempt never consumed stays queued.
+                  // attempt, so a fresh-session retry starts clean; queue items
+                  // are settled only when the run ends.
                   const steeringInbox =
                     runRegistration !== null &&
                     runRegistration.info.kind === 'foreground' &&
                     strategy.supportsSteering === true &&
                     this.ctx.config.agentRunner.steering !== false
-                      ? new SteeringInbox((offer) => this.completeSteeredItem(runId, offer))
+                      ? new SteeringInbox()
                       : null;
-                  if (steeringInbox) runRegistration?.setSteering(steeringInbox);
+                  if (steeringInbox) {
+                    steeringInboxes.push(steeringInbox);
+                    runRegistration?.setSteering(steeringInbox);
+                  }
                   const queryInput = {
                     abortSignal: attemptAbort.signal,
                     ...(steeringInbox ? { steering: steeringInbox } : {}),
@@ -1519,6 +1524,23 @@ export class AgentRunner {
                             if (isVoiceTask) {
                               throw this.toVoiceError(event);
                             }
+                          }
+                        } else if (event.type === 'turn_end') {
+                          // One query answered several messages (steering): deliver
+                          // each turn's answer when it ends, as its own block, so
+                          // turns are not glued together and a turn that is only
+                          // NO_REPLY stays silent.
+                          if (outputText) {
+                            if (delivery !== undefined && !isVoiceTask && !isA2ATask && !isScheduleTask) {
+                              const flushResult = await delivery.sendText(outputText);
+                              if (flushResult.isErr()) {
+                                throw new Error(`channel send failed: ${flushResult.error.message}`);
+                              }
+                              outputText = '';
+                            } else {
+                              outputText += '\n\n';
+                            }
+                            fullOutputText += '\n\n';
                           }
                         } else if (event.type === 'tool_event') {
                           // Flush buffered text before tool execution so each text block
@@ -1805,6 +1827,11 @@ export class AgentRunner {
                 throw cause;
               }
             }
+
+            // The provider is done: from here on (delivery, memory, rotation)
+            // a stop request would only be a false "Stopped.", so the run can
+            // no longer be stopped or steered.
+            runRegistration?.unregister();
 
             // Store session ID for future conversation resumption (memory + DB).
             // A2A items execute for a different persona on the source thread, so
@@ -2190,6 +2217,7 @@ export class AgentRunner {
         },
       );
 
+      this.settleSteeredMessages(runId, steeringInboxes, 'completed');
       return ok(undefined);
     } catch (cause) {
       const error = isVoiceTask ? this.toVoiceError(cause) : this.toError(cause);
@@ -2201,10 +2229,7 @@ export class AgentRunner {
             error: `stopped via ${stopReason.source} by ${stopReason.requestedBy}`,
           });
         }
-        if (isA2ATask && a2aTaskId) {
-          // A stopped A2A run ends its task: it must not stay 'working'.
-          this.ctx.a2aTaskMapper?.cancelTask(a2aTaskId, 'run stopped', { wakeCaller: true });
-        }
+        this.settleSteeredMessages(runId, steeringInboxes, 'stopped');
         await this.destroyStoppedRunEnvironments(runId);
         this.ctx.logger.info(
           { runId, threadId: item.threadId, source: stopReason.source },
@@ -2233,29 +2258,43 @@ export class AgentRunner {
   }
 
   /**
-   * The provider reported that the model has seen a steered message: its
-   * queue item must not run again on its own.
+   * Settles the queue items of messages steered into this run, before the
+   * queue may claim them. `completed`: only the messages the model of the
+   * final attempt has seen are completed; the rest run next on their own.
+   * `stopped`: everything handed to the run is completed, consumed or not,
+   * because a stop also stops "oh wait, make that 2". A failed run settles
+   * nothing, so its steered messages run after the retry.
    */
-  private completeSteeredItem(runId: string, offer: SteeringOffer): void {
-    const result = this.ctx.repos.queue.completeSteered(offer.queueItemId);
-    if (result.isErr()) {
-      this.ctx.logger.warn(
-        { runId, queueItemId: offer.queueItemId, err: result.error.message },
-        'agent-runner: failed to complete steered queue item; it may be answered again',
+  private settleSteeredMessages(
+    runId: string,
+    inboxes: readonly SteeringInbox[],
+    outcome: 'completed' | 'stopped',
+  ): void {
+    for (const inbox of inboxes) inbox.close();
+    const offers =
+      outcome === 'stopped'
+        ? inboxes.flatMap((inbox) => inbox.deliveredOffers())
+        : (inboxes.at(-1)?.consumedOffers() ?? []);
+    for (const offer of offers) {
+      const result = this.ctx.repos.queue.completeSteered(offer.queueItemId);
+      if (result.isErr() || !result.value) {
+        this.ctx.logger.warn(
+          {
+            runId,
+            queueItemId: offer.queueItemId,
+            ...(result.isErr() ? { err: result.error.message } : {}),
+          },
+          'agent-runner: steered queue item could not be completed; it may be answered again',
+        );
+        continue;
+      }
+      this.ctx.logger.info(
+        { runId, threadId: offer.threadId, queueItemId: offer.queueItemId, outcome },
+        outcome === 'stopped'
+          ? 'agent-runner: steered message dropped with the stopped run'
+          : 'agent-runner: steered message answered by the running run',
       );
-      return;
     }
-    if (!result.value) {
-      this.ctx.logger.warn(
-        { runId, queueItemId: offer.queueItemId },
-        'agent-runner: steered queue item was no longer pending; it may be answered again',
-      );
-      return;
-    }
-    this.ctx.logger.info(
-      { runId, threadId: offer.threadId, queueItemId: offer.queueItemId, messageId: offer.messageId },
-      'agent-runner: steered message consumed by the running run',
-    );
   }
 
   /** Destroys the autoDestroy execution environments a stopped run created. */

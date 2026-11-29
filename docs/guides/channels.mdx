@@ -71,7 +71,9 @@ Limits:
 A message sent while the agent is still working on the previous one reaches the running run, without a prefix: "put 5 milk on the list" followed by "oh wait, make that 2" is handled in the same run, between its tool calls.
 
 - claude-code and openai-compatible take the message mid-run; Gemini CLI and Codex CLI queue it, so it runs next.
-- The message is stored and queued first. Its queue item is completed only when the provider reports the model has seen it, so a message that arrives too late runs on its own.
+- The message is stored and queued first and settled when the run ends: completed when the run succeeded and its model saw the message, otherwise left to run on its own (after the retry, if the run failed). `/stop` drops the messages already handed to the run.
+- Order is kept: a message is not steered while an older message of the conversation (a photo, say) still waits.
+- Each turn's answer is delivered as soon as it ends; a turn that is only `NO_REPLY` stays silent.
 - Only foreground runs of the same conversation and persona steer; schedule, A2A and voice runs, reactions and image messages do not. At most 10 messages per run.
 - `agentRunner.steering: false` turns it off.
 
@@ -81,7 +83,7 @@ A message sent while the agent is still working on the previous one reaches the 
 
 Send `/stop` or `/cancel` in a conversation to abort the agent run that is working on it. Talon answers the command itself, before queueing, so it never waits behind the run, and it is never stored or shown to the agent. It replies `Stopped.` or `Nothing is running.`.
 
-- Only senders who pass the chat's gates (`allowedChatIds`, allowed senders, `requireMention`) can stop runs. In a Telegram group with `requireMention`, send `@YourBot /stop` or reply to the bot.
+- Only senders who pass the chat's gates (`allowedChatIds`, allowed senders, `requireMention`) can stop runs. In a Telegram group with `requireMention`, send `@YourBot /stop` or reply to the bot. In a Slack channel send `@YourBot /stop`; a Slack thread reply is a separate conversation.
 - The message must be only the command. An email reply that quotes the previous mail is a normal message.
 - The provider is stopped (Claude SDK query aborted; Gemini, Codex and openai-compatible CLIs get SIGTERM, then SIGKILL after 5 s), in-flight host-tool calls stop waiting, and `autoDestroy` sandboxes the run created are destroyed.
 - The run is recorded as `cancelled`; its queue item is not retried and does not come back after a restart.

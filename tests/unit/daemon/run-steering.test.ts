@@ -37,7 +37,7 @@ function offer(overrides: Partial<SteeringOffer> = {}): SteeringOffer {
 
 describe('SteeringInbox', () => {
   it('rejects offers until the provider attaches and after it closes', () => {
-    const inbox = new SteeringInbox(vi.fn());
+    const inbox = new SteeringInbox();
     expect(inbox.offer(offer())).toBe(false);
     const deliver = vi.fn();
     inbox.attach(deliver);
@@ -52,28 +52,36 @@ describe('SteeringInbox', () => {
     expect(inbox.isOpen).toBe(false);
   });
 
-  it('reports a consumed message once, and ignores unknown IDs', () => {
-    const onConsumed = vi.fn();
-    const inbox = new SteeringInbox(onConsumed);
+  it('tracks delivered and consumed offers separately; settling is left to the runner', () => {
+    const inbox = new SteeringInbox();
     inbox.attach(vi.fn());
     inbox.offer(offer());
+    inbox.offer(offer({ messageId: 'msg-3', queueItemId: 'qi-3' }));
     inbox.consumed('msg-2');
-    inbox.consumed('msg-2');
-    inbox.consumed('other');
-    expect(onConsumed).toHaveBeenCalledTimes(1);
-    expect(onConsumed).toHaveBeenCalledWith(offer());
+    inbox.consumed('unknown');
+    expect(inbox.deliveredOffers().map((o) => o.messageId)).toEqual(['msg-2', 'msg-3']);
+    expect(inbox.consumedOffers().map((o) => o.messageId)).toEqual(['msg-2']);
+    expect([...inbox.heldQueueItemIds()]).toEqual(['qi-2', 'qi-3']);
   });
 
-  it('does not count a message the provider failed to take', () => {
-    const inbox = new SteeringInbox(vi.fn());
+  it('does not count a message the provider failed to take, and ignores a repeated offer', () => {
+    const inbox = new SteeringInbox();
     inbox.attach(() => {
       throw new Error('stdin closed');
     });
     expect(inbox.offer(offer())).toBe(false);
+    expect(inbox.deliveredOffers()).toEqual([]);
+
+    const ok = new SteeringInbox();
+    const deliver = vi.fn();
+    ok.attach(deliver);
+    ok.offer(offer());
+    expect(ok.offer(offer())).toBe(true);
+    expect(deliver).toHaveBeenCalledTimes(1);
   });
 
   it('caps the messages per run', () => {
-    const inbox = new SteeringInbox(vi.fn());
+    const inbox = new SteeringInbox();
     inbox.attach(vi.fn());
     for (let i = 0; i < MAX_STEERED_MESSAGES_PER_RUN; i++) {
       expect(inbox.offer(offer({ messageId: `m${i}` }))).toBe(true);
@@ -92,10 +100,10 @@ describe('RunRegistry.offerSteering', () => {
   function steerableRun(registry: RunRegistry, overrides: Partial<ActiveRunInfo> = {}) {
     const registration = registry.register(info(overrides));
     const deliver = vi.fn();
-    const inbox = new SteeringInbox(vi.fn());
+    const inbox = new SteeringInbox();
     inbox.attach(deliver);
     registration.setSteering(inbox);
-    return { registration, deliver };
+    return { registration, deliver, inbox };
   }
 
   it('hands the message to the foreground run of the same thread and persona', () => {
@@ -128,7 +136,7 @@ describe('RunSteeringService', () => {
   it('offers only while steering is enabled', () => {
     const registry = new RunRegistry();
     const registration = registry.register(info());
-    const inbox = new SteeringInbox(vi.fn());
+    const inbox = new SteeringInbox();
     inbox.attach(vi.fn());
     registration.setSteering(inbox);
     let enabled = false;
@@ -140,5 +148,39 @@ describe('RunSteeringService', () => {
     expect(service.offer(offer())).toBe(false);
     enabled = true;
     expect(service.offer(offer())).toBe(true);
+  });
+});
+
+describe('RunSteeringService order', () => {
+  function setup(olderWaiting: string[]) {
+    const registry = new RunRegistry();
+    const registration = registry.register(info());
+    const inbox = new SteeringInbox();
+    const deliver = vi.fn();
+    inbox.attach(deliver);
+    registration.setSteering(inbox);
+    const service = new RunSteeringService({
+      registry,
+      logger: pino({ level: 'silent' }),
+      isEnabled: () => true,
+      olderWaitingItems: () => olderWaiting,
+    });
+    return { service, deliver, inbox };
+  }
+
+  it('does not steer while an older message of the thread still waits (a photo before "use that one")', () => {
+    const { service, deliver } = setup(['qi-photo']);
+    expect(service.offer(offer())).toBe(false);
+    expect(deliver).not.toHaveBeenCalled();
+  });
+
+  it('older messages the run already holds do not block a later one', () => {
+    const waiting: string[] = [];
+    const { service, deliver } = setup(waiting);
+    expect(service.offer(offer({ queueItemId: 'qi-2', messageId: 'msg-2' }))).toBe(true);
+    // qi-2 is steered but still pending in the queue until the run ends.
+    waiting.push('qi-2');
+    expect(service.offer(offer({ queueItemId: 'qi-3', messageId: 'msg-3' }))).toBe(true);
+    expect(deliver).toHaveBeenCalledTimes(2);
   });
 });

@@ -1155,6 +1155,11 @@ export async function bootstrap(
     // Read per message from the live context once it exists (step 17), so a
     // hot reload of agentRunner.steering applies.
     isEnabled: (): boolean => liveConfig().agentRunner.steering !== false,
+    // A lookup failure blocks steering (the message then just queues).
+    olderWaitingItems: (threadId: string, queueItemId: string): string[] => {
+      const result = repos.queue.findOlderWaiting(threadId, queueItemId);
+      return result.isOk() ? result.value : [queueItemId + ':lookup-failed'];
+    },
   });
   const inboundCommands = new InboundCommandChain([
     new StopCommandHandler({ stopService: runStopService, channelRegistry, logger }),
