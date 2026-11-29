@@ -88,6 +88,91 @@ describe('SpritesClient adapter', () => {
     );
   });
 
+  describe('working directory on create', () => {
+    function config() {
+      return {
+        enabled: true,
+        token: 'sprites-token',
+        apiBaseUrl: 'https://api.sprites.dev',
+        workingDirectory: '/workspace',
+        createTimeoutMs: 60_000,
+        execTimeoutMs: 120_000,
+        autoDestroyOnCompletion: true,
+        resourceLimits: { cpus: 2, memoryMb: 4096, diskGb: 20 },
+      } as any;
+    }
+
+    function respondWith(stdout: string, exitCode = 0): void {
+      spawn.mockImplementation(() => {
+        const command = createMockCommand();
+        queueMicrotask(() => {
+          command.stdout.write(stdout);
+          command.stdout.end();
+          command.stderr.end();
+          command.emit('exit', exitCode);
+        });
+        return command;
+      });
+    }
+
+    it('creates the requested directory from / and reports it', async () => {
+      createSprite.mockResolvedValue({ name: 'sprite-123' });
+      respondWith('/workspace\n');
+
+      const result = await new SpritesClient(config()).create({
+        resourceLimits: { cpus: 2, memoryMb: 4096, diskGb: 20 },
+        workingDirectory: '/workspace',
+        metadata: {},
+      });
+
+      expect(result).toEqual({ spriteId: 'sprite-123', workingDirectory: '/workspace' });
+      const [shell, args, options] = spawn.mock.calls[0]!;
+      expect(shell).toBe('bash');
+      expect(args[1]).toContain(`d='/workspace'`);
+      expect(args[1]).toContain('mkdir -p "$d"');
+      expect(options).toMatchObject({ cwd: '/' });
+    });
+
+    it('reports the home fallback when the directory cannot be created', async () => {
+      createSprite.mockResolvedValue({ name: 'sprite-123' });
+      respondWith('/home/sprite\n');
+
+      const result = await new SpritesClient(config()).create({
+        resourceLimits: { cpus: 2, memoryMb: 4096, diskGb: 20 },
+        workingDirectory: '/workspace',
+        metadata: {},
+      });
+
+      expect(result.workingDirectory).toBe('/home/sprite');
+    });
+
+    it('still returns the sprite when the check fails', async () => {
+      createSprite.mockResolvedValue({ name: 'sprite-123' });
+      respondWith('', 1);
+
+      const result = await new SpritesClient(config()).create({
+        resourceLimits: { cpus: 2, memoryMb: 4096, diskGb: 20 },
+        workingDirectory: '/workspace',
+        metadata: {},
+      });
+
+      expect(result).toEqual({ spriteId: 'sprite-123' });
+    });
+
+    it('quotes a directory name with a single quote safely', async () => {
+      createSprite.mockResolvedValue({ name: 'sprite-123' });
+      respondWith("/srv/it's\n");
+
+      await new SpritesClient(config()).create({
+        resourceLimits: { cpus: 2, memoryMb: 4096, diskGb: 20 },
+        workingDirectory: "/srv/it's",
+        metadata: {},
+      });
+
+      expect(spawn.mock.calls[0]![1][1]).toContain(`d='/srv/it'\\''s'`);
+    });
+  });
+
   it('rejects baseSnapshot until Sprites supports create-from-snapshot', async () => {
     createSprite.mockResolvedValue({ name: 'sprite-123' });
 
