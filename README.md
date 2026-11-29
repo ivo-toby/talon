@@ -2984,7 +2984,11 @@ personas:
 `nativeTools: false` (default `true`) disables these tools for every run of
 the persona, both foreground and background. A background agent spawned by
 the persona inherits the restriction even if it uses a `profile` that allows
-native tools. Provider web search/fetch, Talon host tools allowed by
+native tools. The same holds for delegation: a persona that receives a task
+through `persona_send` (directly or further down a delegation chain) runs it
+without native tools when any persona that delegated it has `nativeTools:
+false`, and so do background agents that run spawns. Unreadable delegation
+records fail closed. Provider web search/fetch, Talon host tools allowed by
 `capabilities`, and configured MCP servers remain available. `codex-cli`
 cannot disable its built-in tools, so a persona that combines it with
 `nativeTools: false` (as `provider` or `backgroundProvider`) is rejected at

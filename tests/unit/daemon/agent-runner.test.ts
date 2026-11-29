@@ -495,6 +495,74 @@ describe('AgentRunner', () => {
       expect(options.tools).toEqual(['WebSearch', 'WebFetch']);
     });
 
+    describe('nativeTools across A2A delegation', () => {
+      const a2aItem = (): QueueItem =>
+        makeQueueItem({
+          type: 'collaboration',
+          payload: { personaId: 'persona-001', kind: 'a2a_task', taskId: 'task-b', content: 'Delegated work' },
+        });
+
+      function withPersonas(restricted: string[]): void {
+        const base = vi.mocked(ctx.personaLoader.getByName).getMockImplementation();
+        vi.mocked(ctx.personaLoader.getByName).mockImplementation((name: string) => {
+          const loaded = base ? base(name) : ok(undefined);
+          if (loaded.isErr() || !loaded.value) return loaded;
+          return ok({
+            ...loaded.value,
+            config: { ...loaded.value.config, nativeTools: !restricted.includes(name) },
+          } as any);
+        });
+      }
+
+      function withChain(rows: Record<string, { source_persona: string; parent_task_id: string | null }>): void {
+        (ctx.repos as any).a2aTask = makeA2ATaskRepoMock({
+          findById: vi.fn((id: string) =>
+            ok(rows[id] ? { id, state: 'submitted', target_persona: 'TestBot', ...rows[id] } : null),
+          ),
+        });
+      }
+
+      it('disables native tools when the delegating persona opted out', async () => {
+        vi.mocked(ctx.personaLoader.getByName).mockReturnValue(
+          ok({
+            config: { model: 'claude-sonnet-4-20250514', skills: [], capabilities: { allow: [] } },
+            systemPromptContent: 'Target.',
+            resolvedCapabilities: { allow: [], requireApproval: [] },
+          } as any),
+        );
+        withPersonas(['public-bot']);
+        withChain({ 'task-b': { source_persona: 'public-bot', parent_task_id: null } });
+
+        expect((await runner.run(a2aItem())).isOk()).toBe(true);
+
+        const options = mockQuery.mock.calls[0]![0].options as Record<string, unknown>;
+        expect(options.tools).toEqual(['WebSearch', 'WebFetch']);
+      });
+
+      it('disables native tools when an opted-out persona is further up the chain', async () => {
+        withPersonas(['public-bot']);
+        withChain({
+          'task-b': { source_persona: 'middle', parent_task_id: 'task-a' },
+          'task-a': { source_persona: 'public-bot', parent_task_id: null },
+        });
+
+        await runner.run(a2aItem());
+
+        const options = mockQuery.mock.calls[0]![0].options as Record<string, unknown>;
+        expect(options.tools).toEqual(['WebSearch', 'WebFetch']);
+      });
+
+      it('keeps native tools when every delegating persona allows them', async () => {
+        withPersonas([]);
+        withChain({ 'task-b': { source_persona: 'assistant', parent_task_id: null } });
+
+        await runner.run(a2aItem());
+
+        const options = mockQuery.mock.calls[0]![0].options as Record<string, unknown>;
+        expect(options).not.toHaveProperty('tools');
+      });
+    });
+
     it('stores session ID when result includes one', async () => {
       const item = makeQueueItem();
 

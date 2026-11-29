@@ -18,6 +18,8 @@ import { resolveToolInstructions } from '../tool-instructions.js';
 import { buildPersonaRosterAppendix } from '../../personas/persona-roster.js';
 import { buildTimeContext } from '../../core/time-context.js';
 import type { VoiceObservationContext } from '../../observability/langfuse/voice-observation.js';
+import type { A2ATaskRepository } from '../../core/database/repositories/a2a-task-repository.js';
+import { a2aChainDisablesNativeTools } from '../../a2a/a2a-native-tools.js';
 
 const DEFAULT_BACKGROUND_CONTEXT_RECENT_MESSAGE_COUNT = 10;
 
@@ -43,6 +45,12 @@ interface BackgroundAgentHandlerDeps {
   contextAssembler: ContextAssembler;
   loadedSkills: LoadedSkill[];
   toolInstructions: Map<string, string>;
+  /**
+   * A2A task lookup. When the spawning run executes an A2A task, a persona
+   * up its delegation chain that opted out of native tools restricts the
+   * background run too. Without it, such runs fail closed.
+   */
+  a2aTaskRepository?: Pick<A2ATaskRepository, 'findById'>;
   logger: pino.Logger;
 }
 
@@ -199,8 +207,22 @@ export class BackgroundAgentHandler {
       callerResult.isErr() ||
       !callerResult.value ||
       callerResult.value.config.nativeTools === false;
+    // A run executing a delegated A2A task inherits the opt-out of every
+    // persona that delegated along its chain.
+    const a2aRepo = this.deps.a2aTaskRepository;
+    const a2aChainDisabled =
+      typeof context.a2aTaskId === 'string' &&
+      context.a2aTaskId !== '' &&
+      (a2aRepo === undefined ||
+        a2aChainDisablesNativeTools(context.a2aTaskId, {
+          findTask: (taskId) => a2aRepo.findById(taskId),
+          personaNativeTools: (name) => {
+            const loaded = this.deps.personaLoader.getByName(name);
+            return loaded.isOk() && loaded.value ? loaded.value.config.nativeTools !== false : undefined;
+          },
+        }));
     const disableNativeTools =
-      callerNativeToolsDisabled || loadedPersona.config.nativeTools === false;
+      callerNativeToolsDisabled || a2aChainDisabled || loadedPersona.config.nativeTools === false;
 
     const workerPersonaRowResult = profileName
       ? this.deps.personaRepository.findByName(targetPersonaName)

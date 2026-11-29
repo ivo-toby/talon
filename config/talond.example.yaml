@@ -108,7 +108,8 @@ personas:
     # tools, Gemini core tools) run with the daemon's host authority and are NOT
     # confined to the thread workspace. Set nativeTools: false for any persona
     # that talks to untrusted users (public bots). Applies to foreground and
-    # background runs, including background profiles this persona delegates to.
+    # background runs, including background profiles this persona delegates to
+    # and personas it delegates to with persona_send.
     # codex-cli cannot disable its native tools and is rejected at config load.
     # nativeTools: true
     systemPromptFile: personas/assistant/system.md

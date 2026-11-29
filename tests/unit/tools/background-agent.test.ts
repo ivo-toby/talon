@@ -627,6 +627,25 @@ describe('BackgroundAgentHandler', () => {
       expect(backgroundAgentManager.spawn.mock.calls[0][0].disableNativeTools).toBe(true);
     });
 
+    it('inherits the opt-out of a persona that delegated the A2A task this run executes', async () => {
+      const { handler, backgroundAgentManager } = createHandler({
+        personaLoader: loaderFor({ TestBot: persona(true), 'public-bot': persona(false) }),
+        a2aTaskRepository: {
+          findById: vi.fn().mockReturnValue(ok({ source_persona: 'public-bot', parent_task_id: null })),
+        },
+      });
+      await handler.execute({ action: 'spawn', prompt: 'go' }, { ...ctx, a2aTaskId: 'a2a-1' });
+      expect(backgroundAgentManager.spawn.mock.calls[0][0].disableNativeTools).toBe(true);
+    });
+
+    it('fails closed for an A2A run when no task repository is wired', async () => {
+      const { handler, backgroundAgentManager } = createHandler({
+        personaLoader: loaderFor({ TestBot: persona(true) }),
+      });
+      await handler.execute({ action: 'spawn', prompt: 'go' }, { ...ctx, a2aTaskId: 'a2a-1' });
+      expect(backgroundAgentManager.spawn.mock.calls[0][0].disableNativeTools).toBe(true);
+    });
+
     it('fails closed when the caller persona config cannot be loaded', async () => {
       const { handler, backgroundAgentManager } = createHandler({
         personaLoader: loaderFor({ coder: persona(true) }),
