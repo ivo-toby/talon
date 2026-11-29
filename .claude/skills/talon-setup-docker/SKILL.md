@@ -243,6 +243,12 @@ For OpenAI-compatible — replace the `claude-code:` block under
 Apply the same change to `backgroundAgent.providers` (or set
 `backgroundAgent.enabled: false` if you don't need background work).
 
+Context rotation (observer and reflector) runs on this provider's own
+`defaultModel` when no dedicated summarizer model is configured, so no extra
+API key is needed. To use a cheaper model for it, add `subagents.session-observer`
+and `subagents.session-reflector` overrides. Keep `defaultModel` set: without
+it there is no fallback and rotation stays off.
+
 The openai-compatible wrapper does not inherit the container's environment.
 If the agent's workspace shell needs a variable (e.g. `GH_TOKEN`), add
 `envPassthrough: [GH_TOKEN]` under `options`. For personas that talk to

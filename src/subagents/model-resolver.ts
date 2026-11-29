@@ -25,6 +25,8 @@ export const AGENT_PROVIDER_MODEL_PREFIX = 'agent-provider:';
 export interface AgentProviderEndpoint {
   baseURL: string;
   apiKey?: string;
+  /** Extra request headers, as the provider's runtime sends them. */
+  headers?: Record<string, string>;
 }
 
 interface ModelConfig {
@@ -195,7 +197,8 @@ export class ModelResolver {
         createOpenAICompatible({
           name: providerName,
           baseURL: endpoint.baseURL,
-          apiKey: endpoint.apiKey ?? 'not-needed',
+          ...(endpoint.apiKey ? { apiKey: endpoint.apiKey } : {}),
+          ...(endpoint.headers ? { headers: endpoint.headers } : {}),
         })(modelName),
       );
     } catch (error) {

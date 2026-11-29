@@ -15,6 +15,7 @@
  * entries are encountered so operators notice the drop.
  */
 
+import { AGENT_PROVIDER_MODEL_PREFIX } from './model-resolver.js';
 import type { JSONObject } from '@ai-sdk/provider';
 import type pino from 'pino';
 
@@ -44,6 +45,11 @@ export function wrapProviderOptions(
   context: { subagent?: string; source?: string },
 ): Record<string, JSONObject> | undefined {
   if (!raw) return undefined;
+  // A provider's main-model fallback (`agent-provider:<name>`) is an
+  // openai-compatible model registered under the provider name.
+  if (provider.startsWith(AGENT_PROVIDER_MODEL_PREFIX)) {
+    return { [provider.slice(AGENT_PROVIDER_MODEL_PREFIX.length)]: raw as JSONObject };
+  }
   if (!OPENAI_COMPATIBLE_PROVIDERS.has(provider)) {
     logger.warn(
       { provider, ...context },

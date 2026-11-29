@@ -1982,7 +1982,6 @@ describe('AgentRunner', () => {
         });
 
         ctx.contextRoller = {
-
           summarizerNameFor: (name: string | undefined) => name,
           checkAndRotate: vi.fn().mockImplementation(async () => {
             callOrder.push('rotate');
@@ -2017,7 +2016,6 @@ describe('AgentRunner', () => {
         });
 
         ctx.contextRoller = {
-
           summarizerNameFor: (name: string | undefined) => name,
           checkAndRotate: vi.fn().mockImplementation(async () => {
             callOrder.push('rotate');
@@ -2059,7 +2057,6 @@ describe('AgentRunner', () => {
         });
 
         ctx.contextRoller = {
-
           summarizerNameFor: (name: string | undefined) => name,
           checkAndRotate: vi.fn().mockImplementation(async () => {
             callOrder.push('rotate');
@@ -3294,6 +3291,32 @@ describe('AgentRunner', () => {
           reflectorName: 'session-reflector@openai-compatible',
         }),
       );
+    });
+
+    it('skips rotation quietly when no summarizer is bound for this provider', async () => {
+      useOpenAiCompatible({ resumable: false, summarizer: 'session-observer' });
+      (ctx.contextRoller as any).summarizerNameFor = () => undefined;
+
+      const result = await runner.run(makeQueueItem());
+
+      expect(result.isOk()).toBe(true);
+      expect(ctx.contextRoller!.checkAndRotateOM).not.toHaveBeenCalled();
+      expect(ctx.contextRoller!.observeRecentWindowOverflow).not.toHaveBeenCalled();
+      expect(ctx.logger.error).not.toHaveBeenCalledWith(
+        expect.anything(),
+        'agent-runner: context rotation failed',
+      );
+    });
+
+    it('passes the fallback name to the legacy summarizer path', async () => {
+      useOpenAiCompatible({ resumable: false, summarizer: 'session-summarizer' });
+      (ctx.contextRoller as any).summarizerNameFor = (name: string, provider: string) =>
+        `${name}@${provider}`;
+
+      await runner.run(makeQueueItem());
+
+      const call = vi.mocked(ctx.contextRoller!.checkAndRotate).mock.calls[0]!;
+      expect(call[4]).toBe('session-summarizer@openai-compatible');
     });
 
     it('skips the window observation when the threshold already rotated this run', async () => {

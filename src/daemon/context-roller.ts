@@ -12,7 +12,6 @@
  * The fresh session then picks up the summary via ContextAssembler.
  */
 
-import { providerFallbackSummarizerKey } from './summarizer-fallback.js';
 import { randomUUID } from 'node:crypto';
 import type { Result } from 'neverthrow';
 import type pino from 'pino';
@@ -31,6 +30,7 @@ import {
   type VoiceObservationContext,
   type VoicePrivacyClassification,
 } from '../observability/langfuse/voice-observation.js';
+import { providerFallbackSummarizerKey } from './summarizer-fallback.js';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -221,14 +221,16 @@ export class ContextRoller {
   /**
    * The registry name to run `summarizerName` under for `providerName`: the
    * summarizer itself when it is bound, else its main-model fallback for that
-   * provider (`summarizer-fallback.ts`) when one is bound, else the plain name
-   * (whose lookup then misses and is logged as unavailable).
+   * provider (`summarizer-fallback.ts`) when one is bound, else undefined (no
+   * summarizer for this provider; the caller skips rotation). Without a
+   * resolver the name is returned unchanged.
    */
-  summarizerNameFor<T extends string | undefined>(summarizerName: T, providerName: string): T | string {
+  summarizerNameFor(summarizerName: string | undefined, providerName: string): string | undefined {
+    if (summarizerName === undefined) return undefined;
     const resolve = this.deps.resolveSummarizerRun;
-    if (summarizerName === undefined || !resolve || resolve(summarizerName)) return summarizerName;
+    if (!resolve || resolve(summarizerName)) return summarizerName;
     const fallback = providerFallbackSummarizerKey(summarizerName, providerName);
-    return resolve(fallback) ? fallback : summarizerName;
+    return resolve(fallback) ? fallback : undefined;
   }
 
   /**

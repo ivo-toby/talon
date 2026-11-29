@@ -1898,12 +1898,28 @@ export class AgentRunner {
               // resumed runs so the roller fires when the session log
               // itself crosses the threshold.
               let rotatedByThreshold = false;
+              // Summarizers resolve per provider: a missing one may run on
+              // this provider's main model (summarizer-fallback.ts). With no
+              // summarizer at all for this provider, rotation is skipped
+              // quietly instead of reading the transcript to fail later.
+              const summarizerName = this.ctx.contextRoller.summarizerNameFor(
+                enabledContextManagement.summarizer,
+                providerEntry.name,
+              );
+              const reflectorName =
+                this.ctx.contextRoller.summarizerNameFor('session-reflector', providerEntry.name) ??
+                'session-reflector';
               const usageForRotation = ranOnResumedCodexSession ? usage : (lastStepUsage ?? usage);
               const contextUsage: ContextUsage =
                 providerEntry.provider.estimateContextUsage(usageForRotation);
               const triggerMetric = enabledContextManagement.triggerMetric as ContextMetricName;
               const selectedMetricValue: number | undefined = contextUsage.metrics[triggerMetric];
-              if (selectedMetricValue === undefined) {
+              if (summarizerName === undefined) {
+                this.ctx.logger.debug(
+                  { threadId: item.threadId, provider: providerEntry.name },
+                  'agent-runner: no summarizer bound for this provider, skipping context rotation',
+                );
+              } else if (selectedMetricValue === undefined) {
                 this.ctx.logger.error(
                   {
                     threadId: item.threadId,
@@ -1925,16 +1941,6 @@ export class AgentRunner {
                     // Route to observational memory path when configured with
                     // session-observer; otherwise use the legacy summarizer.
                     const useOM = enabledContextManagement.summarizer === 'session-observer';
-                    // Summarizers resolve per provider: a missing one may run
-                    // on this provider's main model (summarizer-fallback.ts).
-                    const summarizerName = this.ctx.contextRoller.summarizerNameFor(
-                      enabledContextManagement.summarizer,
-                      providerEntry.name,
-                    );
-                    const reflectorName = this.ctx.contextRoller.summarizerNameFor(
-                      'session-reflector',
-                      providerEntry.name,
-                    );
                     // Undefined when no image source is wired.
                     const rotationImage = this.imageRotationContext(imageLookupExposed);
                     const rotation = useOM
@@ -2032,7 +2038,12 @@ export class AgentRunner {
               // observe the messages that are about to leave the recent
               // window instead. Never for A2A runs: they execute another
               // persona on this thread. Never implies a continuation.
-              if (usesRecentWindowObservation && !rotatedByThreshold && !isA2ATask) {
+              if (
+                usesRecentWindowObservation &&
+                summarizerName !== undefined &&
+                !rotatedByThreshold &&
+                !isA2ATask
+              ) {
                 try {
                   const windowImageContext = this.imageRotationContext(imageLookupExposed);
                   await this.ctx.contextRoller.observeRecentWindowOverflow(
@@ -2040,14 +2051,8 @@ export class AgentRunner {
                     personaId,
                     {
                       recentMessageCount: enabledContextManagement.recentMessageCount,
-                      observerName: this.ctx.contextRoller.summarizerNameFor(
-                        enabledContextManagement.summarizer,
-                        providerEntry.name,
-                      ),
-                      reflectorName: this.ctx.contextRoller.summarizerNameFor(
-                        'session-reflector',
-                        providerEntry.name,
-                      ),
+                      observerName: summarizerName,
+                      reflectorName,
                       reflectionThresholdChars: enabledContextManagement.reflectionThresholdChars,
                       threadMetadata:
                         threadResult.isOk() && threadResult.value ? threadResult.value.metadata : null,
