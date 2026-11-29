@@ -488,9 +488,16 @@ dataDir: data
 | `auth`                 | `subscription` or `api_key` authentication mode                               |
 | `voice`                | Optional browser voice listener, authentication, live model, and lifecycle limits |
 | `subagentCli`          | Opt-in direct Claude Code adapter for bounded sub-agent generations             |
+| `subagentSandbox`      | Opt-in contained Codex runner (`codex-sandbox`) for bounded sub-agent generations |
+| `subagents`            | Per-sub-agent model failover chains overriding the manifest model             |
+| `a2a`                  | Persona delegation limits: hops, per-target concurrency/backlog, TTL, notification window |
+| `images`               | Image ingestion limits and normalized-file retention (fixed until restart)    |
 | `langfuse`             | Langfuse observability: API keys, base URL, environment, flush settings       |
 | `sprites`              | Sprites.dev execution environments: token, resource limits, defaults          |
+| `sandbox` / `ipc`      | Sandbox runtime limits and IPC socket/polling settings                        |
 | `logLevel` / `dataDir` | Runtime logging level and data root                                           |
+
+Every field, type and default is listed in [docs/reference/config-schema.mdx](docs/reference/config-schema.mdx).
 
 For the context-management strategies and migration details, see [docs/context-management.md](docs/context-management.md).
 
