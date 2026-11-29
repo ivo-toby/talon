@@ -748,3 +748,61 @@ describe('MessagePipeline inbound commands', () => {
     expect(mocks.queueManager.enqueue).toHaveBeenCalled();
   });
 });
+
+// ---------------------------------------------------------------------------
+// Steering offers — a message for a thread with a running run
+// ---------------------------------------------------------------------------
+
+describe('MessagePipeline steering offers', () => {
+  function makeSteeringPipeline(offer: ReturnType<typeof vi.fn>) {
+    const mocks = makeMocks();
+    const pipeline = new MessagePipeline(
+      mocks.messageRepo,
+      mocks.threadRepo,
+      mocks.channelRepo,
+      mocks.queueManager,
+      mocks.router,
+      mocks.auditLogger,
+      silentLogger(),
+      null,
+      null,
+      null,
+      { offer } as unknown as import('../../../src/pipeline/steering.js').SteeringTarget,
+    );
+    vi.mocked(mocks.channelRepo.findByName).mockReturnValue(ok(makeChannelRow()));
+    vi.mocked(mocks.threadRepo.findByExternalId).mockReturnValue(ok(makeThreadRow()));
+    vi.mocked(mocks.messageRepo.insert).mockReturnValue(ok(makeMessageRow()));
+    vi.mocked(mocks.router.resolvePersona).mockReturnValue(ok('persona-uuid-1'));
+    vi.mocked(mocks.queueManager.enqueue).mockReturnValue(ok(makeQueueItem({ id: 'qi-steer' })));
+    return { mocks, pipeline };
+  }
+
+  it('offers an enqueued message to the running run of its thread', async () => {
+    const offer = vi.fn().mockReturnValue(true);
+    const { mocks, pipeline } = makeSteeringPipeline(offer);
+
+    const result = await pipeline.handleInboundEvent(makeEvent({ content: 'oh wait, make that 2' }));
+
+    expect(result._unsafeUnwrap()).toBe('enqueued');
+    // Durable first: the message is persisted and queued before the offer.
+    expect(mocks.messageRepo.insert).toHaveBeenCalled();
+    expect(mocks.queueManager.enqueue).toHaveBeenCalled();
+    expect(offer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        threadId: makeThreadRow().id,
+        personaId: 'persona-uuid-1',
+        queueItemId: 'qi-steer',
+        content: 'oh wait, make that 2',
+      }),
+    );
+  });
+
+  it('keeps the message queued when the offer throws', async () => {
+    const offer = vi.fn().mockImplementation(() => {
+      throw new Error('boom');
+    });
+    const { pipeline } = makeSteeringPipeline(offer);
+    const result = await pipeline.handleInboundEvent(makeEvent());
+    expect(result._unsafeUnwrap()).toBe('enqueued');
+  });
+});

@@ -272,6 +272,27 @@ export class QueueRepository extends BaseRepository {
     }
   }
 
+  /**
+   * Completes a pending item whose message was steered into a running run of
+   * the same thread, so it is never dispatched on its own. Only 'pending'
+   * items qualify; returns Ok(false) when the item was already claimed or
+   * finished, in which case the caller must not treat it as steered.
+   */
+  completeSteered(id: string): Result<boolean, DbError> {
+    try {
+      const result = this.db
+        .prepare(
+          `UPDATE queue_items
+           SET status = 'completed', error = 'steered', next_retry_at = NULL, updated_at = @now
+           WHERE id = @id AND status = 'pending'`,
+        )
+        .run({ id, now: this.now() });
+      return ok(result.changes > 0);
+    } catch (cause) {
+      return err(new DbError(`Failed to complete steered queue item: ${String(cause)}`, cause instanceof Error ? cause : undefined));
+    }
+  }
+
   /** Moves a queue item directly to dead_letter state. */
   markDeadLetter(id: string, errorMessage: string): Result<void, DbError> {
     try {

@@ -19,6 +19,9 @@
  *   without a retry.
  */
 
+import type { SteeringOffer } from '../pipeline/steering.js';
+import type { SteeringInbox } from './run-steering.js';
+
 /** What kind of work a registered run is doing. */
 export type RunKind = 'foreground' | 'schedule' | 'a2a' | 'voice';
 
@@ -58,6 +61,8 @@ interface RunEntry {
   info: ActiveRunInfo;
   controller: AbortController;
   reason: RunAbortReason | null;
+  /** Set while the run's provider takes steering messages. */
+  steering: SteeringInbox | null;
 }
 
 /** Handle the runner holds for its own registration. */
@@ -67,6 +72,8 @@ export interface RunRegistration {
   readonly signal: AbortSignal;
   /** The abort reason, or null while the run has not been aborted. */
   reason(): RunAbortReason | null;
+  /** Makes the run a steering target (foreground runs whose provider can steer). */
+  setSteering(inbox: SteeringInbox): void;
   /** Removes the run from the registry. Idempotent. */
   unregister(): void;
 }
@@ -75,12 +82,20 @@ export class RunRegistry {
   private readonly runs = new Map<string, RunEntry>();
 
   register(info: ActiveRunInfo): RunRegistration {
-    const entry: RunEntry = { info, controller: new AbortController(), reason: null };
+    const entry: RunEntry = {
+      info,
+      controller: new AbortController(),
+      reason: null,
+      steering: null,
+    };
     this.runs.set(info.runId, entry);
     return {
       info,
       signal: entry.controller.signal,
       reason: () => entry.reason,
+      setSteering: (inbox: SteeringInbox): void => {
+        entry.steering = inbox;
+      },
       unregister: (): void => {
         if (this.runs.get(info.runId) === entry) this.runs.delete(info.runId);
       },
@@ -121,6 +136,23 @@ export class RunRegistry {
       if (entry.info.a2aTaskId === taskId) {
         return this.abortRun(entry.info.runId, { kind: 'a2a-canceled' });
       }
+    }
+    return false;
+  }
+
+  /**
+   * Offers a chat message to the newest foreground run of its thread that
+   * runs the same persona and takes steering messages. Returns true when the
+   * run's provider accepted it. A stopped run never takes messages.
+   */
+  offerSteering(offer: SteeringOffer): boolean {
+    const candidates = this.forThread(offer.threadId)
+      .filter((info) => info.kind === 'foreground' && info.personaId === offer.personaId)
+      .reverse();
+    for (const info of candidates) {
+      const entry = this.runs.get(info.runId);
+      if (!entry || entry.reason !== null || !entry.steering) continue;
+      if (entry.steering.offer(offer)) return true;
     }
     return false;
   }

@@ -147,6 +147,8 @@ If it doesn't work:
 journalctl --user -u talond -f
 ```
 
+**Steering:** a message sent while the agent is still working reaches the running run mid-turn ("put 5 milk on the list… oh wait, make that 2"), no prefix needed. claude-code and openai-compatible personas only; on Gemini CLI and Codex CLI it runs next. Turn off with `agentRunner.steering: false`.
+
 **Stopping a run:** a reply whose whole body is `/stop` (or `/cancel`) aborts the run of that email thread and Talon replies "Stopped." (or "Nothing is running."). Most mail clients quote the previous mail below the reply, and a quoted body is a normal message, so turn quoting off for that reply, or stop the run from the host: `npx talonctl run list` and `npx talonctl run cancel <run-id|thread-id>`. Email is polled, so the stop arrives one poll interval late.
 
 ## Images (optional)

@@ -1192,3 +1192,97 @@ describe('OpenAiCompatibleProvider', () => {
     });
   });
 });
+
+describe('OpenAiCompatibleProvider steering', () => {
+  /**
+   * Fake wrapper: reads the input line, waits for one steering line, reports
+   * it consumed, then finishes. Records everything written to stdin.
+   */
+  function makeSteeringChild(written: string[]) {
+    const stdout = new PassThrough();
+    const stderr = new PassThrough();
+    const stdin = new PassThrough();
+    const child = new EventEmitter() as EventEmitter & {
+      stdout: Readable;
+      stderr: Readable;
+      stdin: PassThrough;
+      exitCode: number | null;
+      killed: boolean;
+      kill: (signal?: string) => boolean;
+    };
+    Object.assign(child, { stdout, stderr, stdin, exitCode: null, killed: false });
+    child.kill = vi.fn().mockReturnValue(true);
+    let buffer = '';
+    let lines = 0;
+    stdin.on('data', (chunk: Buffer) => {
+      buffer += chunk.toString('utf8');
+      let i = buffer.indexOf('\n');
+      while (i !== -1) {
+        const line = buffer.slice(0, i);
+        buffer = buffer.slice(i + 1);
+        written.push(line);
+        lines++;
+        if (lines === 1) {
+          stdout.write(`${JSON.stringify({ type: 'text', content: 'Adding 5. ' })}\n`);
+        } else {
+          const steer = JSON.parse(line) as { id: string };
+          stdout.write(`${JSON.stringify({ type: 'steer_consumed', id: steer.id })}\n`);
+          stdout.write(`${JSON.stringify({ type: 'result', output: 'Changed to 2.', usage: { inputTokens: 1, outputTokens: 1 } })}\n`);
+        }
+        i = buffer.indexOf('\n');
+      }
+    });
+    stdin.on('finish', () => {
+      stdout.end();
+      stderr.end();
+      setImmediate(() => {
+        child.exitCode = 0;
+        child.emit('close', 0);
+      });
+    });
+    return child;
+  }
+
+  it('writes steering messages as extra stdin lines and reports them consumed', async () => {
+    const written: string[] = [];
+    vi.mocked(mockedSpawn).mockImplementation((() => makeSteeringChild(written)) as unknown as typeof mockedSpawn);
+    let deliver: ((m: { id: string; content: string }) => void) | undefined;
+    const steering = {
+      attach: vi.fn((fn: (m: { id: string; content: string }) => void) => {
+        deliver = fn;
+      }),
+      consumed: vi.fn(),
+      close: vi.fn(),
+    };
+    const provider = new OpenAiCompatibleProvider({
+      enabled: true,
+      command: 'node',
+      contextWindowTokens: 128_000,
+      options: { defaultModel: 'm', baseUrl: 'http://127.0.0.1:1/v1' },
+    });
+    const strategy = provider.createExecutionStrategy();
+    expect(strategy.supportsSteering).toBe(true);
+
+    const events: AgentStreamEvent[] = [];
+    for await (const event of strategy.run({
+      threadId: 't',
+      prompt: 'put 5 milk on the list',
+      systemPrompt: '',
+      mcpServers: {},
+      cwd: '/tmp',
+      model: 'm',
+      maxTurns: 5,
+      timeoutMs: 5_000,
+      steering: steering as never,
+    })) {
+      events.push(event);
+      if (event.type === 'text') deliver!({ id: 'msg-2', content: 'make that 2' });
+    }
+
+    expect(JSON.parse(written[0]!)).toMatchObject({ prompt: 'put 5 milk on the list' });
+    expect(JSON.parse(written[1]!)).toEqual({ type: 'steer', id: 'msg-2', content: 'make that 2' });
+    expect(steering.consumed).toHaveBeenCalledWith('msg-2');
+    expect(steering.close).toHaveBeenCalled();
+    expect(events.some((e) => e.type === 'result')).toBe(true);
+  });
+});

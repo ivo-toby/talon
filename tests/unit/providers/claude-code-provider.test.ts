@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { existsSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { ClaudeCodeProvider } from '../../../src/providers/claude-code-provider.js';
+import type { AgentStreamEvent } from '../../../src/providers/provider.js';
 
 describe('ClaudeCodeProvider', () => {
   const cleanupPaths: string[] = [];
@@ -395,6 +396,186 @@ describe('ClaudeCodeProvider', () => {
     } finally {
       vi.doUnmock('@anthropic-ai/claude-agent-sdk');
     }
+  });
+
+  describe('steering (streaming input)', () => {
+    type Streamed = {
+      type: 'user';
+      message: { content: string };
+      uuid?: string;
+      priority?: string;
+      client_composed?: boolean;
+    };
+
+    function steeringSpy() {
+      let deliver: ((m: { id: string; content: string }) => void) | undefined;
+      return {
+        attach: vi.fn((fn: (m: { id: string; content: string }) => void) => {
+          deliver = fn;
+        }),
+        consumed: vi.fn(),
+        close: vi.fn(),
+        send: (id: string, content: string) => deliver!({ id, content }),
+      };
+    }
+
+    const runInput = (steering: unknown) => ({
+      prompt: 'put 5 milk on the list',
+      systemPrompt: '',
+      model: 'claude-test',
+      mcpServers: {},
+      cwd: '/tmp',
+      maxTurns: 5,
+      timeoutMs: 30_000,
+      steering: steering as never,
+    });
+
+    it('folds a message sent mid-turn into the running turn and ends the query', async () => {
+      const steer = steeringSpy();
+      const seen: Streamed[] = [];
+      const queryMock = vi.fn((args: { prompt: AsyncIterable<Streamed> }) =>
+        (async function* () {
+          const input = args.prompt[Symbol.asyncIterator]();
+          seen.push((await input.next()).value as Streamed);
+          yield { type: 'assistant', message: { content: [{ type: 'text', text: 'Adding 5. ' }] } };
+          // The user writes while a tool runs.
+          steer.send('11111111-1111-4111-8111-111111111111', 'make that 2');
+          seen.push((await input.next()).value as Streamed);
+          yield {
+            type: 'assistant',
+            user_message_uuids: ['11111111-1111-4111-8111-111111111111'],
+            message: { content: [{ type: 'text', text: 'Changed to 2.' }] },
+          };
+          yield {
+            type: 'result',
+            result: 'Changed to 2.',
+            session_id: 's1',
+            usage: { input_tokens: 10, output_tokens: 4 },
+            is_error: false,
+            user_message_uuids: ['first', '11111111-1111-4111-8111-111111111111'],
+          };
+          // The provider must end the input once everything is answered.
+          const end = await input.next();
+          if (!end.done) throw new Error('input stream should be closed');
+        })(),
+      );
+      vi.doMock('@anthropic-ai/claude-agent-sdk', () => ({ query: queryMock }));
+      try {
+        const events: AgentStreamEvent[] = [];
+        for await (const event of provider.createExecutionStrategy().run(runInput(steer))) {
+          events.push(event);
+        }
+        expect(steer.attach).toHaveBeenCalledTimes(1);
+        expect(seen[0]).toMatchObject({ type: 'user', message: { content: 'put 5 milk on the list' } });
+        expect(seen[0]).not.toHaveProperty('client_composed');
+        expect(seen[1]).toMatchObject({
+          uuid: '11111111-1111-4111-8111-111111111111',
+          priority: 'next',
+          client_composed: true,
+          message: { content: 'make that 2' },
+        });
+        expect(steer.consumed).toHaveBeenCalledTimes(1);
+        expect(steer.consumed).toHaveBeenCalledWith('11111111-1111-4111-8111-111111111111');
+        expect(steer.close).toHaveBeenCalled();
+        expect(events.filter((e) => e.type === 'result')).toHaveLength(1);
+      } finally {
+        vi.doUnmock('@anthropic-ai/claude-agent-sdk');
+      }
+    });
+
+    it('waits for the follow-up turn of a message that missed the turn, and sums usage', async () => {
+      const steer = steeringSpy();
+      const queryMock = vi.fn((args: { prompt: AsyncIterable<Streamed> }) =>
+        (async function* () {
+          const input = args.prompt[Symbol.asyncIterator]();
+          await input.next();
+          yield { type: 'result', result: 'Added 5.', session_id: 's1', usage: { input_tokens: 10, output_tokens: 2 }, total_cost_usd: 0.01, is_error: false, user_message_uuids: ['first'] };
+          // The message is sent right after the first turn ended.
+          steer.send('22222222-2222-4222-8222-222222222222', 'make that 2');
+          await input.next();
+          yield { type: 'result', result: 'Changed to 2.', session_id: 's1', usage: { input_tokens: 12, output_tokens: 3 }, total_cost_usd: 0.02, is_error: false, user_message_uuids: ['22222222-2222-4222-8222-222222222222'] };
+          const end = await input.next();
+          if (!end.done) throw new Error('input stream should be closed');
+        })(),
+      );
+      vi.doMock('@anthropic-ai/claude-agent-sdk', () => ({ query: queryMock }));
+      try {
+        const events: AgentStreamEvent[] = [];
+        // The send happens before the provider sees the first result, so the
+        // stream must still be open: deliver through the steering callback.
+        for await (const event of provider.createExecutionStrategy().run(runInput(steer))) {
+          events.push(event);
+        }
+        const results = events.filter((e) => e.type === 'result');
+        expect(results).toHaveLength(1);
+        const result = results[0]!.type === 'result' ? results[0]!.result : null;
+        expect(result).toMatchObject({
+          output: 'Added 5.\n\nChanged to 2.',
+          sessionId: 's1',
+          usage: { inputTokens: 22, outputTokens: 5, totalCostUsd: 0.03 },
+          isError: false,
+        });
+        expect(steer.consumed).toHaveBeenCalledWith('22222222-2222-4222-8222-222222222222');
+      } finally {
+        vi.doUnmock('@anthropic-ai/claude-agent-sdk');
+      }
+    });
+
+    it('ends the query when no follow-up turn starts, leaving the message unconsumed', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const steer = steeringSpy();
+      const queryMock = vi.fn((args: { prompt: AsyncIterable<Streamed> }) =>
+        (async function* () {
+          const input = args.prompt[Symbol.asyncIterator]();
+          await input.next();
+          steer.send('33333333-3333-4333-8333-333333333333', 'make that 2');
+          yield { type: 'result', result: 'Added 5.', usage: {}, is_error: false, user_message_uuids: ['first'] };
+          // The SDK reads the late message but never answers it.
+          await input.next();
+          const end = await input.next();
+          if (!end.done) throw new Error('input stream should be closed');
+        })(),
+      );
+      vi.doMock('@anthropic-ai/claude-agent-sdk', () => ({ query: queryMock }));
+      try {
+        let finished = false;
+        const done = (async () => {
+          for await (const _e of provider.createExecutionStrategy().run(runInput(steer))) {
+            // drain
+          }
+          finished = true;
+        })();
+        for (let i = 0; i < 40 && !finished; i++) {
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          await vi.advanceTimersByTimeAsync(1_000);
+        }
+        await done;
+        expect(steer.consumed).not.toHaveBeenCalled();
+        expect(steer.close).toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+        vi.doUnmock('@anthropic-ai/claude-agent-sdk');
+      }
+    });
+
+    it('without steering the prompt stays a plain string', async () => {
+      let promptArg: unknown;
+      const queryMock = vi.fn((args: { prompt: unknown }) => {
+        promptArg = args.prompt;
+        return (async function* () {
+          yield { type: 'result', result: 'ok', usage: {}, is_error: false };
+        })();
+      });
+      vi.doMock('@anthropic-ai/claude-agent-sdk', () => ({ query: queryMock }));
+      try {
+        for await (const _e of provider.createExecutionStrategy().run({ ...runInput(undefined), steering: undefined })) {
+          // drain
+        }
+        expect(promptArg).toBe('put 5 milk on the list');
+      } finally {
+        vi.doUnmock('@anthropic-ai/claude-agent-sdk');
+      }
+    });
   });
 
   it('aborts the SDK query when the run abort signal fires', async () => {

@@ -84,6 +84,7 @@ integration, or automation is safe without your configuration and review.
 - **WhatsApp** — WhatsApp Web bridge via Baileys, supports dedicated number or self-chat mode
 - **Email** — IMAP polling + SMTP send (imapflow / nodemailer), thread tracking via References / In-Reply-To headers _(IMAP polling verified against a live KPN mailbox; SMTP send not yet verified live)_
 - **Browser voice** — Opt-in authenticated WebRTC sessions at `/voice/`, backed by the durable queue and configured persona policy
+- **Steer a running agent** — A message you send while the agent is still working reaches the run mid-turn, so "put 5 milk on the list… oh wait, make that 2" just works (claude-code, openai-compatible). See [Steering a Run](#steering-a-run)
 - **Stop a running agent** — Send `/stop` (or `/cancel`) in the chat to abort the run that is working on your message, or use `talonctl run cancel`. See [Stopping a Run](#stopping-a-run)
 - **Replies, threads and reactions** — On Telegram and WhatsApp the agent sees which message a user replied to, can answer as a native reply, can react with an emoji instead of writing (👍 for "understood"), and is told when a user reacts to one of its messages. Telegram forum topics are separate conversations. See [Replies, Threads and Reactions](#replies-threads-and-reactions)
 
@@ -647,6 +648,23 @@ channels:
       botToken: ${SLACK_BOT_TOKEN}
       appToken: ${SLACK_APP_TOKEN}
 ```
+
+#### Steering a Run
+
+A message you send while the agent is still working on your previous one reaches the running run, without a prefix or command:
+
+> put 5 milk on the shopping list
+> oh wait, make that 2
+
+The agent sees the second message between its tool calls, marked as sent while it was working, and can correct course before it answers.
+
+- **Providers:** claude-code (the SDK's streaming input; the message is folded in between tool rounds, or answered in a follow-up turn of the same run) and openai-compatible (added before the wrapper's next model step; the Responses API mode does not steer). Gemini CLI and Codex CLI cannot take a message mid-run: there the message waits in the queue and runs next, as before.
+- **Nothing gets lost:** the message is stored and queued as usual before it is offered to the run, and its queue item is completed only once the provider reports that the model has seen it. A message that arrives too late, after the run's last step, simply runs next on its own.
+- **Scope:** only foreground runs of the same conversation and persona. Schedule, A2A and voice runs never take steering messages; reactions and image messages never steer. At most 10 messages are steered into one run; more queue.
+- **One answer:** the run answers both messages together. Token usage of all its turns is summed on the run.
+- Set `agentRunner.steering: false` to turn it off (every message then waits in the queue). Hot reload applies it to new messages.
+
+`/stop` still stops a run outright.
 
 #### Stopping a Run
 

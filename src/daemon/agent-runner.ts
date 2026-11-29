@@ -82,6 +82,7 @@ import {
   type RunAbortReason,
   type RunRegistration,
 } from './run-registry.js';
+import { SteeringInbox, type SteeringOffer } from './run-steering.js';
 
 /** Default maximum time (ms) a provider query (SDK or CLI) may run before being aborted. */
 const DEFAULT_QUERY_TIMEOUT_MS = 10 * 60 * 1000; // 10 minutes
@@ -1418,8 +1419,21 @@ export class AgentRunner {
                   // the query timeout, so the provider stops its work (SDK
                   // abort, CLI child kill) instead of running on unobserved.
                   const attemptAbort = new AbortController();
+                  // Steering: chat messages sent while this foreground run works
+                  // are handed to it (see run-steering.ts). One inbox per
+                  // attempt, so a fresh-session retry starts clean; a message
+                  // the attempt never consumed stays queued.
+                  const steeringInbox =
+                    runRegistration !== null &&
+                    runRegistration.info.kind === 'foreground' &&
+                    strategy.supportsSteering === true &&
+                    this.ctx.config.agentRunner.steering !== false
+                      ? new SteeringInbox((offer) => this.completeSteeredItem(runId, offer))
+                      : null;
+                  if (steeringInbox) runRegistration?.setSteering(steeringInbox);
                   const queryInput = {
                     abortSignal: attemptAbort.signal,
+                    ...(steeringInbox ? { steering: steeringInbox } : {}),
                     threadId: item.threadId,
                     prompt: livePrompt,
                     systemPrompt,
@@ -1706,6 +1720,7 @@ export class AgentRunner {
                   } finally {
                     clearTimeout(timeoutId!);
                     runRegistration?.signal.removeEventListener('abort', onRunAbort);
+                    steeringInbox?.close();
                   }
 
                   this.finishProviderToolObservations(
@@ -2215,6 +2230,32 @@ export class AgentRunner {
       this.ctx.executionEnvManager?.forgetRun(runId);
       this.ctx.hostToolsBridge.unregisterRunAuthentication?.(runId);
     }
+  }
+
+  /**
+   * The provider reported that the model has seen a steered message: its
+   * queue item must not run again on its own.
+   */
+  private completeSteeredItem(runId: string, offer: SteeringOffer): void {
+    const result = this.ctx.repos.queue.completeSteered(offer.queueItemId);
+    if (result.isErr()) {
+      this.ctx.logger.warn(
+        { runId, queueItemId: offer.queueItemId, err: result.error.message },
+        'agent-runner: failed to complete steered queue item; it may be answered again',
+      );
+      return;
+    }
+    if (!result.value) {
+      this.ctx.logger.warn(
+        { runId, queueItemId: offer.queueItemId },
+        'agent-runner: steered queue item was no longer pending; it may be answered again',
+      );
+      return;
+    }
+    this.ctx.logger.info(
+      { runId, threadId: offer.threadId, queueItemId: offer.queueItemId, messageId: offer.messageId },
+      'agent-runner: steered message consumed by the running run',
+    );
   }
 
   /** Destroys the autoDestroy execution environments a stopped run created. */

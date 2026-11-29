@@ -35,8 +35,21 @@ const mockSdkTool = vi.fn(
   }),
 );
 
+/**
+ * Foreground runs use the SDK's streaming-input mode (steering), so the
+ * prompt is an input stream whose first message is the prompt text. Tests
+ * read `prompt` as that text; the stream itself is passed as `promptStream`.
+ */
+function normalizeQueryArgs(args: unknown[]): unknown[] {
+  const first = args[0] as { prompt?: unknown } | undefined;
+  if (!first || typeof first.prompt === 'string' || first.prompt === undefined) return args;
+  const buffered = (first.prompt as { buffer?: Array<{ message?: { content?: unknown } }> }).buffer;
+  const text = buffered?.[0]?.message?.content;
+  return [{ ...first, prompt: typeof text === 'string' ? text : first.prompt, promptStream: first.prompt }, ...args.slice(1)];
+}
+
 vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
-  query: (...args: unknown[]) => mockQuery(...args),
+  query: (...args: unknown[]) => mockQuery(...normalizeQueryArgs(args)),
   createSdkMcpServer: (...args: unknown[]) => mockCreateSdkMcpServer(...args),
   tool: (...args: unknown[]) => mockSdkTool(...args),
 }));
@@ -6681,7 +6694,14 @@ describe('AgentRunner stop requests', () => {
     return { started: startedP, run };
   }
 
-  type AgentRunInputLike = { abortSignal?: AbortSignal };
+  type AgentRunInputLike = {
+    abortSignal?: AbortSignal;
+    steering?: {
+      attach: (deliver: (m: { id: string; content: string }) => void) => void;
+      consumed: (id: string) => void;
+      close: () => void;
+    };
+  };
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -6748,6 +6768,76 @@ describe('AgentRunner stop requests', () => {
       'cancelled',
       expect.objectContaining({ error: 'stopped via cli by talonctl' }),
     );
+  });
+
+  describe('steering', () => {
+    function makeSteerable(supportsSteering: boolean) {
+      const { started, run } = useHangingCliProvider();
+      const entry = (ctx.providerRegistry as any).getDefault();
+      const original = entry.provider.createExecutionStrategy;
+      entry.provider.createExecutionStrategy = () => ({ ...original(), supportsSteering });
+      (ctx.providerRegistry as any).getDefault = vi.fn().mockReturnValue(entry);
+      (ctx.repos as any).queue = { completeSteered: vi.fn().mockReturnValue(ok(true)) };
+      return { started, run };
+    }
+
+    const offer = {
+      threadId: 'thread-001',
+      personaId: 'persona-001',
+      queueItemId: 'qi-002',
+      messageId: 'msg-002',
+      content: 'make that 2',
+    };
+
+    it('hands a mid-run message to a steering provider and completes its queue item once consumed', async () => {
+      const { started } = makeSteerable(true);
+      const running = runner.run(makeQueueItem());
+      const input = await started;
+      expect(input.steering).toBeDefined();
+      const delivered: Array<{ id: string; content: string }> = [];
+      input.steering!.attach((m) => delivered.push(m));
+
+      expect(runRegistry.offerSteering(offer)).toBe(true);
+      expect(delivered[0]?.id).toBe('msg-002');
+      expect(delivered[0]?.content).toContain('make that 2');
+      expect((ctx.repos as any).queue.completeSteered).not.toHaveBeenCalled();
+
+      input.steering!.consumed('msg-002');
+      expect((ctx.repos as any).queue.completeSteered).toHaveBeenCalledWith('qi-002');
+
+      const [run] = runRegistry.list();
+      runRegistry.abortRun(run!.runId, { kind: 'stopped', source: 'cli', requestedBy: 't' });
+      await running;
+      // A stopped run takes no more messages.
+      expect(runRegistry.offerSteering({ ...offer, messageId: 'msg-003' })).toBe(false);
+    });
+
+    it('gives no steering channel to a provider that cannot steer, or when steering is off', async () => {
+      let { started } = makeSteerable(false);
+      let running = runner.run(makeQueueItem());
+      let input = await started;
+      expect(input.steering).toBeUndefined();
+      expect(runRegistry.offerSteering(offer)).toBe(false);
+      runRegistry.abortRun(runRegistry.list()[0]!.runId, { kind: 'stopped', source: 'cli', requestedBy: 't' });
+      await running;
+
+      (ctx.config.agentRunner as any).steering = false;
+      ({ started } = makeSteerable(true));
+      running = runner.run(makeQueueItem());
+      input = await started;
+      expect(input.steering).toBeUndefined();
+      runRegistry.abortRun(runRegistry.list()[0]!.runId, { kind: 'stopped', source: 'cli', requestedBy: 't' });
+      await running;
+    });
+
+    it('never steers into A2A or schedule runs', async () => {
+      const { started } = makeSteerable(true);
+      const running = runner.run(makeQueueItem({ type: 'schedule' }));
+      const input = await started;
+      expect(input.steering).toBeUndefined();
+      runRegistry.abortRun(runRegistry.list()[0]!.runId, { kind: 'stopped', source: 'cli', requestedBy: 't' });
+      await running;
+    });
   });
 
   it('passes an abort signal that fires on timeout too', async () => {

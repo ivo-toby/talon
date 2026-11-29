@@ -381,6 +381,15 @@ export const AgentRunnerConfigSchema = z.object({
   providers: z
     .record(z.string(), AgentRunnerProviderConfigSchema)
     .default(() => ({ 'claude-code': defaultClaudeAgentRunnerProviderConfig() })),
+  /**
+   * Steering: a chat message that arrives while a foreground run of the same
+   * conversation is working is handed to that run, so the agent takes it
+   * into account mid-turn ("put 5 milk on the list… oh wait, make that 2").
+   * Only providers that can take a message mid-run steer (claude-code,
+   * openai-compatible); for the others, and when this is false, the message
+   * waits in the queue and runs next.
+   */
+  steering: z.boolean().default(true),
 });
 
 // ---------------------------------------------------------------------------

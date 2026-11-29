@@ -357,6 +357,20 @@ describe('QueueRepository', () => {
       expect(repo.defer(id, 1)._unsafeUnwrap()).toBe(false);
     });
 
+    it('completeSteered completes only a pending item, so a steered message never runs twice', () => {
+      const pending = enqueue();
+      expect(repo.completeSteered(pending)._unsafeUnwrap()).toBe(true);
+      const row = repo.findById(pending)._unsafeUnwrap()!;
+      expect(row.status).toBe('completed');
+      expect(row.error).toBe('steered');
+      expect(repo.findPending()._unsafeUnwrap()).toHaveLength(0);
+
+      const claimed = enqueue();
+      repo.claimNext(threadId);
+      expect(repo.completeSteered(claimed)._unsafeUnwrap()).toBe(false);
+      expect(repo.findById(claimed)._unsafeUnwrap()!.status).not.toBe('completed');
+    });
+
     it('cancelPending completes pending and failed items only', () => {
       const pending = enqueue();
       expect(repo.cancelPending(pending)._unsafeUnwrap()).toBe(true);

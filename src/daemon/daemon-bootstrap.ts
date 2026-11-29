@@ -10,6 +10,7 @@
 
 import { RunRegistry } from './run-registry.js';
 import { RunStopService, StopCommandHandler } from './run-stop.js';
+import { RunSteeringService } from './run-steering.js';
 import { InboundCommandChain } from '../pipeline/inbound-commands.js';
 import { join, resolve } from 'node:path';
 import { createRequire } from 'node:module';
@@ -17,6 +18,7 @@ import { ok, err, type Result } from 'neverthrow';
 import type pino from 'pino';
 
 import { loadConfig } from '../core/config/config-loader.js';
+import type { TalondConfig } from '../core/config/config-types.js';
 import { createDatabase } from '../core/database/connection.js';
 import { runMigrations } from '../core/database/migrations/runner.js';
 import { BaseRepository } from '../core/database/repositories/base-repository.js';
@@ -1146,6 +1148,14 @@ export async function bootstrap(
     // Created below (step 16); only read when a stop request arrives.
     getA2ATaskMapper: (): A2ATaskMapper | null => a2aTaskMapper,
   });
+  let liveConfig = (): TalondConfig => config;
+  const runSteering = new RunSteeringService({
+    registry: runRegistry,
+    logger,
+    // Read per message from the live context once it exists (step 17), so a
+    // hot reload of agentRunner.steering applies.
+    isEnabled: (): boolean => liveConfig().agentRunner.steering !== false,
+  });
   const inboundCommands = new InboundCommandChain([
     new StopCommandHandler({ stopService: runStopService, channelRegistry, logger }),
   ]);
@@ -1160,6 +1170,7 @@ export async function bootstrap(
     imageIngestionCoordinator,
     repos.messageRef,
     inboundCommands,
+    runSteering,
   );
 
   registerChannels(config, channelRegistry, {
@@ -1263,6 +1274,7 @@ export async function bootstrap(
   backgroundAgentManager?.setHostToolsBridge(hostToolsBridge);
   partialCtx.hostToolsBridge = hostToolsBridge;
   const ctx = partialCtx as DaemonContext;
+  liveConfig = (): TalondConfig => ctx.config;
   daemonContextRef.current = ctx;
 
   logger.info('bootstrap: context ready');

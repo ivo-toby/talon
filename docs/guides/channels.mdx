@@ -66,6 +66,17 @@ Limits:
 
 ---
 
+## Steering a run
+
+A message sent while the agent is still working on the previous one reaches the running run, without a prefix: "put 5 milk on the list" followed by "oh wait, make that 2" is handled in the same run, between its tool calls.
+
+- claude-code and openai-compatible take the message mid-run; Gemini CLI and Codex CLI queue it, so it runs next.
+- The message is stored and queued first. Its queue item is completed only when the provider reports the model has seen it, so a message that arrives too late runs on its own.
+- Only foreground runs of the same conversation and persona steer; schedule, A2A and voice runs, reactions and image messages do not. At most 10 messages per run.
+- `agentRunner.steering: false` turns it off.
+
+---
+
 ## Stopping a run
 
 Send `/stop` or `/cancel` in a conversation to abort the agent run that is working on it. Talon answers the command itself, before queueing, so it never waits behind the run, and it is never stored or shown to the agent. It replies `Stopped.` or `Nothing is running.`.

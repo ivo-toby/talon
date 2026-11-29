@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { err, ok, type Result } from 'neverthrow';
 import { BackgroundAgentError } from '../core/errors/error-types.js';
+import type { SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 import type { AgentProvider, AgentRunInput, AgentStreamEvent } from './provider.js';
 import type {
   AgentUsage,
@@ -63,6 +64,7 @@ export class ClaudeCodeProvider implements AgentProvider {
     return {
       type: 'sdk' as const,
       supportsSessionResumption: true as const,
+      supportsSteering: true,
       run: (input: AgentRunInput): AsyncIterable<AgentStreamEvent> => this.runSdkStrategy(input),
     };
   }
@@ -222,13 +224,67 @@ export class ClaudeCodeProvider implements AgentProvider {
     }
     options.abortController = abortController;
 
+    // Steering runs the query in streaming-input mode: the prompt is the first
+    // message of an input stream that stays open while the run works, and a
+    // message the user sends meanwhile is pushed with priority 'next', so
+    // Claude folds it in between tool rounds (or answers it in a follow-up
+    // turn of this query). The stream is closed once every pushed message has
+    // been answered; until then the query keeps running.
+    const steering = input.steering;
+    const inputStream = steering ? new SdkInputStream() : null;
+    const pendingSteers = new Set<string>();
+    let steeringGuard: ReturnType<typeof setTimeout> | undefined;
+    const clearSteeringGuard = (): void => {
+      if (steeringGuard) clearTimeout(steeringGuard);
+      steeringGuard = undefined;
+    };
+    const finishInput = (): void => {
+      clearSteeringGuard();
+      steering?.close();
+      inputStream?.end();
+    };
+    const markConsumed = (uuids: unknown): void => {
+      if (!steering || !Array.isArray(uuids)) return;
+      for (const uuid of uuids) {
+        if (typeof uuid === 'string' && pendingSteers.delete(uuid)) steering.consumed(uuid);
+      }
+    };
+    if (steering && inputStream) {
+      inputStream.push({
+        type: 'user',
+        message: { role: 'user', content: input.prompt },
+        parent_tool_use_id: null,
+      });
+      steering.attach((steer) => {
+        pendingSteers.add(steer.id);
+        inputStream.push({
+          type: 'user',
+          message: { role: 'user', content: steer.content },
+          parent_tool_use_id: null,
+          // Talon message IDs are UUIDs, which the SDK echoes back in results.
+          uuid: steer.id as SDKUserMessage['uuid'],
+          priority: 'next',
+          // Chat text the user typed: no slash-command dispatch, no @path expansion.
+          client_composed: true,
+        });
+      });
+    }
+
     const agentQuery = query({
-      prompt: input.prompt,
+      prompt: inputStream ?? input.prompt,
       options: options,
     });
 
+    // One query can answer several messages (steering), each turn ending in
+    // its own result; the run reports them as one result.
+    const results: Array<Extract<AgentStreamEvent, { type: 'result' }>['result']> = [];
+
     try {
       for await (const message of agentQuery) {
+        clearSteeringGuard();
+        if (message.type === 'assistant') {
+          markConsumed((message as { user_message_uuids?: unknown }).user_message_uuids);
+        }
         if (message.type === 'assistant' && message.message?.content) {
           for (const block of this.getContentBlocks(message.message.content)) {
             const textEvent = this.toTextEvent(block);
@@ -266,23 +322,35 @@ export class ClaudeCodeProvider implements AgentProvider {
             };
             total_cost_usd?: number;
             is_error?: boolean;
+            user_message_uuids?: unknown;
           };
 
-          yield {
-            type: 'result',
-            result: {
-              output: result.result ?? '',
-              sessionId: result.session_id,
-              usage: {
-                inputTokens: result.usage?.input_tokens ?? 0,
-                outputTokens: result.usage?.output_tokens ?? 0,
-                cacheReadTokens: result.usage?.cache_read_input_tokens,
-                cacheWriteTokens: result.usage?.cache_creation_input_tokens,
-                totalCostUsd: result.total_cost_usd,
-              },
-              isError: result.is_error ?? false,
+          results.push({
+            output: result.result ?? '',
+            sessionId: result.session_id,
+            usage: {
+              inputTokens: result.usage?.input_tokens ?? 0,
+              outputTokens: result.usage?.output_tokens ?? 0,
+              cacheReadTokens: result.usage?.cache_read_input_tokens,
+              cacheWriteTokens: result.usage?.cache_creation_input_tokens,
+              totalCostUsd: result.total_cost_usd,
             },
-          };
+            isError: result.is_error ?? false,
+          });
+
+          if (inputStream) {
+            markConsumed(result.user_message_uuids);
+            if (pendingSteers.size === 0 || result.is_error) {
+              // Everything sent has been answered (or the turn failed): end
+              // the query. Messages offered from now on stay queued.
+              finishInput();
+            } else {
+              // A message arrived too late for this turn; Claude starts a
+              // follow-up turn for it. If none starts, end the query and let
+              // the message run from the queue.
+              steeringGuard = setTimeout(finishInput, STEERING_FOLLOW_UP_TIMEOUT_MS);
+            }
+          }
           continue;
         }
 
@@ -321,7 +389,11 @@ export class ClaudeCodeProvider implements AgentProvider {
           };
         }
       }
+
+      const combined = combineResults(results);
+      if (combined) yield { type: 'result', result: combined };
     } finally {
+      finishInput();
       input.abortSignal?.removeEventListener('abort', onAbort);
       if (typeof agentQuery.return === 'function') {
         agentQuery.return(undefined).catch(() => {});
@@ -496,4 +568,90 @@ function isMuslRuntime(): boolean {
     | { header?: { glibcVersionRuntime?: string } }
     | undefined;
   return report?.header?.glibcVersionRuntime === undefined;
+}
+
+/**
+ * How long the query waits for Claude to start a follow-up turn for a steered
+ * message that missed the previous turn, before ending the run and leaving the
+ * message to the queue.
+ */
+const STEERING_FOLLOW_UP_TIMEOUT_MS = 15_000;
+
+type SdkStreamedUserMessage = SDKUserMessage;
+
+/** Push-based input stream for the SDK's streaming-input mode. */
+class SdkInputStream implements AsyncIterable<SdkStreamedUserMessage> {
+  private readonly buffer: SdkStreamedUserMessage[] = [];
+  private waiting: ((result: IteratorResult<SdkStreamedUserMessage>) => void) | null = null;
+  private ended = false;
+
+  push(message: SdkStreamedUserMessage): void {
+    if (this.ended) return;
+    if (this.waiting) {
+      const resolve = this.waiting;
+      this.waiting = null;
+      resolve({ value: message, done: false });
+    } else {
+      this.buffer.push(message);
+    }
+  }
+
+  end(): void {
+    if (this.ended) return;
+    this.ended = true;
+    if (this.waiting) {
+      const resolve = this.waiting;
+      this.waiting = null;
+      resolve({ value: undefined, done: true });
+    }
+  }
+
+  [Symbol.asyncIterator](): AsyncIterator<SdkStreamedUserMessage> {
+    return {
+      next: (): Promise<IteratorResult<SdkStreamedUserMessage>> => {
+        const next = this.buffer.shift();
+        if (next) return Promise.resolve({ value: next, done: false });
+        if (this.ended) return Promise.resolve({ value: undefined, done: true });
+        return new Promise((resolve) => {
+          this.waiting = resolve;
+        });
+      },
+      return: (): Promise<IteratorResult<SdkStreamedUserMessage>> => {
+        this.end();
+        return Promise.resolve({ value: undefined, done: true });
+      },
+    };
+  }
+}
+
+type RunResult = Extract<AgentStreamEvent, { type: 'result' }>['result'];
+
+/** Folds the results of one query's turns into one run result (usage summed). */
+function combineResults(results: readonly RunResult[]): RunResult | null {
+  if (results.length === 0) return null;
+  if (results.length === 1) return results[0];
+  const sum = (pick: (r: RunResult) => number | undefined): number | undefined => {
+    let total: number | undefined;
+    for (const r of results) {
+      const value = pick(r);
+      if (value !== undefined) total = (total ?? 0) + value;
+    }
+    return total;
+  };
+  const last = results[results.length - 1];
+  return {
+    output: results
+      .map((r) => r.output)
+      .filter((o) => o.length > 0)
+      .join('\n\n'),
+    sessionId: [...results].reverse().find((r) => r.sessionId)?.sessionId,
+    usage: {
+      inputTokens: sum((r) => r.usage.inputTokens) ?? 0,
+      outputTokens: sum((r) => r.usage.outputTokens) ?? 0,
+      cacheReadTokens: sum((r) => r.usage.cacheReadTokens),
+      cacheWriteTokens: sum((r) => r.usage.cacheWriteTokens),
+      totalCostUsd: sum((r) => r.usage.totalCostUsd),
+    },
+    isError: last.isError,
+  };
 }

@@ -376,6 +376,7 @@ agentRunner:
 | Field | Type | Default | Description |
 |---|---|---|---|
 | `defaultProvider` | string | `claude-code` | Default foreground provider |
+| `steering` | boolean | `true` | Hand a chat message that arrives while the agent is working to the running run, so it is taken into account mid-run. claude-code and openai-compatible only; other providers queue it. See [Channels: steering a run](../guides/channels#steering-a-run) |
 | `providers` | record | built-in `claude-code` entry | Provider configs |
 
 ### `agentRunner.providers.<name>`

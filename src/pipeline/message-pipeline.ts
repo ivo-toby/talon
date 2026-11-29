@@ -44,6 +44,7 @@ import type {
 } from '../images/image-ingestion.js';
 import type { NormalizedMessage, PipelineResult, PipelineStats } from './pipeline-types.js';
 import type { InboundCommandHandler } from './inbound-commands.js';
+import type { SteeringTarget } from './steering.js';
 import {
   prependReplyHeader,
   renderReactionContent,
@@ -97,6 +98,12 @@ export class MessagePipeline {
      * or queued. Optional: without it every message goes to the agent.
      */
     private readonly inboundCommands: InboundCommandHandler | null = null,
+    /**
+     * Steering: an enqueued text message is also offered to the running run
+     * of its thread, which may take it into account mid-turn. Optional:
+     * without it messages only queue.
+     */
+    private readonly steering: SteeringTarget | null = null,
   ) {}
 
   /**
@@ -380,6 +387,26 @@ export class MessagePipeline {
       },
       'pipeline: message enqueued',
     );
+
+    // Step 7: offer the message to a run that is still working on this
+    // thread. Best effort: it is durable and queued either way, and runs on
+    // its own unless the run reports it consumed. Reactions never steer.
+    if (this.steering !== null && event.reaction === undefined) {
+      try {
+        this.steering.offer({
+          threadId,
+          personaId,
+          queueItemId: enqueueResult.value.id,
+          messageId: normalized.id,
+          content: normalized.content,
+        });
+      } catch (cause) {
+        this.logger.warn(
+          { threadId, queueItemId: enqueueResult.value.id, err: String(cause) },
+          'pipeline: steering offer failed; the message stays queued',
+        );
+      }
+    }
 
     return ok('enqueued');
   }
