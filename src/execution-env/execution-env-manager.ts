@@ -60,6 +60,16 @@ export class ExecutionEnvManager {
         metadata,
       });
 
+      // Use the directory that really exists in the environment, so later
+      // execs never start in a missing cwd.
+      const effectiveWorkingDirectory = created.workingDirectory ?? workingDirectory;
+      if (effectiveWorkingDirectory !== workingDirectory) {
+        this.deps.logger.warn(
+          { spriteId: created.spriteId, requested: workingDirectory, used: effectiveWorkingDirectory },
+          'execution_env: working directory could not be created in the environment; using the fallback',
+        );
+      }
+
       const repoResult = this.deps.repository.create({
         id: randomUUID(),
         provider: 'sprites',
@@ -68,7 +78,7 @@ export class ExecutionEnvManager {
         personaId: input.personaId,
         ownerTaskId: input.ownerTaskId ?? null,
         status: 'ready',
-        workingDirectory,
+        workingDirectory: effectiveWorkingDirectory,
         baseSnapshot: baseSnapshot ?? null,
         autoDestroy,
         resourceLimits,

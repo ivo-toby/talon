@@ -3331,7 +3331,7 @@ sprites:
 | `token`                   | —                         | Sprites.dev API token (required when enabled)                                     |
 | `apiBaseUrl`              | `https://api.sprites.dev` | API endpoint                                                                      |
 | `defaultBaseSnapshot`     | —                         | Reserved for future snapshot-based creation; currently unsupported by the runtime |
-| `workingDirectory`        | `/workspace`              | Default working directory inside the VM                                           |
+| `workingDirectory`        | `/workspace`              | Default working directory inside the VM. Created when the VM starts; if that is not allowed, Talon uses the VM user's home and logs a warning |
 | `createTimeoutMs`         | `60000`                   | Timeout for VM creation                                                           |
 | `execTimeoutMs`           | `1200000`                 | Default command execution timeout (20 min)                                        |
 | `autoDestroyOnCompletion` | `true`                    | Destroy VMs when the owning task finishes                                         |

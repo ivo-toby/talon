@@ -139,6 +139,17 @@ describe('ExecutionEnvManager', () => {
     );
   });
 
+  it('stores and uses the working directory that exists in the environment', async () => {
+    client.create.mockResolvedValueOnce({ spriteId: 'sprite-123', workingDirectory: '/home/sprite' });
+    const manager = createManager();
+
+    const env = (await manager.create({ threadId: 'thread-1', personaId: 'persona-1' }))._unsafeUnwrap();
+
+    expect(env.workingDirectory).toBe('/home/sprite');
+    await manager.exec({ envId: env.id, command: 'pwd' });
+    expect(client.exec).toHaveBeenCalledWith(expect.objectContaining({ cwd: '/home/sprite' }));
+  });
+
   it('destroys an environment and marks it destroyed in the repository', async () => {
     const manager = createManager();
 
