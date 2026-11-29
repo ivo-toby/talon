@@ -9,6 +9,7 @@
  *   5. Maintain an in-process cache for fast name-based lookups.
  */
 
+import { personaAllowsNativeTools } from './persona-native-tools.js';
 import { readFile, readdir } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { v4 as uuidv4 } from 'uuid';
@@ -252,7 +253,19 @@ export class PersonaLoader {
 
     this.cache.set(config.name, loadedPersona);
     this.idCache.set(upsertResult.value, loadedPersona);
-    this.logger.info({ persona: config.name }, 'persona loaded');
+    const nativeTools = personaAllowsNativeTools(config);
+    this.logger.info(
+      { persona: config.name, nativeTools: nativeTools ? 'on' : 'off' },
+      'persona loaded',
+    );
+    if (nativeTools) {
+      // Visible on every start and reload: this persona has a shell and file
+      // access on the host with the daemon's authority.
+      this.logger.warn(
+        { persona: config.name },
+        'persona has provider-native shell/filesystem tools on the host (nativeTools: true); only expose it to trusted users',
+      );
+    }
 
     return ok(loadedPersona);
   }

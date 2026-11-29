@@ -30,6 +30,10 @@ personas:
   - name: assistant
     model: claude-sonnet-5-5
     provider: claude-code
+    # No shell or file access on the host (the default). Set true only for a
+    # persona that must run commands and that only trusted people talk to.
+    # Inside Docker a shell can still read Talon's own database and tokens.
+    nativeTools: false
     systemPromptFile: personas/assistant/system.md
     # The postgram-memory skill is eager — its usage guidance is always
     # in the system prompt, and it carries the Postgram MCP server

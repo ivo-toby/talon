@@ -18,6 +18,9 @@ import { resolveToolInstructions } from '../tool-instructions.js';
 import { buildPersonaRosterAppendix } from '../../personas/persona-roster.js';
 import { buildTimeContext } from '../../core/time-context.js';
 import type { VoiceObservationContext } from '../../observability/langfuse/voice-observation.js';
+import type { A2ATaskRepository } from '../../core/database/repositories/a2a-task-repository.js';
+import { a2aChainDisablesNativeTools } from '../../a2a/a2a-native-tools.js';
+import { personaAllowsNativeTools } from '../../personas/persona-native-tools.js';
 
 const DEFAULT_BACKGROUND_CONTEXT_RECENT_MESSAGE_COUNT = 10;
 
@@ -43,6 +46,12 @@ interface BackgroundAgentHandlerDeps {
   contextAssembler: ContextAssembler;
   loadedSkills: LoadedSkill[];
   toolInstructions: Map<string, string>;
+  /**
+   * A2A task lookup. When the spawning run executes an A2A task, a persona
+   * up its delegation chain that opted out of native tools restricts the
+   * background run too. Without it, such runs fail closed.
+   */
+  a2aTaskRepository?: Pick<A2ATaskRepository, 'findById'>;
   logger: pino.Logger;
 }
 
@@ -188,6 +197,34 @@ export class BackgroundAgentHandler {
     const timeContext = buildTimeContext();
 
     const loadedPersona = loadedPersonaResult.value;
+
+    // A persona that opted out of native tools must not regain them by
+    // delegating to a profile that still has them. Fail closed if the
+    // caller's config cannot be loaded.
+    const callerResult = profileName
+      ? this.deps.personaLoader.getByName(personaRowResult.value.name)
+      : loadedPersonaResult;
+    const callerNativeToolsDisabled =
+      callerResult.isErr() ||
+      !callerResult.value ||
+      !personaAllowsNativeTools(callerResult.value.config);
+    // A run executing a delegated A2A task inherits the opt-out of every
+    // persona that delegated along its chain.
+    const a2aRepo = this.deps.a2aTaskRepository;
+    const a2aChainDisabled =
+      typeof context.a2aTaskId === 'string' &&
+      context.a2aTaskId !== '' &&
+      (a2aRepo === undefined ||
+        a2aChainDisablesNativeTools(context.a2aTaskId, {
+          findTask: (taskId) => a2aRepo.findById(taskId),
+          personaNativeTools: (name) => {
+            const loaded = this.deps.personaLoader.getByName(name);
+            return loaded.isOk() && loaded.value ? personaAllowsNativeTools(loaded.value.config) : undefined;
+          },
+        }));
+    const disableNativeTools =
+      callerNativeToolsDisabled || a2aChainDisabled || !personaAllowsNativeTools(loadedPersona.config);
+
     const workerPersonaRowResult = profileName
       ? this.deps.personaRepository.findByName(targetPersonaName)
       : personaRowResult;
@@ -337,6 +374,7 @@ export class BackgroundAgentHandler {
       ...(deniedMcpTools ? { deniedMcpTools } : {}),
       sandbox,
       executionEnvDefaults: loadedPersona.config.executionEnv,
+      ...(disableNativeTools ? { disableNativeTools: true } : {}),
       ...(profileName ? { profileName } : {}),
       ...(resolvedModel ? { model: resolvedModel } : {}),
       ...(resolvedReasoningEffort ? { reasoningEffort: resolvedReasoningEffort } : {}),

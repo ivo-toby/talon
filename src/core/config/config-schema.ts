@@ -25,6 +25,7 @@ import {
   DEFAULT_A2A_MAX_ATTEMPTS,
   DEFAULT_A2A_MAX_QUEUED_PER_TARGET,
   DEFAULT_A2A_TASK_TTL_MINUTES,
+  DEFAULT_A2A_NOTIFY_BATCH_WINDOW_SECONDS,
 } from '../../a2a/a2a-types.js';
 
 // ---------------------------------------------------------------------------
@@ -149,6 +150,18 @@ export const PersonaConfigSchema = z.object({
   mounts: z.array(MountConfigSchema).default([]),
   maxConcurrent: z.number().int().min(1).optional(),
   executionEnv: PersonaExecutionEnvSchema.optional(),
+  /**
+   * Provider-native shell and filesystem tools (Bash/Read/Write, Mastra
+   * workspace tools, Gemini core tools) run on the host with the daemon's
+   * authority. Off by default (secure by default): set `true` only for
+   * personas that need a host shell and talk to trusted people only. When off
+   * they are disabled for every run of this persona — foreground, background,
+   * and runs it delegates — regardless of OAuth MCP usage. codex-cli cannot
+   * disable its native tools, so it requires `nativeTools: true`.
+   */
+  // No schema default: leaving it unset and writing `false` both mean off
+  // (see personaAllowsNativeTools), but validation messages tell them apart.
+  nativeTools: z.boolean().optional(),
 });
 
 // ---------------------------------------------------------------------------
@@ -481,6 +494,17 @@ export const A2AConfigSchema = z.object({
   maxQueuedPerTarget: z.number().int().min(0).max(1000).default(DEFAULT_A2A_MAX_QUEUED_PER_TARGET),
   /** Non-terminal tasks older than this many minutes are canceled by the reaper. */
   taskTtlMinutes: z.number().int().min(1).max(1440).default(DEFAULT_A2A_TASK_TTL_MINUTES),
+  /**
+   * Fixed batching window (seconds) for completion notifications: a source
+   * thread is woken once its oldest unnotified finished task is this old.
+   * 0 delivers on the next notifier tick. Fixed until restart.
+   */
+  notifyBatchWindowSeconds: z
+    .number()
+    .int()
+    .min(0)
+    .max(600)
+    .default(DEFAULT_A2A_NOTIFY_BATCH_WINDOW_SECONDS),
 });
 
 // ---------------------------------------------------------------------------
@@ -801,6 +825,77 @@ export const TalondConfigSchema = z
             value.backgroundAgent.providers[persona.backgroundProvider],
             'backgroundProvider',
           );
+        }
+      }
+
+      if (persona.nativeTools !== true) {
+        // codex-cli cannot switch its built-in shell and filesystem tools off,
+        // so it can only serve personas that explicitly allow native tools.
+        const why =
+          persona.nativeTools === false
+            ? 'this persona sets `nativeTools: false`'
+            : 'native tools are off by default';
+        const isCodex = (name: string, type: string | undefined): boolean =>
+          (type ?? name) === 'codex-cli';
+        const fix =
+          'Add `nativeTools: true` to this persona to give it host shell access ' +
+          '(trusted users only), or use claude-code, gemini-cli, or openai-compatible.';
+
+        const checks: Array<[string, string | undefined, 'provider' | 'backgroundProvider']> = [
+          [
+            persona.provider ?? value.agentRunner.defaultProvider,
+            value.agentRunner.providers[persona.provider ?? value.agentRunner.defaultProvider]?.type,
+            'provider',
+          ],
+        ];
+        if (persona.backgroundProvider) {
+          checks.push([
+            persona.backgroundProvider,
+            value.backgroundAgent.providers[persona.backgroundProvider]?.type,
+            'backgroundProvider',
+          ]);
+        }
+        for (const [providerName, providerType, field] of checks) {
+          if (isCodex(providerName, providerType)) {
+            ctx.addIssue({
+              code: z.ZodIssueCode.custom,
+              path: ['personas', index, field === 'provider' ? 'nativeTools' : field],
+              message:
+                `persona "${persona.name}": ${field} "${providerName}" (type "codex-cli") cannot ` +
+                `disable its built-in shell and filesystem tools, and ${why}. ${fix}`,
+            });
+          }
+        }
+
+        // Without an explicit backgroundProvider, background runs use the
+        // persona's own provider when it is enabled for background work, and
+        // otherwise backgroundAgent.defaultProvider (the same order as the
+        // background_agent tool). Only personas that can start background runs
+        // (subagent.background) are checked.
+        const canRunBackground = [
+          ...persona.capabilities.allow,
+          ...persona.capabilities.requireApproval,
+        ].some((label) => label === 'subagent.background' || label.startsWith('subagent.background:'));
+        if (value.backgroundAgent.enabled && !persona.backgroundProvider && canRunBackground) {
+          const implicit =
+            persona.provider && enabledBackgroundProviders.has(persona.provider)
+              ? { name: persona.provider, via: 'its own provider' }
+              : {
+                  name: value.backgroundAgent.defaultProvider,
+                  via: 'backgroundAgent.defaultProvider',
+                };
+          if (isCodex(implicit.name, value.backgroundAgent.providers[implicit.name]?.type)) {
+            ctx.addIssue({
+              code: z.ZodIssueCode.custom,
+              path: ['personas', index, 'backgroundProvider'],
+              message:
+                `persona "${persona.name}": its background runs fall back to ${implicit.via} ` +
+                `"${implicit.name}" (type "codex-cli"), which cannot disable its built-in shell and ` +
+                `filesystem tools, and ${why}. Set \`backgroundProvider\` to a claude-code, ` +
+                'gemini-cli or openai-compatible provider, or add `nativeTools: true` to this ' +
+                'persona (trusted users only).',
+            });
+          }
         }
       }
 

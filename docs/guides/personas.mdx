@@ -31,7 +31,20 @@ personas:
       requireApproval:
         - db.query:own
     maxConcurrent: 2
+    nativeTools: false   # the default: no shell or file access on the host
 ```
+
+## Native tools (host shell access)
+
+Every provider runtime brings its own shell and file tools: Claude Code's Bash/Read/Write, Gemini CLI's core tools, the openai-compatible wrapper's workspace tools. They run on the host with the daemon's full authority. The thread folder is only where they start, not a boundary, so they can reach other conversations, the database, channel tokens, `talond.yaml` and the persona's own prompts.
+
+They are **off by default**. Set `nativeTools: true` only for a persona that must run commands or edit files on this machine and that only trusted people talk to. With them off, the persona keeps its Talon host tools (per `capabilities`), configured MCP servers and provider web search, so you can still give it one specific folder through a filesystem MCP server. The restriction also applies to background agents the persona starts and to personas it delegates to with `persona_send`.
+
+Running Talon in Docker protects the host, not Talon: a shell inside the Talon container can still read its database, `.env`, tokens and config.
+
+`codex-cli` cannot switch its tools off, so a persona that would run on it (as `provider`, as `backgroundProvider`, or as the background fallback of a persona with `subagent.background`) needs `nativeTools: true`; otherwise the daemon refuses to start and the error names the fix. `talonctl doctor` lists the personas that have native tools on.
+
+> **Upgrading:** native tools used to be on by default. Add `nativeTools: true` to personas that still need a host shell, and to every codex-cli persona.
 
 ## What `talonctl add-persona` creates
 
@@ -49,6 +62,8 @@ It also adds the persona to `talond.yaml` with these default allow-list labels:
 - `memory.access:thread`
 - `net.http:egress`
 - `schedule.manage:own`
+
+It always writes `nativeTools` explicitly: `false`, or `true` when you pass `--native-tools`.
 
 If you pass `--description`, Talon writes that description into `system.md` frontmatter. That description is later exposed through background-agent profile discovery.
 
