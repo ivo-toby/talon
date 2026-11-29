@@ -205,9 +205,14 @@ program
     '--description <text>',
     'Short description of what this persona does (written to system.md frontmatter)',
   )
+  .option(
+    '--native-tools',
+    'Give the persona provider-native shell/filesystem tools on the host (trusted users only; off by default)',
+  )
   .action(
     async (opts: {
       name: string;
+      nativeTools?: boolean;
       config: string;
       templatesDir: string;
       model?: string;
@@ -229,6 +234,7 @@ program
         requireApproval: opts.requireApproval,
         skills: opts.skills,
         systemPromptFile: opts.systemPromptFile,
+        ...(opts.nativeTools ? { nativeTools: true } : {}),
       });
     },
   );

@@ -15,6 +15,7 @@ import {
   checkDockerAvailable,
   checkConfigFile,
   checkDatabaseAccess,
+  checkNativeTools,
   checkDataDirectories,
   displayDoctorResult,
   runDoctorChecks,
@@ -329,11 +330,21 @@ describe('runDoctorChecks()', () => {
     tmpDir = makeTmpDir();
   });
 
-  it('returns 5 checks', async () => {
+  it('returns 6 checks, including the native-tools report', async () => {
     const configPath = writeMinimalConfig(tmpDir);
     const result = await runDoctorChecks(configPath);
 
-    expect(result.checks).toHaveLength(5);
+    expect(result.checks).toHaveLength(6);
+    expect(result.checks.find((c) => c.name === 'Native tools')).toMatchObject({ passed: true });
+  });
+
+  it('names the personas that have native tools on', () => {
+    expect(checkNativeTools([{ name: 'a' }, { name: 'b', nativeTools: false }]).message).toMatch(
+      /off for every persona/,
+    );
+    expect(checkNativeTools([{ name: 'coder', nativeTools: true }, { name: 'bot' }]).message).toMatch(
+      /on for coder:/,
+    );
   });
 
   it('sets allPassed=true only when all checks pass', async () => {

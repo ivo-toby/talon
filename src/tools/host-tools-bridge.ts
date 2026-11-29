@@ -252,6 +252,7 @@ export class HostToolsBridge {
         contextAssembler: ctx.contextAssembler,
         loadedSkills: ctx.loadedSkills,
         toolInstructions: ctx.toolInstructions,
+        a2aTaskRepository: ctx.repos.a2aTask,
         logger: handlerLogger,
       });
     }

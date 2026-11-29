@@ -13,7 +13,7 @@ They are not limited to Claude Code: the background-agent manager uses whichever
 When a foreground agent calls `background_agent` with `action: "spawn"`:
 
 1. Talon checks the background-agent concurrency limit.
-2. It resolves the provider. Priority is: explicit `provider` argument, otherwise the configured `backgroundAgent.defaultProvider`.
+2. It resolves the provider. Priority is: explicit `provider` argument, then the persona's `backgroundProvider`, then the persona's own `provider` if it is enabled under `backgroundAgent.providers`, otherwise `backgroundAgent.defaultProvider`. Native tools follow the spawning persona: unless it (and, for a delegated task, every persona that delegated it) sets `nativeTools: true`, the background agent gets no shell or file tools on the host, even with a `profile` that allows them. Because codex-cli cannot drop those tools, config load refuses a persona with `subagent.background` whose background runs would land on codex-cli without `nativeTools: true`; give it a non-codex `backgroundProvider` instead.
 3. It builds a task-specific system prompt using:
    - the persona prompt
    - optional prior thread context

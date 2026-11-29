@@ -67,6 +67,8 @@ import type { VoiceExecutionGate, VoiceExecutionGateInput } from '../voice/voice
 import type { VoiceOutputSink } from '../voice/voice-output-sink.js';
 import type { VoiceTelemetry } from '../voice/voice-telemetry.js';
 import { getVoiceNativeToolNames } from '../voice/voice-policy.js';
+import { a2aChainDisablesNativeTools } from '../a2a/a2a-native-tools.js';
+import { personaAllowsNativeTools } from '../personas/persona-native-tools.js';
 
 /** Default maximum time (ms) a provider query (SDK or CLI) may run before being aborted. */
 const DEFAULT_QUERY_TIMEOUT_MS = 10 * 60 * 1000; // 10 minutes
@@ -1184,7 +1186,14 @@ export class AgentRunner {
                   // strips the field and merges Authorization into headers.
                   // Failure here surfaces with a "run talonctl auth-mcp …"
                   // message so the operator can fix it without restarting.
-                  const disableNativeShellAndFilesystemTools = hasOAuthMcpAuth(mcpServers);
+                  // Native shell/filesystem tools run with host authority and are not
+                  // confined to the thread workspace. Disable them when the persona opts
+                  // out (untrusted-user personas), when a persona that delegated this A2A
+                  // task opted out, or when OAuth credentials are mounted.
+                  const disableNativeShellAndFilesystemTools =
+                    !personaAllowsNativeTools(loadedPersona.config) ||
+                    (a2aTaskId !== null && this.a2aDelegationDisablesNativeTools(a2aTaskId)) ||
+                    hasOAuthMcpAuth(mcpServers);
                   const resolvedMcpServers = await resolveMcpServers(mcpServers, {
                     tokenStore: this.ctx.oauthTokenStore,
                   });
@@ -2205,6 +2214,20 @@ export class AgentRunner {
    * Marks an A2A task as failed if a task ID is present.
    * Safe to call even when the task ID is null (non-A2A items).
    */
+  /**
+   * True when a persona up this A2A task's delegation chain set
+   * `nativeTools: false`. Fails closed on lookup errors.
+   */
+  private a2aDelegationDisablesNativeTools(a2aTaskId: string): boolean {
+    return a2aChainDisablesNativeTools(a2aTaskId, {
+      findTask: (taskId) => this.ctx.repos.a2aTask.findById(taskId),
+      personaNativeTools: (personaName) => {
+        const loaded = this.ctx.personaLoader.getByName(personaName);
+        return loaded.isOk() && loaded.value ? personaAllowsNativeTools(loaded.value.config) : undefined;
+      },
+    });
+  }
+
   private failA2ATask(
     a2aTaskId: string | null,
     errorCode: string,

@@ -105,6 +105,7 @@ personas:
 | `capabilities.requireApproval` | string[] | `[]` | Approval-gated capability labels |
 | `mounts` | array | `[]` | Sandbox mounts |
 | `maxConcurrent` | integer ≥ 1 | — | Optional per-persona concurrency cap |
+| `nativeTools` | boolean | unset (off) | Provider-native shell/filesystem tools (Claude Bash/Read/Write, Mastra workspace tools, Gemini core tools) on the host. Only an explicit `true` enables them; unset and `false` are both off, for the persona's own runs, its background agents and personas it delegates to. Required for codex-cli, which cannot switch them off: config load refuses a persona without it when codex-cli is its `provider`, its `backgroundProvider`, or (with `subagent.background`) its implicit background fallback. See [Provider-native tools](https://github.com/ivo-toby/talon#provider-native-tools) |
 
 ### `personas[].mounts[]`
 

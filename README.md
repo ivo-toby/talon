@@ -1365,8 +1365,9 @@ the token bundle. DCR-issued token
 bundles are stored under `<dataDir>/mcp-auth/` with mode `0600`; the daemon
 picks up a new bundle on the next agent run, with no restart required.
 
-When a persona uses an OAuth-authenticated HTTP/SSE MCP server, Talon disables
-the provider's native shell and filesystem tools. Provider web search/fetch,
+When a persona uses an OAuth-authenticated HTTP/SSE MCP server, or does not
+set `nativeTools: true` (see [Provider-native tools](#provider-native-tools)),
+Talon disables the provider's native shell and filesystem tools. Provider web search/fetch,
 Talon's capability-gated host tools, and configured MCP servers remain
 available. Codex CLI cannot disable its native tools, so those runs fail closed
 with a provider-switch message. This limits model-visible tool access; it is
@@ -2959,6 +2960,83 @@ does not prove that no provider event happened before observation began. The
 provider offset is not treated as proof that a user turn was complete. Offline
 checks cover transcript ordering, not provider-specific live audio timing or
 causal attribution.
+
+### Provider-native tools
+
+Besides Talon's host tools, each provider runtime brings its own shell and
+filesystem tools: Claude Code's Bash/Read/Write/Glob/Grep, Gemini CLI's core
+tools, Codex CLI's shell, and the openai-compatible wrapper's Mastra workspace
+tools (`list_files`, `read_file`, `grep`, `execute_command`). They run on the
+host as the daemon's Unix user. The thread workspace is their *starting*
+directory, not a boundary, so they can reach other threads' workspaces, the
+SQLite database, channel auth state and `.env`.
+
+They are **off by default**. A persona only gets them with an explicit
+`nativeTools: true`, which you should reserve for personas that need a host
+shell and that only you or other trusted people talk to:
+
+```yaml
+personas:
+  - name: coder          # trusted: gets Bash/Read/Write on this host
+    provider: claude-code
+    nativeTools: true
+  - name: public-bot     # default: no host shell or file access
+    provider: ollama
+```
+
+> **Upgrading (breaking change):** before this release native tools were on
+> by default. After upgrading, every persona without `nativeTools: true` loses
+> Bash/Read/Write and the Mastra/Gemini workspace tools. Add
+> `nativeTools: true` to each persona that needs a host shell, and to every
+> persona that uses `codex-cli` (as `provider` or `backgroundProvider`):
+> codex cannot switch its tools off, so the daemon now refuses to start
+> without it. The same applies when `backgroundAgent.defaultProvider` is
+> codex-cli and a persona with `subagent.background` would fall back to it:
+> give that persona a non-codex `backgroundProvider`, or `nativeTools: true`.
+> `talonctl doctor` and the `persona loaded` log line show which personas
+> have native tools on.
+
+With native tools off (the default), they are disabled for every run of
+the persona, both foreground and background. A background agent spawned by
+the persona inherits the restriction even if it uses a `profile` that allows
+native tools. The same holds for delegation: a persona that receives a task
+through `persona_send` (directly or further down a delegation chain) runs it
+without native tools when any persona that delegated it has `nativeTools:
+false`, and so do background agents that run spawns. Unreadable delegation
+records fail closed. Provider web search/fetch, Talon host tools allowed by
+`capabilities`, and configured MCP servers remain available, so a
+locked-down persona can still be given exactly one folder through a
+filesystem MCP server.
+
+`codex-cli` cannot disable its built-in tools, so a persona without
+`nativeTools: true` is rejected at config load when codex-cli would run it:
+
+| Where codex-cli comes from | Fix named in the error |
+|---|---|
+| The persona's `provider` (or `agentRunner.defaultProvider`) | Add `nativeTools: true`, or use another provider |
+| The persona's `backgroundProvider` | Add `nativeTools: true`, or use another provider |
+| The implicit background fallback, for personas with `subagent.background`: their own `provider` if it is enabled under `backgroundAgent.providers`, otherwise `backgroundAgent.defaultProvider` | Set a non-codex `backgroundProvider`, or add `nativeTools: true` |
+
+The error says whether native tools are off because the value is unset (the
+default) or because the persona sets `nativeTools: false`. Two cases can only
+fail at run time, with a message that also points at `nativeTools: true`: an
+agent that names codex-cli explicitly in `background_agent`, and a codex-cli
+persona that receives a task delegated by a persona without native tools.
+
+**openai-compatible environment.** The openai-compatible wrapper and its
+workspace shell are started with an allowlisted environment instead of the
+daemon's full environment. They receive `PATH`, `HOME`, user, locale, `TERM`
+and temp-dir variables; the wrapper additionally gets proxy and TLS-trust
+variables, which are not forwarded to the shell. Provider API keys are
+delivered through config and are not exposed as environment variables. If the
+workspace shell needs more (for example `GH_TOKEN` for `gh`), list the names
+under the provider's `options.envPassthrough`. Every listed value is readable
+by the model. This only applies to environment variables: with native tools
+enabled, secrets on disk or in other processes remain reachable, so keep
+`nativeTools: true` away from personas that untrusted users can reach.
+Running Talon itself in Docker protects the host, not Talon: a native shell
+inside the Talon container can still read its database, `.env`, channel
+tokens and config.
 
 ### Host-Tools MCP Bridge
 
