@@ -178,13 +178,23 @@ export class SpritesClient implements SpritesClientAdapter {
     overwrite?: boolean;
   }): Promise<{ bytes: number }> {
     this.ensureConfigured();
-    if (await this.remotePathIsDirectory(input.spriteId, input.sourcePath)) {
-      throw new ExecutionEnvError(
-        'execution_env: [SPRITES_TRANSFER_FAILED] directories are not supported for download; download files individually',
+    // Read first: fs/read is authoritative for files. fs/list is documented
+    // for directories only and answers 2xx for an existing file too, so it is
+    // consulted only to explain a failed read.
+    let bytes: Uint8Array;
+    try {
+      bytes = await this.readRemoteFile(input.spriteId, input.sourcePath);
+    } catch (readError) {
+      const isDirectory = await this.remotePathIsDirectory(input.spriteId, input.sourcePath).catch(
+        () => false,
       );
+      if (isDirectory) {
+        throw new ExecutionEnvError(
+          'execution_env: [SPRITES_TRANSFER_FAILED] directories are not supported for download; download files individually',
+        );
+      }
+      throw readError;
     }
-
-    const bytes = await this.readRemoteFile(input.spriteId, input.sourcePath);
     await mkdir(dirname(input.destinationPath), { recursive: true });
     await writeFile(input.destinationPath, bytes, {
       flag: input.overwrite ? 'w' : 'wx',
@@ -483,6 +493,11 @@ export class SpritesClient implements SpritesClientAdapter {
     return new Uint8Array(await response.arrayBuffer());
   }
 
+  /**
+   * True when `remotePath` is a directory. A 2xx from fs/list alone is not
+   * enough: the listing of a single file names only that file with
+   * `isDir: false`, which is treated as "not a directory".
+   */
   private async remotePathIsDirectory(spriteId: string, remotePath: string): Promise<boolean> {
     const response = await this.requestFilesystem(spriteId, 'list', remotePath, {
       method: 'GET',
@@ -491,7 +506,24 @@ export class SpritesClient implements SpritesClientAdapter {
       return false;
     }
     await this.assertOk(response, 'inspect remote path');
-    return true;
+    let body: unknown;
+    try {
+      body = await response.json();
+    } catch {
+      return false;
+    }
+    const entries = Array.isArray(body)
+      ? body
+      : (body as { entries?: unknown } | null)?.entries;
+    if (!Array.isArray(entries)) {
+      return false;
+    }
+    const [only] = entries as Array<{ isDir?: unknown; name?: unknown; path?: unknown }>;
+    const listsItselfAsFile =
+      entries.length === 1 &&
+      only?.isDir === false &&
+      posix.basename(String(only.path ?? only.name ?? '')) === posix.basename(remotePath);
+    return !listsItselfAsFile;
   }
 
   private async consumeNdjsonResponse(

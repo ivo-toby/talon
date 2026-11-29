@@ -505,13 +505,69 @@ describe('SpritesClient adapter', () => {
     ).rejects.toThrow(/checkpoint not found/i);
   });
 
+  it('downloads an existing file even though fs/list answers 2xx for it', async () => {
+    const fetchMock = vi.mocked(fetch);
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);
+    fetchMock.mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('/fs/read')) return new Response(png, { status: 200 });
+      return new Response(
+        JSON.stringify({
+          path: '/tmp/artifacts/chart.png',
+          count: 1,
+          entries: [{ name: 'chart.png', path: '/tmp/artifacts/chart.png', isDir: false, type: 'file', size: 7 }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    });
+
+    const client = new SpritesClient({
+      enabled: true,
+      token: 'sprites-token',
+      apiBaseUrl: 'https://api.sprites.dev',
+      workingDirectory: '/workspace',
+      createTimeoutMs: 60_000,
+      execTimeoutMs: 120_000,
+      autoDestroyOnCompletion: true,
+      resourceLimits: { cpus: 2, memoryMb: 4096, diskGb: 20 },
+    } as any);
+
+    const dir = await mkdtemp(join(tmpdir(), 'sprites-dl-'));
+    const destination = join(dir, 'artifacts', 'chart.png');
+    try {
+      const result = await client.download({
+        spriteId: 'sprite-123',
+        sourcePath: '/tmp/artifacts/chart.png',
+        destinationPath: destination,
+      });
+      expect(result.bytes).toBe(7);
+      const { readFile } = await import('node:fs/promises');
+      expect(new Uint8Array(await readFile(destination))).toEqual(png);
+      const readUrl = new URL(String(fetchMock.mock.calls[0]![0]));
+      expect(readUrl.pathname).toBe('/v1/sprites/sprite-123/fs/read');
+      expect(readUrl.searchParams.get('path')).toBe('chart.png');
+      expect(readUrl.searchParams.get('workingDir')).toBe('/tmp/artifacts');
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it('rejects directory downloads with a clear error', async () => {
     const fetchMock = vi.mocked(fetch);
-    fetchMock.mockResolvedValueOnce(
-      new Response('[]', {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      }),
+    fetchMock.mockImplementation(async (input) =>
+      String(input).includes('/fs/read')
+        ? new Response('{"error":"read /workspace/project: is a directory"}', { status: 500 })
+        : new Response(
+            JSON.stringify({
+              path: '/workspace/project',
+              count: 2,
+              entries: [
+                { name: 'a.txt', path: '/workspace/project/a.txt', isDir: false },
+                { name: 'src', path: '/workspace/project/src', isDir: true },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
     );
 
     const client = new SpritesClient({
