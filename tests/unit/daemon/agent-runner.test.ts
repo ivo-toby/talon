@@ -1039,6 +1039,7 @@ describe('AgentRunner', () => {
         ok({ id: 'chan-001', name: 'test-channel', type: 'voice' } as any),
       );
       ctx.contextRoller = {
+        summarizerNameFor: (name: string | undefined) => name,
         checkAndRotate: vi.fn().mockResolvedValue({ rotated: false, hasOpenThreads: false }),
       } as any;
       mockQuery.mockReturnValue(
@@ -1124,6 +1125,7 @@ describe('AgentRunner', () => {
 
     it('passes the configured cache-read trigger metric into the roller', async () => {
       ctx.contextRoller = {
+        summarizerNameFor: (name: string | undefined) => name,
         checkAndRotate: vi.fn().mockResolvedValue(undefined),
       } as any;
       mockQuery.mockReturnValue(
@@ -1157,6 +1159,7 @@ describe('AgentRunner', () => {
 
     it('passes the configured cache-total trigger metric into the roller', async () => {
       ctx.contextRoller = {
+        summarizerNameFor: (name: string | undefined) => name,
         checkAndRotate: vi.fn().mockResolvedValue(undefined),
       } as any;
       mockQuery.mockReturnValue(
@@ -1233,6 +1236,7 @@ describe('AgentRunner', () => {
       vi.mocked(ctx.sessionTracker.getSessionId).mockReturnValue('resumed-codex-session');
       ctx.config.agentRunner.defaultProvider = 'codex-cli';
       ctx.contextRoller = {
+        summarizerNameFor: (name: string | undefined) => name,
         checkAndRotate: vi.fn().mockResolvedValue(undefined),
       } as any;
       ctx.providerRegistry = {
@@ -1346,6 +1350,7 @@ describe('AgentRunner', () => {
       vi.mocked(ctx.sessionTracker.getSessionId).mockReturnValue(undefined);
       ctx.config.agentRunner.defaultProvider = 'codex-cli';
       ctx.contextRoller = {
+        summarizerNameFor: (name: string | undefined) => name,
         checkAndRotate: vi.fn().mockResolvedValue(undefined),
       } as any;
       ctx.providerRegistry = {
@@ -1464,6 +1469,7 @@ describe('AgentRunner', () => {
       vi.mocked(ctx.sessionTracker.getSessionId).mockReturnValue('resp-abc-123');
       ctx.config.agentRunner.defaultProvider = 'openai-compatible';
       ctx.contextRoller = {
+        summarizerNameFor: (name: string | undefined) => name,
         checkAndRotate: vi.fn().mockResolvedValue(undefined),
       } as any;
       ctx.providerRegistry = {
@@ -1563,6 +1569,7 @@ describe('AgentRunner', () => {
       });
       const connector = ctx.channelRegistry.get('test-channel')!;
       ctx.contextRoller = {
+        summarizerNameFor: (name: string | undefined) => name,
         checkAndRotate: vi.fn().mockResolvedValue(undefined),
       } as any;
       vi.mocked(ctx.personaLoader.getByName).mockReturnValue(
@@ -1680,6 +1687,7 @@ describe('AgentRunner', () => {
 
     it('skips context rotation when provider context management is disabled', async () => {
       ctx.contextRoller = {
+        summarizerNameFor: (name: string | undefined) => name,
         checkAndRotate: vi.fn().mockResolvedValue(undefined),
       } as any;
       ctx.providerRegistry = new ProviderRegistry(
@@ -1714,6 +1722,7 @@ describe('AgentRunner', () => {
       });
       const connector = ctx.channelRegistry.get('test-channel')!;
       ctx.contextRoller = {
+        summarizerNameFor: (name: string | undefined) => name,
         checkAndRotate: vi.fn().mockResolvedValue(undefined),
       } as any;
       vi.mocked(ctx.personaLoader.getByName).mockReturnValue(
@@ -1850,6 +1859,7 @@ describe('AgentRunner', () => {
         enqueue: vi.fn().mockReturnValue(ok({})),
       } as any;
       ctx.contextRoller = {
+        summarizerNameFor: (name: string | undefined) => name,
         checkAndRotate: vi.fn().mockResolvedValue({
           rotated: true,
           hasOpenThreads: true,
@@ -1898,6 +1908,7 @@ describe('AgentRunner', () => {
 
     it('logs and skips rotation when the configured trigger metric is unavailable', async () => {
       ctx.contextRoller = {
+        summarizerNameFor: (name: string | undefined) => name,
         checkAndRotate: vi.fn().mockResolvedValue(undefined),
       } as any;
       const connector = ctx.channelRegistry.get('test-channel')!;
@@ -1971,6 +1982,8 @@ describe('AgentRunner', () => {
         });
 
         ctx.contextRoller = {
+
+          summarizerNameFor: (name: string | undefined) => name,
           checkAndRotate: vi.fn().mockImplementation(async () => {
             callOrder.push('rotate');
           }),
@@ -2004,6 +2017,8 @@ describe('AgentRunner', () => {
         });
 
         ctx.contextRoller = {
+
+          summarizerNameFor: (name: string | undefined) => name,
           checkAndRotate: vi.fn().mockImplementation(async () => {
             callOrder.push('rotate');
           }),
@@ -2044,6 +2059,8 @@ describe('AgentRunner', () => {
         });
 
         ctx.contextRoller = {
+
+          summarizerNameFor: (name: string | undefined) => name,
           checkAndRotate: vi.fn().mockImplementation(async () => {
             callOrder.push('rotate');
           }),
@@ -3010,6 +3027,7 @@ describe('AgentRunner', () => {
       vi.mocked(ctx.repos.run.getLatestSessionId).mockReturnValue(ok('db-schedule-session'));
       vi.mocked(ctx.repos.run.getLatestProviderName).mockReturnValue(ok('stale-schedule-provider'));
       ctx.contextRoller = {
+        summarizerNameFor: (name: string | undefined) => name,
         checkAndRotate: vi.fn(),
         checkAndRotateOM: vi.fn(),
       } as any;
@@ -3187,11 +3205,13 @@ describe('AgentRunner', () => {
       );
       ctx.config.agentRunner.defaultProvider = 'openai-compatible';
       ctx.contextRoller = {
+        summarizerNameFor: (name: string | undefined) => name,
         checkAndRotate: vi.fn().mockResolvedValue({ rotated: false, hasOpenThreads: false }),
         checkAndRotateOM: vi.fn().mockResolvedValue({ rotated: false, hasOpenThreads: false }),
         observeRecentWindowOverflow: vi.fn().mockResolvedValue({ observed: true }),
       } as any;
       const entry = {
+        name: 'openai-compatible',
         type: 'openai-compatible',
         provider: {
           name: 'openai-compatible',
@@ -3253,6 +3273,26 @@ describe('AgentRunner', () => {
       // A window observation never enqueues a continuation.
       expect(ctx.repos.message.insert).not.toHaveBeenCalledWith(
         expect.objectContaining({ idempotency_key: expect.stringContaining('context-rotation-continue') }),
+      );
+    });
+
+    it('runs the summarizers under their provider fallback names when those are bound', async () => {
+      useOpenAiCompatible({ resumable: false, summarizer: 'session-observer' });
+      (ctx.contextRoller as any).summarizerNameFor = (name: string, provider: string) =>
+        `${name}@${provider}`;
+
+      await runner.run(makeQueueItem());
+
+      const omCall = vi.mocked(ctx.contextRoller!.checkAndRotateOM).mock.calls[0]!;
+      expect(omCall[4]).toBe('session-observer@openai-compatible');
+      expect(omCall[5]).toBe('session-reflector@openai-compatible');
+      expect(ctx.contextRoller!.observeRecentWindowOverflow).toHaveBeenCalledWith(
+        'thread-001',
+        'persona-001',
+        expect.objectContaining({
+          observerName: 'session-observer@openai-compatible',
+          reflectorName: 'session-reflector@openai-compatible',
+        }),
       );
     });
 
@@ -4843,6 +4883,7 @@ describe('AgentRunner', () => {
     it('completes without error when provider returns all-zero usage tokens', async () => {
       // Attach a context roller to verify it is correctly skipped when rawMetric is 0.
       ctx.contextRoller = {
+        summarizerNameFor: (name: string | undefined) => name,
         checkAndRotate: vi.fn().mockResolvedValue(undefined),
       } as any;
 
@@ -6603,6 +6644,7 @@ describe('AgentRunner image-aware context (ADR-0002)', () => {
 
   it('passes the image rotation context to the legacy roller when wired', async () => {
     ctx.contextRoller = {
+      summarizerNameFor: (name: string | undefined) => name,
       checkAndRotate: vi.fn().mockResolvedValue(undefined),
     } as any;
     mockQuery.mockReturnValue(

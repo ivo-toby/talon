@@ -1925,6 +1925,16 @@ export class AgentRunner {
                     // Route to observational memory path when configured with
                     // session-observer; otherwise use the legacy summarizer.
                     const useOM = enabledContextManagement.summarizer === 'session-observer';
+                    // Summarizers resolve per provider: a missing one may run
+                    // on this provider's main model (summarizer-fallback.ts).
+                    const summarizerName = this.ctx.contextRoller.summarizerNameFor(
+                      enabledContextManagement.summarizer,
+                      providerEntry.name,
+                    );
+                    const reflectorName = this.ctx.contextRoller.summarizerNameFor(
+                      'session-reflector',
+                      providerEntry.name,
+                    );
                     // Undefined when no image source is wired.
                     const rotationImage = this.imageRotationContext(imageLookupExposed);
                     const rotation = useOM
@@ -1933,8 +1943,8 @@ export class AgentRunner {
                           personaId,
                           contextUsagePayload,
                           enabledContextManagement.thresholdRatio,
-                          enabledContextManagement.summarizer,
-                          'session-reflector',
+                          summarizerName,
+                          reflectorName,
                           enabledContextManagement.reflectionThresholdChars,
                           threadResult.isOk() && threadResult.value
                             ? threadResult.value.metadata
@@ -1950,7 +1960,7 @@ export class AgentRunner {
                           personaId,
                           contextUsagePayload,
                           enabledContextManagement.thresholdRatio,
-                          enabledContextManagement.summarizer,
+                          summarizerName,
                           rotationImage,
                           rotationDiagnostics,
                         );
@@ -2030,8 +2040,14 @@ export class AgentRunner {
                     personaId,
                     {
                       recentMessageCount: enabledContextManagement.recentMessageCount,
-                      observerName: enabledContextManagement.summarizer,
-                      reflectorName: 'session-reflector',
+                      observerName: this.ctx.contextRoller.summarizerNameFor(
+                        enabledContextManagement.summarizer,
+                        providerEntry.name,
+                      ),
+                      reflectorName: this.ctx.contextRoller.summarizerNameFor(
+                        'session-reflector',
+                        providerEntry.name,
+                      ),
                       reflectionThresholdChars: enabledContextManagement.reflectionThresholdChars,
                       threadMetadata:
                         threadResult.isOk() && threadResult.value ? threadResult.value.metadata : null,

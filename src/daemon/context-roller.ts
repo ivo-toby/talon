@@ -12,6 +12,7 @@
  * The fresh session then picks up the summary via ContextAssembler.
  */
 
+import { providerFallbackSummarizerKey } from './summarizer-fallback.js';
 import { randomUUID } from 'node:crypto';
 import type { Result } from 'neverthrow';
 import type pino from 'pino';
@@ -215,6 +216,19 @@ export class ContextRoller {
 
   constructor(deps: ContextRollerDeps) {
     this.deps = deps;
+  }
+
+  /**
+   * The registry name to run `summarizerName` under for `providerName`: the
+   * summarizer itself when it is bound, else its main-model fallback for that
+   * provider (`summarizer-fallback.ts`) when one is bound, else the plain name
+   * (whose lookup then misses and is logged as unavailable).
+   */
+  summarizerNameFor<T extends string | undefined>(summarizerName: T, providerName: string): T | string {
+    const resolve = this.deps.resolveSummarizerRun;
+    if (summarizerName === undefined || !resolve || resolve(summarizerName)) return summarizerName;
+    const fallback = providerFallbackSummarizerKey(summarizerName, providerName);
+    return resolve(fallback) ? fallback : summarizerName;
   }
 
   /**
