@@ -467,7 +467,27 @@ describe('AgentRunner', () => {
       expect(mockQuery).toHaveBeenCalledOnce();
     });
 
-    it('keeps provider-native tools when the persona does not opt out', async () => {
+    it('disables provider-native tools by default when the persona does not set nativeTools', async () => {
+      await runner.run(makeQueueItem());
+
+      const options = mockQuery.mock.calls[0]![0].options as Record<string, unknown>;
+      expect(options.tools).toEqual(['WebSearch', 'WebFetch']);
+    });
+
+    it('keeps provider-native tools when the persona sets nativeTools: true', async () => {
+      vi.mocked(ctx.personaLoader.getByName).mockReturnValue(
+        ok({
+          config: {
+            model: 'claude-sonnet-4-20250514',
+            skills: [],
+            capabilities: { allow: [] },
+            nativeTools: true,
+          },
+          systemPromptContent: 'You are a trusted assistant.',
+          resolvedCapabilities: { allow: ['memory.access'], requireApproval: [] },
+        } as any),
+      );
+
       await runner.run(makeQueueItem());
 
       const options = mockQuery.mock.calls[0]![0].options as Record<string, unknown>;
@@ -2090,7 +2110,7 @@ describe('AgentRunner', () => {
             'schedule_manage',
           ],
           allowedMcpServerNames: [],
-          nativeToolNames: ['WebFetch', 'WebSearch'],
+          nativeToolNames: [],
           requireApproval: false,
           loginRevision: 3,
           capturedAt: 100,
@@ -2137,8 +2157,8 @@ describe('AgentRunner', () => {
           providerName: 'claude-code',
           providerType: 'claude-code',
           modelName: 'claude-sonnet-4-20250514',
-          nativeToolsDisabled: false,
-          nativeToolNames: ['WebSearch', 'WebFetch'],
+          nativeToolsDisabled: true,
+          nativeToolNames: [],
         }),
       );
       expect(sink.executionStarted).toHaveBeenCalledWith(request.delegationId, expect.any(Number));
@@ -2149,7 +2169,7 @@ describe('AgentRunner', () => {
       };
       expect(queryCall.prompt).toBe(request.context.text);
       expect(queryCall.options.systemPrompt).toContain(request.context.text);
-      expect(queryCall.options.tools).toBeUndefined();
+      expect(queryCall.options.tools).toEqual(['WebSearch', 'WebFetch']);
       expect(queryCall.options.systemPrompt).toContain('Previous backend context.');
       expect(ctx.contextAssembler.assemble).toHaveBeenCalledWith('thread-001', 10, {
         excludeMessageId: undefined,

@@ -251,7 +251,7 @@ describe('PersonaConfigSchema', () => {
       expect(result.data.queryTimeoutMinutes).toBe(10);
       expect(result.data.maxConcurrent).toBeUndefined();
       expect(result.data.executionEnv).toBeUndefined();
-      expect(result.data.nativeTools).toBe(true);
+      expect(result.data.nativeTools).toBe(false);
       expect(Object.keys(result.data)).not.toContain('reasoningEffort');
     }
   });
@@ -1409,6 +1409,20 @@ describe('TalondConfigSchema', () => {
       expect(parsed.personas[0]!.nativeTools).toBe(false);
     });
 
+    it('rejects codex-cli when native tools are off by default', () => {
+      expect(() =>
+        TalondConfigSchema.parse({
+          personas: [{ name: 'coder', provider: 'codex-work' }],
+          agentRunner: {
+            defaultProvider: 'codex-work',
+            providers: {
+              'codex-work': { enabled: true, type: 'codex-cli', command: 'codex' },
+            },
+          },
+        }),
+      ).toThrow(/Add `nativeTools: true` to this persona/);
+    });
+
     it('rejects nativeTools: false when the foreground provider resolves to codex-cli', () => {
       expect(() =>
         TalondConfigSchema.parse({
@@ -1420,7 +1434,7 @@ describe('TalondConfigSchema', () => {
             },
           },
         }),
-      ).toThrow(/nativeTools: false is not supported by provider \\"codex-work\\"/i);
+      ).toThrow(/provider \\"codex-work\\" \(type \\"codex-cli\\"\) cannot disable/i);
     });
 
     it('rejects nativeTools: false when the backgroundProvider is codex-cli', () => {
@@ -1433,13 +1447,13 @@ describe('TalondConfigSchema', () => {
             },
           },
         }),
-      ).toThrow(/nativeTools: false is not supported by backgroundProvider \\"codex-cli\\"/i);
+      ).toThrow(/backgroundProvider \\"codex-cli\\" \(type \\"codex-cli\\"\) cannot disable/i);
     });
 
-    it('allows codex-cli for personas that keep native tools', () => {
+    it('allows codex-cli for personas that explicitly enable native tools', () => {
       expect(() =>
         TalondConfigSchema.parse({
-          personas: [{ name: 'coder', provider: 'codex-cli' }],
+          personas: [{ name: 'coder', provider: 'codex-cli', nativeTools: true }],
           agentRunner: {
             defaultProvider: 'codex-cli',
             providers: { 'codex-cli': { enabled: true, command: 'codex' } },
@@ -1544,7 +1558,9 @@ describe('TalondConfigSchema', () => {
     it('resolves aliased provider implementations when validating reasoningEffort', () => {
       expect(() =>
         TalondConfigSchema.parse({
-          personas: [{ name: 'assistant', provider: 'codex-work', reasoningEffort: 'high' }],
+          personas: [
+            { name: 'assistant', provider: 'codex-work', reasoningEffort: 'high', nativeTools: true },
+          ],
           agentRunner: {
             defaultProvider: 'codex-work',
             providers: {
@@ -1609,7 +1625,7 @@ describe('TalondConfigSchema', () => {
       for (const reasoningEffort of ['max', 'ultra'] as const) {
         expect(() =>
           TalondConfigSchema.parse({
-            personas: [{ name: 'assistant', provider: 'codex-cli', reasoningEffort }],
+            personas: [{ name: 'assistant', provider: 'codex-cli', reasoningEffort, nativeTools: true }],
             agentRunner: {
               defaultProvider: 'codex-cli',
               providers: {

@@ -336,7 +336,7 @@ export class CodexCliProvider implements AgentProvider {
   private async *runForeground(input: AgentRunInput): AsyncIterable<AgentStreamEvent> {
     if (input.disableNativeShellAndFilesystemTools) {
       throw new BackgroundAgentError(
-        'Native shell and filesystem tools must be disabled for this run (persona nativeTools: false or OAuth-authenticated MCP servers), but the codex-cli provider cannot disable those built-in tools. Use claude-code, gemini-cli, or openai-compatible for this persona.',
+        'Native shell and filesystem tools must be disabled for this run (native tools are off for this persona by default, or OAuth-authenticated MCP servers are mounted), but the codex-cli provider cannot disable those built-in tools. Set `nativeTools: true` on the persona (trusted users only) or use claude-code, gemini-cli, or openai-compatible.',
       );
     }
     const homeDir = this.buildForegroundHome(input.threadId);
@@ -435,7 +435,7 @@ export class CodexCliProvider implements AgentProvider {
     if (input.disableNativeShellAndFilesystemTools) {
       return err(
         new BackgroundAgentError(
-          'Native shell and filesystem tools must be disabled for this run (persona nativeTools: false or OAuth-authenticated MCP servers), but the codex-cli provider cannot disable those built-in tools. Use claude-code, gemini-cli, or openai-compatible for this persona.',
+          'Native shell and filesystem tools must be disabled for this run (native tools are off for this persona by default, or OAuth-authenticated MCP servers are mounted), but the codex-cli provider cannot disable those built-in tools. Set `nativeTools: true` on the persona (trusted users only) or use claude-code, gemini-cli, or openai-compatible.',
         ),
       );
     }

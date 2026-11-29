@@ -20,6 +20,7 @@ import { buildTimeContext } from '../../core/time-context.js';
 import type { VoiceObservationContext } from '../../observability/langfuse/voice-observation.js';
 import type { A2ATaskRepository } from '../../core/database/repositories/a2a-task-repository.js';
 import { a2aChainDisablesNativeTools } from '../../a2a/a2a-native-tools.js';
+import { personaAllowsNativeTools } from '../../personas/persona-native-tools.js';
 
 const DEFAULT_BACKGROUND_CONTEXT_RECENT_MESSAGE_COUNT = 10;
 
@@ -206,7 +207,7 @@ export class BackgroundAgentHandler {
     const callerNativeToolsDisabled =
       callerResult.isErr() ||
       !callerResult.value ||
-      callerResult.value.config.nativeTools === false;
+      !personaAllowsNativeTools(callerResult.value.config);
     // A run executing a delegated A2A task inherits the opt-out of every
     // persona that delegated along its chain.
     const a2aRepo = this.deps.a2aTaskRepository;
@@ -218,11 +219,11 @@ export class BackgroundAgentHandler {
           findTask: (taskId) => a2aRepo.findById(taskId),
           personaNativeTools: (name) => {
             const loaded = this.deps.personaLoader.getByName(name);
-            return loaded.isOk() && loaded.value ? loaded.value.config.nativeTools !== false : undefined;
+            return loaded.isOk() && loaded.value ? personaAllowsNativeTools(loaded.value.config) : undefined;
           },
         }));
     const disableNativeTools =
-      callerNativeToolsDisabled || a2aChainDisabled || loadedPersona.config.nativeTools === false;
+      callerNativeToolsDisabled || a2aChainDisabled || !personaAllowsNativeTools(loadedPersona.config);
 
     const workerPersonaRowResult = profileName
       ? this.deps.personaRepository.findByName(targetPersonaName)

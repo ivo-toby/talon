@@ -19,6 +19,7 @@ import path from 'node:path';
 import { loadConfig } from '../../core/config/config-loader.js';
 import { createDatabase } from '../../core/database/connection.js';
 import type { DoctorCheck, DoctorResult } from '../cli-types.js';
+import { personaAllowsNativeTools } from '../../personas/persona-native-tools.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -45,10 +46,12 @@ const DEFAULT_CONFIG_PATH = 'talond.yaml';
  * @param options.configPath - Override config file path (for testing).
  * @param options.dataDir - Override data directory path (for testing).
  */
-export async function doctorCommand(options: {
-  configPath?: string;
-  dataDir?: string;
-} = {}): Promise<void> {
+export async function doctorCommand(
+  options: {
+    configPath?: string;
+    dataDir?: string;
+  } = {},
+): Promise<void> {
   const configPath = options.configPath ?? DEFAULT_CONFIG_PATH;
 
   const result = await runDoctorChecks(configPath, options.dataDir);
@@ -87,13 +90,16 @@ export async function runDoctorChecks(
   let dbPath: string | undefined;
   let dataDir: string | undefined;
 
+  let nativeToolsCheck: DoctorCheck | undefined;
   if (configCheck.passed) {
     const configResult = loadConfig(configPath);
     if (configResult.isOk()) {
       dbPath = configResult.value.storage.path;
       dataDir = dataDirOverride ?? configResult.value.dataDir;
+      nativeToolsCheck = checkNativeTools(configResult.value.personas);
     }
   }
+  if (nativeToolsCheck) checks.push(nativeToolsCheck);
 
   // 4. Database accessible.
   checks.push(checkDatabaseAccess(dbPath));
@@ -134,7 +140,11 @@ export function checkNodeVersion(): DoctorCheck {
  */
 export async function checkDockerAvailable(): Promise<DoctorCheck> {
   try {
-    const { stdout } = await execFileAsync('docker', ['version', '--format', '{{.Server.Version}}']);
+    const { stdout } = await execFileAsync('docker', [
+      'version',
+      '--format',
+      '{{.Server.Version}}',
+    ]);
     const version = stdout.trim();
     return {
       name: 'Docker available',
@@ -178,6 +188,25 @@ export function checkConfigFile(configPath: string): DoctorCheck {
     hint: notFound
       ? `Create a talond.yaml config file. See the documentation for a minimal example.`
       : `Fix the configuration errors listed above and re-run talonctl doctor.`,
+  };
+}
+
+/**
+ * Reports which personas have provider-native shell/filesystem tools on the
+ * host. Informational: an explicit `nativeTools: true` is a deliberate
+ * operator choice, so this never fails, but it keeps the exposure visible.
+ */
+export function checkNativeTools(
+  personas: ReadonlyArray<{ name: string; nativeTools?: boolean }>,
+): DoctorCheck {
+  const enabled = personas.filter((p) => personaAllowsNativeTools(p)).map((p) => p.name);
+  return {
+    name: 'Native tools',
+    passed: true,
+    message:
+      enabled.length === 0
+        ? 'off for every persona (no host shell or file access)'
+        : `on for ${enabled.join(', ')}: these personas have a shell and file access on this host; expose them to trusted users only`,
   };
 }
 

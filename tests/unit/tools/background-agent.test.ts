@@ -594,9 +594,17 @@ describe('BackgroundAgentHandler', () => {
       };
     }
 
-    it('does not disable native tools for a persona without opt-out', async () => {
+    it('disables native tools by default when the persona does not set nativeTools', async () => {
       const { handler, backgroundAgentManager } = createHandler({
         personaLoader: loaderFor({ TestBot: persona() }),
+      });
+      await handler.execute({ action: 'spawn', prompt: 'go' }, ctx);
+      expect(backgroundAgentManager.spawn.mock.calls[0][0].disableNativeTools).toBe(true);
+    });
+
+    it('does not disable native tools for a persona with nativeTools: true', async () => {
+      const { handler, backgroundAgentManager } = createHandler({
+        personaLoader: loaderFor({ TestBot: persona(true) }),
       });
       await handler.execute({ action: 'spawn', prompt: 'go' }, ctx);
       expect(backgroundAgentManager.spawn.mock.calls[0][0]).not.toHaveProperty('disableNativeTools');

@@ -151,13 +151,15 @@ export const PersonaConfigSchema = z.object({
   maxConcurrent: z.number().int().min(1).optional(),
   executionEnv: PersonaExecutionEnvSchema.optional(),
   /**
-   * When false, provider-native shell and filesystem tools (Bash/Read/Write,
-   * Mastra workspace tools, Gemini core tools) are disabled for every run of
-   * this persona — foreground and background, regardless of OAuth MCP usage.
-   * Set this for any persona that talks to untrusted users. Providers that
-   * cannot disable their native tools (codex-cli) are rejected at load time.
+   * Provider-native shell and filesystem tools (Bash/Read/Write, Mastra
+   * workspace tools, Gemini core tools) run on the host with the daemon's
+   * authority. Off by default (secure by default): set `true` only for
+   * personas that need a host shell and talk to trusted people only. When off
+   * they are disabled for every run of this persona — foreground, background,
+   * and runs it delegates — regardless of OAuth MCP usage. codex-cli cannot
+   * disable its native tools, so it requires `nativeTools: true`.
    */
-  nativeTools: z.boolean().default(true),
+  nativeTools: z.boolean().default(false),
 });
 
 // ---------------------------------------------------------------------------
@@ -763,7 +765,7 @@ export const TalondConfigSchema = z
         }
       }
 
-      if (persona.nativeTools === false) {
+      if (persona.nativeTools !== true) {
         const checks: Array<[string, string | undefined, 'provider' | 'backgroundProvider']> = [
           [
             persona.provider ?? value.agentRunner.defaultProvider,
@@ -784,9 +786,10 @@ export const TalondConfigSchema = z
               code: z.ZodIssueCode.custom,
               path: ['personas', index, field === 'provider' ? 'nativeTools' : field],
               message:
-                `persona "${persona.name}": nativeTools: false is not supported by ${field} ` +
-                `"${providerName}" (type "codex-cli"), which cannot disable its built-in shell ` +
-                'and filesystem tools. Use claude-code, gemini-cli, or openai-compatible.',
+                `persona "${persona.name}": ${field} "${providerName}" (type "codex-cli") cannot ` +
+                'disable its built-in shell and filesystem tools, and native tools are off by ' +
+                'default. Add `nativeTools: true` to this persona to give it host shell access ' +
+                '(trusted users only), or use claude-code, gemini-cli, or openai-compatible.',
             });
           }
         }

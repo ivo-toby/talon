@@ -246,7 +246,7 @@ Apply the same change to `backgroundAgent.providers` (or set
 The openai-compatible wrapper does not inherit the container's environment.
 If the agent's workspace shell needs a variable (e.g. `GH_TOKEN`), add
 `envPassthrough: [GH_TOKEN]` under `options`. For personas that talk to
-untrusted users, set `nativeTools: false` on the persona instead.
+untrusted users, keep `nativeTools` off (the default) on the persona instead.
 
 #### Replace `auth.providers`
 

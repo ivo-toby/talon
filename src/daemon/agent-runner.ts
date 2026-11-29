@@ -68,6 +68,7 @@ import type { VoiceOutputSink } from '../voice/voice-output-sink.js';
 import type { VoiceTelemetry } from '../voice/voice-telemetry.js';
 import { getVoiceNativeToolNames } from '../voice/voice-policy.js';
 import { a2aChainDisablesNativeTools } from '../a2a/a2a-native-tools.js';
+import { personaAllowsNativeTools } from '../personas/persona-native-tools.js';
 
 /** Default maximum time (ms) a provider query (SDK or CLI) may run before being aborted. */
 const DEFAULT_QUERY_TIMEOUT_MS = 10 * 60 * 1000; // 10 minutes
@@ -1190,7 +1191,7 @@ export class AgentRunner {
                   // out (untrusted-user personas), when a persona that delegated this A2A
                   // task opted out, or when OAuth credentials are mounted.
                   const disableNativeShellAndFilesystemTools =
-                    loadedPersona.config.nativeTools === false ||
+                    !personaAllowsNativeTools(loadedPersona.config) ||
                     (a2aTaskId !== null && this.a2aDelegationDisablesNativeTools(a2aTaskId)) ||
                     hasOAuthMcpAuth(mcpServers);
                   const resolvedMcpServers = await resolveMcpServers(mcpServers, {
@@ -2222,7 +2223,7 @@ export class AgentRunner {
       findTask: (taskId) => this.ctx.repos.a2aTask.findById(taskId),
       personaNativeTools: (personaName) => {
         const loaded = this.ctx.personaLoader.getByName(personaName);
-        return loaded.isOk() && loaded.value ? loaded.value.config.nativeTools !== false : undefined;
+        return loaded.isOk() && loaded.value ? personaAllowsNativeTools(loaded.value.config) : undefined;
       },
     });
   }

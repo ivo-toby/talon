@@ -106,12 +106,12 @@ personas:
     # backgroundModel: claude-sonnet-5-5
     # Provider-native shell/filesystem tools (Bash/Read/Write, Mastra workspace
     # tools, Gemini core tools) run with the daemon's host authority and are NOT
-    # confined to the thread workspace. Set nativeTools: false for any persona
-    # that talks to untrusted users (public bots). Applies to foreground and
-    # background runs, including background profiles this persona delegates to
-    # and personas it delegates to with persona_send.
-    # codex-cli cannot disable its native tools and is rejected at config load.
-    # nativeTools: true
+    # confined to the thread workspace. OFF by default: set nativeTools: true
+    # only for personas that need a host shell and talk to trusted users only.
+    # When off, they stay off for background runs, background profiles this
+    # persona delegates to, and personas it delegates to with persona_send.
+    # codex-cli cannot disable its native tools, so it requires nativeTools: true.
+    nativeTools: false
     systemPromptFile: personas/assistant/system.md
     skills: []
     subagents:
@@ -162,6 +162,7 @@ personas:
   #   model: gpt-5.4
   #   provider: codex-cli
   #   reasoningEffort: high
+  #   nativeTools: true   # required: codex-cli cannot switch its host shell off
   #   systemPromptFile: personas/deep-researcher/system.md
   #   skills: []
   #   capabilities:

@@ -128,7 +128,7 @@ When the list is omitted or empty, all senders are accepted.
 
 > **Strongly recommended**: Always configure `allowedSenders` for production use. An open WhatsApp bot can be abused by anyone who discovers the number.
 
-> **Public bot (no `allowedSenders`)?** Set `nativeTools: false` on every persona bound to this channel. Without it, a visitor can use prompt injection to make the agent's native shell/filesystem tools read other visitors' conversations and the daemon's secrets. Also keep `channel.send`, `channel.list`, `channel.broadcast`, `db.query`, `persona.send` (delegated persona runs inherit `nativeTools: false`, but still use the target persona's own capabilities) and `subagent.background` out of that persona's capabilities. See README "Provider-native tools" and issue #320 for the remaining public-bot hardening.
+> **Public bot (no `allowedSenders`)?** Make sure no persona bound to this channel has `nativeTools: true` (off is the default). With it, a visitor can use prompt injection to make the agent's native shell/filesystem tools read other visitors' conversations and the daemon's secrets. Also keep `channel.send`, `channel.list`, `channel.broadcast`, `db.query`, `persona.send` (delegated persona runs inherit `nativeTools: false`, but still use the target persona's own capabilities) and `subagent.background` out of that persona's capabilities. See README "Provider-native tools" and issue #320 for the remaining public-bot hardening.
 
 ## Step 5: Verify (Baileys)
 

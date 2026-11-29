@@ -1001,7 +1001,9 @@ describe('bootstrap', () => {
         providerName: 'claude-code',
         allowedToolNames: ['memory_access'],
         allowedMcpServerNames: [],
-        nativeToolNames: ['WebFetch', 'WebSearch'],
+        // Native tools are off by default, so the snapshot lists none; the
+        // runner computes the same list, which is what the voice gate compares.
+        nativeToolNames: [],
         requireApproval: false,
       });
       expect(personaRepo.findByName).toHaveBeenCalledWith('assistant');

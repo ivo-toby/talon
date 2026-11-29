@@ -317,6 +317,17 @@ describe('addPersona()', () => {
     expect(personas).toHaveLength(1);
   });
 
+  it('writes nativeTools: true only when explicitly requested', async () => {
+    const p = writeMinimalConfig();
+    const personasDir = join(tmpDir, 'personas');
+
+    const result = await addPersona({ name: 'coder', configPath: p, personasDir, nativeTools: true });
+
+    expect(result.nativeTools).toBe(true);
+    const doc = readYaml(p) as { personas: Array<{ name: string; nativeTools?: boolean }> };
+    expect(doc.personas.find((persona) => persona.name === 'coder')?.nativeTools).toBe(true);
+  });
+
   it('keeps default output unchanged when called with only name', async () => {
     const p = writeMinimalConfig();
     const personasDir = join(tmpDir, 'personas');
@@ -332,6 +343,7 @@ describe('addPersona()', () => {
       model: 'claude-sonnet-5-5',
       systemPromptFile: join(personasDir, 'assistant', 'system.md'),
       skills: [],
+      nativeTools: false,
       capabilities: {
         allow: [
           'memory.access:thread',
@@ -349,6 +361,7 @@ describe('addPersona()', () => {
       model: 'claude-sonnet-5-5',
       systemPromptFile: join(personasDir, 'assistant', 'system.md'),
       skills: [],
+      nativeTools: false,
       capabilities: {
         allow: [
           'memory.access:thread',

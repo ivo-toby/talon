@@ -1365,8 +1365,8 @@ the token bundle. DCR-issued token
 bundles are stored under `<dataDir>/mcp-auth/` with mode `0600`; the daemon
 picks up a new bundle on the next agent run, with no restart required.
 
-When a persona uses an OAuth-authenticated HTTP/SSE MCP server, or sets
-`nativeTools: false` (see [Provider-native tools](#provider-native-tools)),
+When a persona uses an OAuth-authenticated HTTP/SSE MCP server, or does not
+set `nativeTools: true` (see [Provider-native tools](#provider-native-tools)),
 Talon disables the provider's native shell and filesystem tools. Provider web search/fetch,
 Talon's capability-gated host tools, and configured MCP servers remain
 available. Codex CLI cannot disable its native tools, so those runs fail closed
@@ -2971,17 +2971,29 @@ host as the daemon's Unix user. The thread workspace is their *starting*
 directory, not a boundary, so they can reach other threads' workspaces, the
 SQLite database, channel auth state and `.env`.
 
-For any persona that talks to untrusted users (for example a public WhatsApp
-bot), turn them off:
+They are **off by default**. A persona only gets them with an explicit
+`nativeTools: true`, which you should reserve for personas that need a host
+shell and that only you or other trusted people talk to:
 
 ```yaml
 personas:
-  - name: public-bot
+  - name: coder          # trusted: gets Bash/Read/Write on this host
+    provider: claude-code
+    nativeTools: true
+  - name: public-bot     # default: no host shell or file access
     provider: ollama
-    nativeTools: false
 ```
 
-`nativeTools: false` (default `true`) disables these tools for every run of
+> **Upgrading (breaking change):** before this release native tools were on
+> by default. After upgrading, every persona without `nativeTools: true` loses
+> Bash/Read/Write and the Mastra/Gemini workspace tools. Add
+> `nativeTools: true` to each persona that needs a host shell, and to every
+> persona that uses `codex-cli` (as `provider` or `backgroundProvider`):
+> codex cannot switch its tools off, so the daemon now refuses to start
+> without it. `talonctl doctor` and the `persona loaded` log line show which
+> personas have native tools on.
+
+With native tools off (the default), they are disabled for every run of
 the persona, both foreground and background. A background agent spawned by
 the persona inherits the restriction even if it uses a `profile` that allows
 native tools. The same holds for delegation: a persona that receives a task
@@ -2989,10 +3001,11 @@ through `persona_send` (directly or further down a delegation chain) runs it
 without native tools when any persona that delegated it has `nativeTools:
 false`, and so do background agents that run spawns. Unreadable delegation
 records fail closed. Provider web search/fetch, Talon host tools allowed by
-`capabilities`, and configured MCP servers remain available. `codex-cli`
-cannot disable its built-in tools, so a persona that combines it with
-`nativeTools: false` (as `provider` or `backgroundProvider`) is rejected at
-config load.
+`capabilities`, and configured MCP servers remain available, so a
+locked-down persona can still be given exactly one folder through a
+filesystem MCP server. `codex-cli` cannot disable its built-in tools, so a
+persona that uses it (as `provider` or `backgroundProvider`) is rejected at
+config load unless it sets `nativeTools: true`.
 
 **openai-compatible environment.** The openai-compatible wrapper and its
 workspace shell are started with an allowlisted environment instead of the
@@ -3003,8 +3016,11 @@ delivered through config and are not exposed as environment variables. If the
 workspace shell needs more (for example `GH_TOKEN` for `gh`), list the names
 under the provider's `options.envPassthrough`. Every listed value is readable
 by the model. This only applies to environment variables: with native tools
-enabled, secrets on disk or in other processes remain reachable, so use
-`nativeTools: false` for untrusted users.
+enabled, secrets on disk or in other processes remain reachable, so keep
+`nativeTools: true` away from personas that untrusted users can reach.
+Running Talon itself in Docker protects the host, not Talon: a native shell
+inside the Talon container can still read its database, `.env`, channel
+tokens and config.
 
 ### Host-Tools MCP Bridge
 
