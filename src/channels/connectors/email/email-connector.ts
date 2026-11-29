@@ -18,9 +18,12 @@ import type {
   InboundEvent,
   AgentOutput,
   InboundAttachment,
+  OutboundAttachment,
+  OutboundAttachmentSupport,
+  SendReceipt,
 } from '../../channel-types.js';
 import type { Result } from '../../../core/types/result.js';
-import { err } from '../../../core/types/result.js';
+import { ok, err } from '../../../core/types/result.js';
 import { ChannelError } from '../../../core/errors/error-types.js';
 import type { ImageSelectionSettings } from '../../../images/image-selection.js';
 import type {
@@ -236,6 +239,8 @@ export interface EmailConnectorOptions {
  * 4. Call `stop()` to halt polling gracefully.
  */
 export class EmailConnector implements ChannelConnector {
+  /** MIME attachments on the outgoing mail. */
+  readonly outboundAttachments: OutboundAttachmentSupport = EMAIL_OUTBOUND_ATTACHMENTS;
   readonly type = 'email';
   readonly name: string;
 
@@ -328,7 +333,10 @@ export class EmailConnector implements ChannelConnector {
    * @param externalThreadId - Encoded thread ID: `<address>:<messageId>`.
    * @param output            - Agent output to deliver.
    */
-  async send(externalThreadId: string, output: AgentOutput): Promise<Result<void, ChannelError>> {
+  async send(
+    externalThreadId: string,
+    output: AgentOutput,
+  ): Promise<Result<SendReceipt | void, ChannelError>> {
     const decoded = decodeThreadId(externalThreadId);
     if (!decoded) {
       return err(
@@ -350,8 +358,56 @@ export class EmailConnector implements ChannelConnector {
       references: meta?.references ?? bracketId(messageId),
     };
 
+    const attachments = output.attachments ?? [];
+    if (attachments.length === 0) {
+      return this.sendMail(sendOptions);
+    }
+
+    // One mail carries every file as a MIME part, with captions listed under
+    // the body. If the server refuses it (size limits differ per server), the
+    // text goes alone and every attachment is reported failed, so the human
+    // still gets the message and the agent learns exactly what is missing.
+    const withFiles = await this.sendMail({
+      ...sendOptions,
+      html: html + attachmentCaptionsHtml(attachments),
+      attachments: attachments.map((a) => ({
+        filename: a.filename,
+        content: a.data,
+        contentType: a.mimeType,
+      })),
+    });
+    if (withFiles.isOk()) {
+      return ok({
+        attachments: attachments.map((_, index) => ({ index, status: 'sent' as const })),
+      });
+    }
+    this.logger.warn(
+      { channelName: this.name, attachments: attachments.length, err: withFiles.error.message },
+      'email: mail with attachments refused, sending text alone',
+    );
+    if (output.body.trim() === '') {
+      return ok({
+        attachments: attachments.map((_, index) => ({
+          index,
+          status: 'failed' as const,
+          error: withFiles.error.message,
+        })),
+      });
+    }
+    const textOnly = await this.sendMail(sendOptions);
+    if (textOnly.isErr()) return err(textOnly.error);
+    return ok({
+      attachments: attachments.map((_, index) => ({
+        index,
+        status: 'failed' as const,
+        error: withFiles.error.message,
+      })),
+    });
+  }
+
+  private async sendMail(options: SmtpSendOptions): Promise<Result<void, ChannelError>> {
     try {
-      return await this.smtpTransport.send(this.config.fromAddress, sendOptions);
+      return await this.smtpTransport.send(this.config.fromAddress, options);
     } catch (smtpErr) {
       const cause = smtpErr instanceof Error ? smtpErr : undefined;
       return err(new ChannelError(`EmailConnector: SMTP send failed: ${String(smtpErr)}`, cause));
@@ -625,4 +681,32 @@ export function extractAddress(from: string): string {
   const match = from.match(/<([^>]+)>/);
   if (match) return match[1].toLowerCase().trim();
   return from.toLowerCase().trim();
+}
+
+/**
+ * Per-file cap for email. Many providers refuse mails over 20–25 MB in
+ * total, so a mail the server refuses falls back to text only.
+ */
+export const EMAIL_OUTBOUND_ATTACHMENTS: OutboundAttachmentSupport = {
+  maxBytes: 20 * 1024 * 1024,
+  maxFiles: 10,
+};
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+/** HTML list of attachments that carry a caption, appended under the body. */
+export function attachmentCaptionsHtml(attachments: readonly OutboundAttachment[]): string {
+  const captioned = attachments.filter((a) => a.caption !== undefined && a.caption !== '');
+  if (captioned.length === 0) return '';
+  const items = captioned
+    .map((a) => `<li><strong>${escapeHtml(a.filename)}</strong>: ${escapeHtml(a.caption!)}</li>`)
+    .join('');
+  return `<p>Attachments:</p><ul>${items}</ul>`;
 }
