@@ -350,12 +350,11 @@ export class ClaudeCodeProvider implements AgentProvider {
           });
 
           if (inputStream) {
-            // Each turn's answer is delivered when the turn ends.
-            yield { type: 'turn_end' };
             markConsumed(result);
             if (pendingSteers.size === 0 || result.is_error) {
               // Everything sent has been answered (or the turn failed): end
-              // the query. Messages offered from now on stay queued.
+              // the query. Messages offered from now on stay queued. Closing
+              // before turn_end tells the runner this was the last turn.
               finishInput();
             } else {
               // A message arrived too late for this turn; Claude starts a
@@ -363,6 +362,8 @@ export class ClaudeCodeProvider implements AgentProvider {
               // the message run from the queue.
               steeringGuard = setTimeout(finishInput, STEERING_FOLLOW_UP_TIMEOUT_MS);
             }
+            // Each turn's answer is delivered when the turn ends.
+            yield { type: 'turn_end' };
           }
           continue;
         }

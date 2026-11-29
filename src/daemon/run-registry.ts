@@ -34,6 +34,8 @@ export type RunAbortReason =
       source: 'chat' | 'cli';
       /** Who asked: a channel sender ID, or `talonctl`. */
       requestedBy: string;
+      /** When the stop was requested (epoch ms); stamped by `abortRun` when absent. */
+      requestedAt?: number;
     };
 
 export interface ActiveRunInfo {
@@ -125,7 +127,10 @@ export class RunRegistry {
   abortRun(runId: string, reason: RunAbortReason): boolean {
     const entry = this.runs.get(runId);
     if (!entry || entry.reason !== null) return false;
-    entry.reason = reason;
+    entry.reason =
+      reason.kind === 'stopped' && reason.requestedAt === undefined
+        ? { ...reason, requestedAt: Date.now() }
+        : reason;
     entry.controller.abort(reason);
     return true;
   }

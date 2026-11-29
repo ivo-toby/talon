@@ -1082,7 +1082,7 @@ describe('TalondDaemon', () => {
       const registration = registry.register(runInfo());
       const response = await send('run-cancel', { target: 'run-1' });
       expect(response.data).toEqual({ target: 'run-1', matched: 'run', stoppedRunIds: ['run-1'] });
-      expect(registration.reason()).toEqual({ kind: 'stopped', source: 'cli', requestedBy: 'talonctl' });
+      expect(registration.reason()).toMatchObject({ kind: 'stopped', source: 'cli', requestedBy: 'talonctl' });
     });
 
     it('run-cancel stops the foreground run of a thread by thread ID', async () => {

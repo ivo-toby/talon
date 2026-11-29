@@ -666,13 +666,13 @@ A message you send while the agent is still working on your previous one reaches
 The agent sees the second message between its tool calls, marked as sent while it was working, and can correct course before it answers.
 
 - **Providers:** claude-code (the SDK's streaming input; the message is folded in between tool rounds, or answered in a follow-up turn of the same run) and openai-compatible (added before the wrapper's next model step; the Responses API mode does not steer). Gemini CLI and Codex CLI cannot take a message mid-run: there the message waits in the queue and runs next, as before.
-- **Nothing gets lost:** the message is stored and queued as usual before it is offered to the run. Its queue item is settled when the run ends: completed when the run succeeded and its model saw the message; left in the queue when the message arrived too late (after the run's last step) or the run failed, so it then runs on its own, after the retry. A daemon crash leaves it queued too.
-- **Order is kept:** a message is not steered while an older message of the conversation still waits in the queue (for example a photo sent just before "use that one"); it then waits behind it.
+- **Nothing gets lost:** the message is stored and queued as usual before it is offered to the run. Its queue item is settled when the run ends: completed when the run succeeded and its model saw the message, or when its answer was already delivered (so a run that fails later does not answer it twice); otherwise left in the queue, so it runs on its own. After a failed run that can be before the failed message's retry, because the queue skips a failed item while it waits for its backoff. A daemon crash leaves it queued too.
+- **Order is kept:** a message is not steered while an older message of the conversation still waits in the queue (for example a photo sent just before "use that one"); it then waits behind it. Once one message of a run could not be steered, later ones queue behind it as well.
 - **Scope:** only foreground runs of the same conversation and persona. Schedule, A2A and voice runs never take steering messages; reactions and image messages never steer. At most 10 messages are steered into one run; more queue.
 - **Answers:** when the message arrives after Claude finished its turn, Claude answers it in a follow-up turn of the same run. Each turn's answer is delivered as soon as that turn ends, as its own message (a turn that is only `NO_REPLY` stays silent). Token usage of all turns is summed on the run; the cost is the query's running total.
 - Set `agentRunner.steering: false` to turn it off (every message then waits in the queue). Hot reload applies it to new messages.
 
-`/stop` still stops a run outright, and also drops the messages already handed to it: after "put 5 milk on the list", "oh wait, make that 2" and `/stop`, nothing more happens.
+`/stop` is the hard stop: it ends the run and drops every message you sent while it was working, steered or not. After "put 5 milk on the list", "oh wait, make that 2" and `/stop`, nothing more happens.
 
 #### Stopping a Run
 
@@ -685,7 +685,7 @@ Send `/stop` or `/cancel` in a conversation to abort the agent run that is worki
 - A stop that arrives after the agent finished working (while its answer is being delivered) answers "Nothing is running.": the answer is already on its way.
 - The provider is stopped, not just ignored: the Claude SDK query is aborted, and CLI providers (Gemini CLI, Codex CLI, the openai-compatible wrapper) get SIGTERM and, after 5 s, SIGKILL. In-flight host-tool calls of the run stop waiting, and `execution_env` sandboxes the run created with `autoDestroy` are destroyed.
 - The run is recorded as `cancelled` and its queue item completes without a retry, so it does not come back after a restart. An A2A run stopped with `talonctl run cancel` is stopped by canceling its A2A task: the task is `canceled`, and the run is recorded `failed` with "A2A task canceled", as for `persona_task_cancel`.
-- Messages queued behind the run are kept and run next, in their normal order. A2A tasks the run delegated and background agents keep running; cancel those with `persona_task_cancel`, `talonctl a2a cancel` or `background_agent` `cancel`. Voice sessions end with their own lifecycle and are not stopped by `/stop`.
+- `/stop` is a hard stop: messages you sent while the run was working (between its start and the `/stop`) are dropped too, whether or not they were steered into it. Messages that were already waiting when the run started, and anything you send after `/stop`, run as usual. Text the agent already delivered is kept in the conversation. A2A tasks the run delegated and background agents keep running; cancel those with `persona_task_cancel`, `talonctl a2a cancel` or `background_agent` `cancel`. Voice sessions end with their own lifecycle and are not stopped by `/stop`.
 - Every stop request is audit-logged as `run.cancel` (who, which channel, which run, and whether anything was running).
 
 From the host, `talonctl run list` shows the in-flight runs and `talonctl run cancel <run-id|thread-id>` stops one (see [Runs](#runs)).

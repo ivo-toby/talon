@@ -82,7 +82,7 @@ import {
   type RunAbortReason,
   type RunRegistration,
 } from './run-registry.js';
-import { SteeringInbox } from './run-steering.js';
+import { SteeringInbox, type SteeringOffer } from './run-steering.js';
 
 /** Default maximum time (ms) a provider query (SDK or CLI) may run before being aborted. */
 const DEFAULT_QUERY_TIMEOUT_MS = 10 * 60 * 1000; // 10 minutes
@@ -670,6 +670,9 @@ export class AgentRunner {
     );
     // Steering inboxes of this run's provider attempts; settled when the run ends.
     const steeringInboxes: SteeringInbox[] = [];
+    // Text already delivered to the chat, so a stopped run still stores it.
+    let deliveredText = '';
+    const outboundMessageId = uuidv4();
     const runStopReason = (): Extract<RunAbortReason, { kind: 'stopped' }> | null => {
       const reason = runRegistration?.reason() ?? null;
       return reason?.kind === 'stopped' ? reason : null;
@@ -917,7 +920,6 @@ export class AgentRunner {
             // triggering message as an implicit reply target, records the
             // provider message IDs for later replies/reactions, and honours
             // the NO_REPLY directive. Progress notices stay plain sends.
-            const outboundMessageId = uuidv4();
             const triggerRef =
               item.type === 'message' &&
               typeof item.messageId === 'string' &&
@@ -1530,18 +1532,23 @@ export class AgentRunner {
                           // each turn's answer when it ends, as its own block, so
                           // turns are not glued together and a turn that is only
                           // NO_REPLY stays silent.
-                          if (outputText) {
-                            if (delivery !== undefined && !isVoiceTask && !isA2ATask && !isScheduleTask) {
-                              const flushResult = await delivery.sendText(outputText);
-                              if (flushResult.isErr()) {
-                                throw new Error(`channel send failed: ${flushResult.error.message}`);
-                              }
-                              outputText = '';
-                            } else {
-                              outputText += '\n\n';
+                          // turn_end is only emitted with a steering inbox, i.e. for
+                          // foreground runs. A closed inbox means this was the last
+                          // turn: the run is done working, so a /stop from now on
+                          // must not cancel it ("Nothing is running.").
+                          if (steeringInbox && !steeringInbox.isOpen) runRegistration?.unregister();
+                          if (outputText && delivery !== undefined) {
+                            const flushResult = await delivery.sendText(outputText);
+                            if (flushResult.isErr()) {
+                              throw new Error(`channel send failed: ${flushResult.error.message}`);
                             }
+                            deliveredText += `${outputText}\n\n`;
+                            outputText = '';
                             fullOutputText += '\n\n';
                           }
+                          // The messages this turn consumed are answered: a later
+                          // failure of the run must not run them again.
+                          steeringInbox?.markAnswered();
                         } else if (event.type === 'tool_event') {
                           // Flush buffered text before tool execution so each text block
                           // is delivered as a separate channel message (issue #102).
@@ -1578,6 +1585,7 @@ export class AgentRunner {
                                   `channel send failed: ${flushResult.error.message}`,
                                 );
                               }
+                              deliveredText += `${outputText}\n\n`;
                               outputText = '';
                               fullOutputText += '\n\n';
                             }
@@ -1715,6 +1723,10 @@ export class AgentRunner {
 
                   try {
                     await Promise.race([queryPromise, timeoutPromise, abortPromise]);
+                    // The provider finished: nothing is left to stop, so a /stop
+                    // from here on answers "Nothing is running." (a fresh-session
+                    // retry only follows a failure, never this point).
+                    runRegistration?.unregister();
                   } catch (cause) {
                     queryCancelled = true;
                     attemptAbort.abort();
@@ -1956,6 +1968,7 @@ export class AgentRunner {
               if (sendResult.isErr()) {
                 throw new Error(`channel send failed: ${sendResult.error.message}`);
               }
+              deliveredText += outputText;
             }
 
             // Persist the outbound message BEFORE context rotation so that a fast
@@ -2217,7 +2230,7 @@ export class AgentRunner {
         },
       );
 
-      this.settleSteeredMessages(runId, steeringInboxes, 'completed');
+      this.settleSteeredMessages(runId, steeringInboxes, { outcome: 'completed' });
       return ok(undefined);
     } catch (cause) {
       const error = isVoiceTask ? this.toVoiceError(cause) : this.toError(cause);
@@ -2229,7 +2242,24 @@ export class AgentRunner {
             error: `stopped via ${stopReason.source} by ${stopReason.requestedBy}`,
           });
         }
-        this.settleSteeredMessages(runId, steeringInboxes, 'stopped');
+        this.settleSteeredMessages(runId, steeringInboxes, {
+          outcome: 'stopped',
+          threadId: item.threadId,
+          fromMs: now,
+          untilMs: stopReason.requestedAt ?? Date.now(),
+        });
+        // Text already delivered stays part of the conversation.
+        if (deliveredText.trim() && !isVoiceTask && !isA2ATask && !isScheduleTask) {
+          this.ctx.repos.message.insert({
+            id: outboundMessageId,
+            thread_id: item.threadId,
+            direction: 'outbound',
+            content: JSON.stringify({ body: deliveredText.trim() }),
+            idempotency_key: `outbound:${runId}`,
+            provider_id: null,
+            run_id: runId,
+          });
+        }
         await this.destroyStoppedRunEnvironments(runId);
         this.ctx.logger.info(
           { runId, threadId: item.threadId, source: stopReason.source },
@@ -2246,6 +2276,8 @@ export class AgentRunner {
           a2aSuppressRetry = true;
         }
       }
+      // Messages whose answer already reached the chat must not run again.
+      this.settleSteeredMessages(runId, steeringInboxes, { outcome: 'failed' });
       if (a2aSuppressRetry) {
         return ok(undefined);
       }
@@ -2258,24 +2290,57 @@ export class AgentRunner {
   }
 
   /**
-   * Settles the queue items of messages steered into this run, before the
-   * queue may claim them. `completed`: only the messages the model of the
-   * final attempt has seen are completed; the rest run next on their own.
-   * `stopped`: everything handed to the run is completed, consumed or not,
-   * because a stop also stops "oh wait, make that 2". A failed run settles
-   * nothing, so its steered messages run after the retry.
+   * Settles the queue items of the messages steered into this run, before the
+   * queue may claim them (the run still holds the thread):
+   *
+   * - `completed`: what the final attempt's model consumed, plus everything
+   *   already answered in a delivered turn of any attempt;
+   * - `failed`: only what was answered in a delivered turn; the rest runs on
+   *   its own afterwards;
+   * - `stopped`: `/stop` is a hard stop, so every user message of the thread
+   *   enqueued while the run worked (between `fromMs` and the stop) is
+   *   completed, steered or not.
    */
   private settleSteeredMessages(
     runId: string,
     inboxes: readonly SteeringInbox[],
-    outcome: 'completed' | 'stopped',
+    settle:
+      | { outcome: 'completed' | 'failed' }
+      | { outcome: 'stopped'; threadId: string; fromMs: number; untilMs: number },
   ): void {
     for (const inbox of inboxes) inbox.close();
-    const offers =
-      outcome === 'stopped'
-        ? inboxes.flatMap((inbox) => inbox.deliveredOffers())
-        : (inboxes.at(-1)?.consumedOffers() ?? []);
-    for (const offer of offers) {
+    const complete = new Map<string, SteeringOffer>();
+    for (const inbox of inboxes) {
+      for (const offer of inbox.answeredOffers()) complete.set(offer.queueItemId, offer);
+    }
+    if (settle.outcome === 'completed') {
+      for (const offer of inboxes.at(-1)?.consumedOffers() ?? []) {
+        complete.set(offer.queueItemId, offer);
+      }
+    }
+    if (settle.outcome === 'stopped') {
+      for (const inbox of inboxes) {
+        for (const offer of inbox.deliveredOffers()) complete.set(offer.queueItemId, offer);
+      }
+      const swept = this.ctx.repos.queue.completeMessagesSentDuring(
+        settle.threadId,
+        settle.fromMs,
+        settle.untilMs,
+      );
+      if (swept.isErr()) {
+        this.ctx.logger.warn(
+          { runId, threadId: settle.threadId, err: swept.error.message },
+          'agent-runner: failed to drop messages sent during the stopped run; they may still run',
+        );
+      } else if (swept.value.length > 0) {
+        this.ctx.logger.info(
+          { runId, threadId: settle.threadId, dropped: swept.value.length },
+          'agent-runner: dropped messages sent while the stopped run was working',
+        );
+      }
+      for (const id of swept.isOk() ? swept.value : []) complete.delete(id);
+    }
+    for (const offer of complete.values()) {
       const result = this.ctx.repos.queue.completeSteered(offer.queueItemId);
       if (result.isErr() || !result.value) {
         this.ctx.logger.warn(
@@ -2289,10 +2354,10 @@ export class AgentRunner {
         continue;
       }
       this.ctx.logger.info(
-        { runId, threadId: offer.threadId, queueItemId: offer.queueItemId, outcome },
-        outcome === 'stopped'
+        { runId, threadId: offer.threadId, queueItemId: offer.queueItemId, outcome: settle.outcome },
+        settle.outcome === 'stopped'
           ? 'agent-runner: steered message dropped with the stopped run'
-          : 'agent-runner: steered message answered by the running run',
+          : 'agent-runner: steered message answered by the run',
       );
     }
   }

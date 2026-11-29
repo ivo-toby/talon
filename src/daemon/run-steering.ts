@@ -11,11 +11,14 @@
  *
  * - the run succeeds: the consumed messages are completed
  *   (`QueueRepository.completeSteered`); the others run next on their own;
- * - the run is stopped: every message handed to it is completed, because a
- *   stop means stop, also for "oh wait, make that 2";
- * - the run fails: nothing is completed, so the messages run after the
- *   retry (the retried run does not see them), and a daemon crash leaves
- *   them queued as well.
+ * - the run is stopped: `/stop` is a hard stop, so every message the user
+ *   sent while the run was working is completed, steered or not
+ *   (`QueueRepository.completeMessagesSentDuring`);
+ * - the run fails: only messages whose answer was already delivered (a
+ *   Claude turn that ended and reached the chat) are completed; the others
+ *   stay queued and run on their own. That can be before the failed item's
+ *   retry: the queue skips a failed item during its backoff. A daemon crash
+ *   leaves them queued as well.
  *
  * Steering therefore makes a message arrive earlier; it never loses one.
  * Order is kept: a message is not steered while an older message of the
@@ -49,6 +52,8 @@ export class SteeringInbox implements RunSteering {
   /** Offers handed to the provider, in order, keyed by message ID. */
   private readonly delivered = new Map<string, SteeringOffer>();
   private readonly consumedIds = new Set<string>();
+  /** Consumed messages whose answer reached the chat (a delivered turn). */
+  private readonly answeredIds = new Set<string>();
 
   attach(deliver: (message: SteeringMessage) => void): void {
     if (this.closed) return;
@@ -72,6 +77,19 @@ export class SteeringInbox implements RunSteering {
   /** Every offer handed to the provider, consumed or not. */
   deliveredOffers(): SteeringOffer[] {
     return [...this.delivered.values()];
+  }
+
+  /**
+   * A turn's answer was delivered: every message consumed so far has been
+   * answered, so a later failure of the run must not run it again.
+   */
+  markAnswered(): void {
+    for (const id of this.consumedIds) this.answeredIds.add(id);
+  }
+
+  /** Offers whose answer was delivered (see {@link markAnswered}). */
+  answeredOffers(): SteeringOffer[] {
+    return [...this.delivered.values()].filter((offer) => this.answeredIds.has(offer.messageId));
   }
 
   /** The offers the provider reported the model has seen. */
@@ -110,7 +128,7 @@ export class SteeringInbox implements RunSteering {
  * Queue lookup for steering order: IDs of the thread's queue items that wait
  * to run and are older than the offered one.
  */
-export type OlderWaitingItems = (threadId: string, queueItemId: string) => string[];
+export type OlderWaitingItems = (threadId: string, queueItemId: string) => string[] | null;
 
 export class RunSteeringService implements SteeringTarget {
   constructor(
@@ -129,7 +147,12 @@ export class RunSteeringService implements SteeringTarget {
     const accepted = this.deps.registry.offerSteering(offer, (held) => {
       // Keep order: an older message still waiting (not one this run already
       // holds) must be answered first, so this one waits behind it.
-      const older = this.deps.olderWaitingItems?.(offer.threadId, offer.queueItemId) ?? [];
+      // A failed lookup (null) refuses: the message then simply queues. Once
+      // one message of a run could not be steered, later ones queue behind it
+      // too, because it cannot clear while the run holds the thread.
+      if (!this.deps.olderWaitingItems) return false;
+      const older = this.deps.olderWaitingItems(offer.threadId, offer.queueItemId);
+      if (older === null) return true;
       return older.some((id) => !held.has(id));
     });
     if (accepted) {

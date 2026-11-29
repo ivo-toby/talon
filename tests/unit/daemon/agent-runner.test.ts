@@ -6711,6 +6711,10 @@ describe('AgentRunner stop requests', () => {
       destroyCreatedByRun: vi.fn().mockResolvedValue(1),
       forgetRun: vi.fn(),
     };
+    (ctx.repos as any).queue = Object.assign((ctx.repos as any).queue ?? {}, {
+      completeSteered: vi.fn().mockReturnValue(ok(true)),
+      completeMessagesSentDuring: vi.fn().mockReturnValue(ok([])),
+    });
     runRegistry = new RunRegistry();
     runner = new AgentRunner(ctx, { runRegistry });
   });
@@ -6777,7 +6781,10 @@ describe('AgentRunner stop requests', () => {
       const original = entry.provider.createExecutionStrategy;
       entry.provider.createExecutionStrategy = () => ({ ...original(), supportsSteering });
       (ctx.providerRegistry as any).getDefault = vi.fn().mockReturnValue(entry);
-      (ctx.repos as any).queue = { completeSteered: vi.fn().mockReturnValue(ok(true)) };
+      (ctx.repos as any).queue = {
+        completeSteered: vi.fn().mockReturnValue(ok(true)),
+        completeMessagesSentDuring: vi.fn().mockReturnValue(ok([])),
+      };
       return { started, run };
     }
 
@@ -6805,9 +6812,15 @@ describe('AgentRunner stop requests', () => {
       expect((ctx.repos as any).queue.completeSteered).not.toHaveBeenCalled();
 
       const [run] = runRegistry.list();
-      runRegistry.abortRun(run!.runId, { kind: 'stopped', source: 'cli', requestedBy: 't' });
+      runRegistry.abortRun(run!.runId, { kind: 'stopped', source: 'cli', requestedBy: 't', requestedAt: 5_000_000_000_000 });
       await running;
       expect((ctx.repos as any).queue.completeSteered).toHaveBeenCalledWith('qi-002');
+      // /stop is a hard stop: every user message sent while the run worked is dropped too.
+      expect((ctx.repos as any).queue.completeMessagesSentDuring).toHaveBeenCalledWith(
+        'thread-001',
+        run!.startedAt,
+        5_000_000_000_000,
+      );
       // A stopped run takes no more messages.
       expect(runRegistry.offerSteering({ ...offer, messageId: 'msg-003' })).toBe(false);
     });
@@ -6841,7 +6854,10 @@ describe('AgentRunner stop requests', () => {
           config: makeAgentRunnerProviderConfig(),
         }),
       } as any;
-      (ctx.repos as any).queue = { completeSteered: vi.fn().mockReturnValue(ok(true)) };
+      (ctx.repos as any).queue = {
+        completeSteered: vi.fn().mockReturnValue(ok(true)),
+        completeMessagesSentDuring: vi.fn().mockReturnValue(ok([])),
+      };
       return {
         started: startedP,
         release: (output: string) => release({ output, isError: false }),
@@ -6873,6 +6889,102 @@ describe('AgentRunner stop requests', () => {
       provider.fail('provider crashed');
       expect((await running).isErr()).toBe(true);
       expect((ctx.repos as any).queue.completeSteered).not.toHaveBeenCalled();
+    });
+
+    /** An SDK-style steering strategy driven by a test script. */
+    function useScriptedSdkProvider(
+      script: (input: AgentRunInputLike) => AsyncGenerator<Record<string, unknown>, void, unknown>,
+    ) {
+      ctx.providerRegistry = {
+        getDefault: vi.fn().mockReturnValue({
+          provider: {
+            name: 'scripted-sdk',
+            createExecutionStrategy: () => ({
+              type: 'sdk' as const,
+              supportsSessionResumption: false as const,
+              supportsSteering: true,
+              run: (input: AgentRunInputLike) => script(input),
+            }),
+            prepareBackgroundInvocation: vi.fn(),
+            parseBackgroundResult: vi.fn(),
+            estimateContextUsage: vi.fn().mockReturnValue({ inputTokens: 0, metrics: {} }),
+          },
+          config: makeAgentRunnerProviderConfig(),
+        }),
+      } as any;
+    }
+
+    it('a failure after a delivered turn does not run its steered message again', async () => {
+      useScriptedSdkProvider(async function* (input) {
+        input.steering!.attach(() => {});
+        expect(runRegistry.offerSteering(offer)).toBe(true);
+        input.steering!.consumed('msg-002');
+        yield { type: 'text', content: 'Changed it to 2.' };
+        yield { type: 'turn_end' };
+        throw new Error('turn 3 failed');
+      });
+      const result = await runner.run(makeQueueItem());
+      expect(result.isErr()).toBe(true);
+      // B was answered in a delivered turn: completed, not replayed.
+      expect((ctx.repos as any).queue.completeSteered).toHaveBeenCalledWith('qi-002');
+    });
+
+    it('a failure before the steered message was answered leaves it queued', async () => {
+      useScriptedSdkProvider(async function* (input) {
+        input.steering!.attach(() => {});
+        runRegistry.offerSteering(offer);
+        input.steering!.consumed('msg-002');
+        throw new Error('failed mid-turn');
+        yield { type: 'turn_end' };
+      });
+      expect((await runner.run(makeQueueItem())).isErr()).toBe(true);
+      expect((ctx.repos as any).queue.completeSteered).not.toHaveBeenCalled();
+    });
+
+    it('a stop after a delivered turn still stores the delivered text', async () => {
+      let stop!: () => void;
+      useScriptedSdkProvider(async function* (input) {
+        input.steering!.attach(() => {});
+        yield { type: 'text', content: 'Added 5 milk.' };
+        yield { type: 'turn_end' };
+        // A follow-up turn is running when the user stops.
+        stop();
+        await new Promise(() => {});
+      });
+      stop = () => {
+        const [run] = runRegistry.list();
+        runRegistry.abortRun(run!.runId, { kind: 'stopped', source: 'chat', requestedBy: 'u1' });
+      };
+      expect((await runner.run(makeQueueItem())).isOk()).toBe(true);
+      expect(ctx.repos.message.insert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          direction: 'outbound',
+          content: JSON.stringify({ body: 'Added 5 milk.' }),
+        }),
+      );
+      expect(ctx.repos.run.updateStatus).toHaveBeenCalledWith(expect.any(String), 'cancelled', expect.anything());
+    });
+
+    it('after the last turn the run is no longer stoppable, even while the provider winds down', async () => {
+      let windDown!: () => void;
+      let lastTurnSeen!: () => void;
+      const lastTurn = new Promise<void>((r) => (lastTurnSeen = r));
+      useScriptedSdkProvider(async function* (input) {
+        input.steering!.attach(() => {});
+        yield { type: 'text', content: 'Added 5 milk.' };
+        // Nothing pending: the provider closes its input before turn_end.
+        input.steering!.close();
+        yield { type: 'turn_end' };
+        lastTurnSeen();
+        await new Promise<void>((r) => (windDown = r));
+        yield { type: 'result', result: { output: 'Added 5 milk.', usage: { inputTokens: 1, outputTokens: 1 }, isError: false } };
+      });
+      const running = runner.run(makeQueueItem());
+      await lastTurn;
+      expect(runRegistry.list()).toHaveLength(0);
+      windDown();
+      expect((await running).isOk()).toBe(true);
+      expect(ctx.repos.run.updateStatus).toHaveBeenCalledWith(expect.any(String), 'completed', expect.anything());
     });
 
     it('once the provider is done the run can no longer be stopped (no false "Stopped.")', async () => {

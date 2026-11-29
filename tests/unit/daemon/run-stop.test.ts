@@ -98,7 +98,7 @@ describe('RunStopService', () => {
     const registration = registry.register(info());
     const result = service.stopRun('run-1', { source: 'cli', requestedBy: 'talonctl' });
     expect(result).toMatchObject({ found: true, stopped: true });
-    expect(registration.reason()).toEqual({
+    expect(registration.reason()).toMatchObject({
       kind: 'stopped',
       source: 'cli',
       requestedBy: 'talonctl',

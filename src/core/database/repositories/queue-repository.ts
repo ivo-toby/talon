@@ -294,6 +294,35 @@ export class QueueRepository extends BaseRepository {
   }
 
   /**
+   * `/stop` is a hard stop: completes the user messages of a thread that were
+   * enqueued while the stopped run was working (`created_at` in
+   * `[fromMs, untilMs]`) and still wait, so none of them runs afterwards.
+   * Only `message` items carrying a message ID qualify, which leaves system
+   * items alone (A2A and background-agent completion notices have none).
+   * Returns the completed item IDs.
+   */
+  completeMessagesSentDuring(threadId: string, fromMs: number, untilMs: number): Result<string[], DbError> {
+    try {
+      const rows = this.db
+        .prepare(
+          `UPDATE queue_items
+           SET status = 'completed', error = 'stopped', next_retry_at = NULL, updated_at = @now
+           WHERE thread_id = @threadId
+             AND type = 'message'
+             AND status = 'pending'
+             AND json_extract(payload, '$.messageId') IS NOT NULL
+             AND created_at >= @fromMs
+             AND created_at <= @untilMs
+           RETURNING id`,
+        )
+        .all({ threadId, fromMs, untilMs, now: this.now() }) as Array<{ id: string }>;
+      return ok(rows.map((row) => row.id));
+    } catch (cause) {
+      return err(new DbError(`Failed to complete messages of a stopped run: ${String(cause)}`, cause instanceof Error ? cause : undefined));
+    }
+  }
+
+  /**
    * IDs of the thread's non-collaboration items that still wait to run
    * ('pending', or 'failed' awaiting a retry) and were enqueued no later than
    * the given item. Used to keep steering in order.

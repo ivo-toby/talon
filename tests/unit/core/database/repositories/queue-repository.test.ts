@@ -357,6 +357,30 @@ describe('QueueRepository', () => {
       expect(repo.defer(id, 1)._unsafeUnwrap()).toBe(false);
     });
 
+    it('completeMessagesSentDuring drops only user messages enqueued while the run worked', async () => {
+      const add = (payload: Record<string, unknown>, type: 'message' | 'collaboration' = 'message'): string => {
+        const id = uuid();
+        repo.enqueue({ id, thread_id: threadId, message_id: null, type, payload: JSON.stringify(payload), max_attempts: 1 });
+        return id;
+      };
+      const before = add({ messageId: 'm-before' });
+      await new Promise((r) => setTimeout(r, 5));
+      const from = Date.now();
+      const during = add({ messageId: 'm-during' });
+      const notice = add({ kind: 'a2a_task_notification' });
+      const collab = add({ messageId: 'm-collab' }, 'collaboration');
+      const until = Date.now();
+      await new Promise((r) => setTimeout(r, 5));
+      const after = add({ messageId: 'm-after' });
+
+      const dropped = repo.completeMessagesSentDuring(threadId, from, until)._unsafeUnwrap();
+      expect(dropped).toEqual([during]);
+      expect(repo.findById(during)._unsafeUnwrap()).toMatchObject({ status: 'completed', error: 'stopped' });
+      for (const id of [before, notice, collab, after]) {
+        expect(repo.findById(id)._unsafeUnwrap()!.status).toBe('pending');
+      }
+    });
+
     it('findOlderWaiting lists waiting non-collaboration items enqueued before the given one', async () => {
       const add = (type: 'message' | 'collaboration'): string => {
         const id = uuid();

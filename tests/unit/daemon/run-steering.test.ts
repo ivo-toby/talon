@@ -64,6 +64,19 @@ describe('SteeringInbox', () => {
     expect([...inbox.heldQueueItemIds()]).toEqual(['qi-2', 'qi-3']);
   });
 
+  it('marks consumed messages answered when a turn was delivered', () => {
+    const inbox = new SteeringInbox();
+    inbox.attach(vi.fn());
+    inbox.offer(offer());
+    inbox.offer(offer({ messageId: 'msg-3', queueItemId: 'qi-3' }));
+    inbox.markAnswered();
+    expect(inbox.answeredOffers()).toEqual([]);
+    inbox.consumed('msg-2');
+    inbox.markAnswered();
+    inbox.consumed('msg-3');
+    expect(inbox.answeredOffers().map((o) => o.messageId)).toEqual(['msg-2']);
+  });
+
   it('does not count a message the provider failed to take, and ignores a repeated offer', () => {
     const inbox = new SteeringInbox();
     inbox.attach(() => {
@@ -172,6 +185,21 @@ describe('RunSteeringService order', () => {
     const { service, deliver } = setup(['qi-photo']);
     expect(service.offer(offer())).toBe(false);
     expect(deliver).not.toHaveBeenCalled();
+  });
+
+  it('refuses when the queue lookup failed', () => {
+    const registry = new RunRegistry();
+    const registration = registry.register(info());
+    const inbox = new SteeringInbox();
+    inbox.attach(vi.fn());
+    registration.setSteering(inbox);
+    const service = new RunSteeringService({
+      registry,
+      logger: pino({ level: 'silent' }),
+      isEnabled: () => true,
+      olderWaitingItems: () => null,
+    });
+    expect(service.offer(offer())).toBe(false);
   });
 
   it('older messages the run already holds do not block a later one', () => {

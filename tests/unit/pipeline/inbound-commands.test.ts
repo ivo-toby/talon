@@ -12,6 +12,7 @@ describe('parseStopCommand', () => {
     ['<@!123456789> /cancel', 'cancel'],
     ['@talon_bot /stop', 'stop'],
     ['<@U1>, /stop', 'stop'],
+    ['<@U0123ABC|talon> /stop', 'stop'],
   ])('%j is %s', (input, expected) => {
     expect(parseStopCommand(input)).toBe(expected);
   });

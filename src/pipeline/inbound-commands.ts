@@ -39,11 +39,13 @@ const STOP_COMMAND = /^\/(stop|cancel)(?:@[A-Za-z0-9_.-]+)?\s*$/i;
 
 /**
  * Leading mentions a connector passes through unchanged: Slack and Discord
- * `<@U123>` / `<@!123>`, and plain `@name`. In a Slack channel a message only
+ * `<@U123>` / `<@U123|name>` / `<@!123>`, and plain `@name`. Any leading
+ * mention is stripped, not only the bot's: the sender already passed the
+ * connector's gates and could send a bare `/stop` anyway. In a Slack channel a message only
  * reaches Talon when it mentions the bot, so `/stop` arrives as
  * `<@U123> /stop`.
  */
-const LEADING_MENTIONS = /^(?:\s*(?:<@!?[A-Za-z0-9]+>|@[A-Za-z0-9_.-]+)[\s,:]*)+/;
+const LEADING_MENTIONS = /^(?:\s*(?:<@!?[A-Za-z0-9]+(?:\|[^>]*)?>|@[A-Za-z0-9_.-]+)[\s,:]*)+/;
 
 /** Returns the stop command in `content`, or null when it is not one. */
 export function parseStopCommand(content: string): StopCommandName | null {

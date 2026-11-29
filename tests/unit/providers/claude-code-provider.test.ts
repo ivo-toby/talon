@@ -462,9 +462,14 @@ describe('ClaudeCodeProvider', () => {
       vi.doMock('@anthropic-ai/claude-agent-sdk', () => ({ query: queryMock }));
       try {
         const events: AgentStreamEvent[] = [];
+        let closedAtTurnEnd: boolean | undefined;
         for await (const event of provider.createExecutionStrategy().run(runInput(steer))) {
           events.push(event);
+          // Nothing pending: the input is closed before the last turn_end, so
+          // the runner knows the run is done working.
+          if (event.type === 'turn_end') closedAtTurnEnd = steer.close.mock.calls.length > 0;
         }
+        expect(closedAtTurnEnd).toBe(true);
         expect(steer.attach).toHaveBeenCalledTimes(1);
         expect(seen[0]).toMatchObject({ type: 'user', message: { content: 'put 5 milk on the list' } });
         // The prompt carries a client uuid so the CLI echoes consumption.

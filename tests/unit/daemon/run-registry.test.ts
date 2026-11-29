@@ -37,7 +37,9 @@ describe('RunRegistry', () => {
     );
     expect(registration.signal.aborted).toBe(true);
     expect(registry.abortRun('run-1', { kind: 'a2a-canceled' })).toBe(false);
-    expect(registration.reason()).toEqual({ kind: 'stopped', source: 'chat', requestedBy: 'u1' });
+    expect(registration.reason()).toMatchObject({ kind: 'stopped', source: 'chat', requestedBy: 'u1' });
+    // The stop time is stamped so the hard stop knows which messages to drop.
+    expect((registration.reason() as { requestedAt?: number }).requestedAt).toEqual(expect.any(Number));
     expect(registry.abortRun('missing', { kind: 'a2a-canceled' })).toBe(false);
   });
 
