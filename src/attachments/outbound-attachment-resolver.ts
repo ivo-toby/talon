@@ -2,9 +2,11 @@
  * Resolves agent-supplied outbound attachment requests into validated,
  * in-memory {@link OutboundAttachment}s.
  *
- * This is the security boundary of outbound attachments: agents have a host
- * shell in several providers, so the host — never the agent — decides which
- * files may leave the machine. Each item must name an absolute path that
+ * This decides which paths an agent may name, not which data can leave: a
+ * persona with provider-native tools (`nativeTools: true`) has a host shell
+ * and can copy any file it can read into an allowed root first. For personas
+ * without native tools (the default) it is the boundary, because they cannot
+ * create or copy files on the host themselves. Each item must name an absolute path that
  * lies inside a configured allowed root both lexically and after symlink
  * resolution, does not match the denylist, and is a non-empty regular file
  * within the size cap whose sniffed MIME type is allowed. The file is opened

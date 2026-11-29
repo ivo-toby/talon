@@ -126,7 +126,7 @@ export const CAPABILITY_DESCRIPTIONS: ReadonlyArray<{
     toolPrefix: 'channel.attach',
     mcpName: 'channel_send',
     labels: [
-      { label: 'channel.attach', description: 'Attach files (images, PDFs, logs) from the configured attachments.outbound.allowedRoots to channel_send messages; needs channel.send as well' },
+      { label: 'channel.attach:*', description: 'Attach files (images, PDFs, logs) from the configured attachments.outbound.allowedRoots to channel_send messages; needs channel.send as well' },
     ],
   },
   {

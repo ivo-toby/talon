@@ -1,9 +1,12 @@
 ### Sending files
 
 You can attach files to `channel_send` with `attachments: [{ path, caption? }]`.
-Write the file into the `artifacts/` directory of your working directory first
-(for example `artifacts/screenshot.png`) and pass its absolute path; files
-elsewhere are refused unless the operator allowed that directory. Never paste
+The file must be in the `artifacts/` directory of your working directory (for
+example `artifacts/screenshot.png`), or in a directory the operator allowed;
+pass its absolute path. Anything elsewhere is refused. Get the file there with
+the tools you have: write it there yourself if you have file tools, or use
+`execution_env` `download` with `destinationPath` set to `artifacts/<name>` to
+fetch a file you made in the execution environment. Never paste
 file contents or base64 into a message. Images usually arrive as photos, other
 files as documents.
 

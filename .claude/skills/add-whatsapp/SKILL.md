@@ -243,4 +243,4 @@ channels:
 
 ### Sending files
 
-Add `channel.attach` next to `channel.send:*` (`npx talonctl set-capabilities --persona <name> --add "channel.attach"`). The agent can then attach files from its thread's `artifacts/` directory (or any `attachments.outbound.allowedRoots`) to `channel_send`. JPEG and PNG up to 5 MB arrive as photos; everything else, including GIF and WebP, arrives as a document (up to 100 MB). Works on both Baileys and the Business Cloud API (which uploads the file to Meta first).
+Add `channel.attach:*` next to `channel.send:*` (`npx talonctl set-capabilities --persona <name> --add "channel.attach:*"`). The agent can then attach files from its thread's `artifacts/` directory (or any `attachments.outbound.allowedRoots`) to `channel_send`. JPEG and PNG up to 5 MB arrive as photos; everything else, including GIF and WebP, arrives as a document (up to 100 MB). Works on both Baileys and the Business Cloud API (which uploads the file to Meta first).

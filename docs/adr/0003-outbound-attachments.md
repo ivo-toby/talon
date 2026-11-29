@@ -15,6 +15,17 @@ adopted).
 
 ## Decisions
 
+- **What the path checks protect.** They decide which paths an agent may
+  name, not which data can leave. A persona with provider-native tools
+  (`nativeTools: true`, opt-in since #322) has a host shell and can copy any
+  file it can read into its artifacts folder first; for it, attachments add
+  no new access, only a faster channel than pasting the contents as text.
+  That combination is allowed on purpose (a browser-test persona needs both)
+  and logged as a warning at every start and reload. A persona without
+  native tools (the default) cannot create or copy host files itself, so for
+  it the checks are the real boundary: it can only attach files that land in
+  an allowed root some other way, such as an `execution_env` download into
+  its thread folder, an MCP tool, or an operator-allowed directory.
 - **Capability.** `channel.attach` is a *modifier* capability: it exposes no
   tool on its own, and `channel_send` re-checks it in-handler (fail-closed, like
   `image.read:thread`). A persona that may talk may not necessarily upload.
