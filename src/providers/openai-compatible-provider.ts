@@ -3,6 +3,7 @@ import {
   type ProviderErrorDiagnostic,
 } from './openai-compatible/agent-cli/error-diagnostics.js';
 import { spawn } from 'node:child_process';
+import { killChildOnAbort } from './abort-child.js';
 import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -323,6 +324,7 @@ export class OpenAiCompatibleProvider implements AgentProvider {
       timedOut = true;
       child.kill('SIGKILL');
     }, invocation.timeoutMs);
+    const detachAbort = killChildOnAbort(child, input.abortSignal);
 
     const closePromise = new Promise<{ exitCode: number | null }>(
       (resolvePromise, rejectPromise) => {
@@ -461,6 +463,7 @@ export class OpenAiCompatibleProvider implements AgentProvider {
       // generator before the stream finished. Never yield or return here —
       // doing so would mask upstream exceptions.
       clearTimeout(timeout);
+      detachAbort();
       if (child.exitCode === null && !child.killed) {
         try {
           child.kill('SIGKILL');

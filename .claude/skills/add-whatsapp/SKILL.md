@@ -142,6 +142,8 @@ journalctl --user -u talond -f
 
 **If you see "logged out"**: delete the `authDir` folder, re-run `talonctl whatsapp-auth`, and restart talond.
 
+**Stopping a run:** while the agent is working, `/stop` (or `/cancel`) in the same conversation aborts the run and Talon replies "Stopped." (or "Nothing is running."). Only senders who pass this channel's gates can use it. From the host: `npx talonctl run list` and `npx talonctl run cancel <run-id|thread-id>`.
+
 ---
 
 ## Bind a Persona

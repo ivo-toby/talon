@@ -8,6 +8,9 @@
  * The daemon orchestrator calls start methods after receiving the context.
  */
 
+import { RunRegistry } from './run-registry.js';
+import { RunStopService, StopCommandHandler } from './run-stop.js';
+import { InboundCommandChain } from '../pipeline/inbound-commands.js';
 import { join, resolve } from 'node:path';
 import { createRequire } from 'node:module';
 import { ok, err, type Result } from 'neverthrow';
@@ -1133,6 +1136,19 @@ export async function bootstrap(
   // events admit durable Images; text-only events take the exact same path
   // as before.
   const router = new ChannelRouter(repos.binding, logger);
+  // In-flight runs and `/stop`: the registry outlives AgentRunner rebuilds,
+  // and the pipeline answers `/stop` before a message is queued.
+  const runRegistry = new RunRegistry();
+  const runStopService = new RunStopService({
+    registry: runRegistry,
+    auditLogger,
+    logger,
+    // Created below (step 16); only read when a stop request arrives.
+    getA2ATaskMapper: (): A2ATaskMapper | null => a2aTaskMapper,
+  });
+  const inboundCommands = new InboundCommandChain([
+    new StopCommandHandler({ stopService: runStopService, channelRegistry, logger }),
+  ]);
   const messagePipeline = new MessagePipeline(
     repos.message,
     repos.thread,
@@ -1143,6 +1159,7 @@ export async function bootstrap(
     logger,
     imageIngestionCoordinator,
     repos.messageRef,
+    inboundCommands,
   );
 
   registerChannels(config, channelRegistry, {
@@ -1217,6 +1234,8 @@ export async function bootstrap(
     logger,
     a2aServer,
     a2aTaskMapper,
+    runRegistry,
+    runStopService,
     voiceStore,
     voicePolicy,
     voiceAuth,

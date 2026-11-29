@@ -66,6 +66,21 @@ Limits:
 
 ---
 
+## Stopping a run
+
+Send `/stop` or `/cancel` in a conversation to abort the agent run that is working on it. Talon answers the command itself, before queueing, so it never waits behind the run, and it is never stored or shown to the agent. It replies `Stopped.` or `Nothing is running.`.
+
+- Only senders who pass the chat's gates (`allowedChatIds`, allowed senders, `requireMention`) can stop runs. In a Telegram group with `requireMention`, send `@YourBot /stop` or reply to the bot.
+- The message must be only the command. An email reply that quotes the previous mail is a normal message.
+- The provider is stopped (Claude SDK query aborted; Gemini, Codex and openai-compatible CLIs get SIGTERM, then SIGKILL after 5 s), in-flight host-tool calls stop waiting, and `autoDestroy` sandboxes the run created are destroyed.
+- The run is recorded as `cancelled`; its queue item is not retried and does not come back after a restart.
+- Messages queued behind it run next. Delegated A2A tasks and background agents keep running.
+- Each request is audit-logged as `run.cancel`.
+
+From the host, use `talonctl run list` and `talonctl run cancel <run-id|thread-id>`.
+
+---
+
 ## Telegram
 
 Telegram uses Bot API long polling.

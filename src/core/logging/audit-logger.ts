@@ -143,6 +143,17 @@ export class AuditLogger {
     this.write('config.reload', entry);
   }
 
+  /**
+   * Record a stop request for an in-flight run (`/stop` in a chat or
+   * `talonctl run cancel`).
+   *
+   * Include who asked (`requestedBy`), where (`source`) and the outcome in
+   * `entry.details`.
+   */
+  logRunCancel(entry: AuditEntry): void {
+    this.write('run.cancel', entry);
+  }
+
   // ---------------------------------------------------------------------------
   // Private helpers
   // ---------------------------------------------------------------------------

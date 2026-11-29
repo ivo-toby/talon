@@ -46,6 +46,7 @@ vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
 // ---------------------------------------------------------------------------
 
 import { AgentRunner } from '../../../src/daemon/agent-runner.js';
+import { RunRegistry } from '../../../src/daemon/run-registry.js';
 import type { DaemonContext } from '../../../src/daemon/daemon-context.js';
 import { type QueueItem, QueueItemStatus } from '../../../src/queue/queue-types.js';
 import { QueueDeferral } from '../../../src/queue/queue-processor.js';
@@ -6642,5 +6643,121 @@ describe('AgentRunner image-aware context (ADR-0002)', () => {
       expect.any(Number),
       { excludeMessageId: 'msg-001' },
     );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Stopping a run (`/stop`, `talonctl run cancel`) — issue #348
+// ---------------------------------------------------------------------------
+
+describe('AgentRunner stop requests', () => {
+  let ctx: DaemonContext;
+  let runRegistry: RunRegistry;
+  let runner: AgentRunner;
+
+  function useHangingCliProvider(): { started: Promise<AgentRunInputLike>; run: ReturnType<typeof vi.fn> } {
+    let started!: (input: AgentRunInputLike) => void;
+    const startedP = new Promise<AgentRunInputLike>((r) => (started = r));
+    const run = vi.fn().mockImplementation((input: AgentRunInputLike) => {
+      started(input);
+      return new Promise(() => {});
+    });
+    ctx.providerRegistry = {
+      getDefault: vi.fn().mockReturnValue({
+        provider: {
+          name: 'hang-cli',
+          createExecutionStrategy: () => ({
+            type: 'cli' as const,
+            supportsSessionResumption: false as const,
+            run,
+          }),
+          prepareBackgroundInvocation: vi.fn(),
+          parseBackgroundResult: vi.fn(),
+          estimateContextUsage: vi.fn().mockReturnValue({ inputTokens: 0, metrics: {} }),
+        },
+        config: makeAgentRunnerProviderConfig(),
+      }),
+    } as any;
+    return { started: startedP, run };
+  }
+
+  type AgentRunInputLike = { abortSignal?: AbortSignal };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    ctx = makeMockContext();
+    (ctx.hostToolsBridge as any).abortRun = vi.fn();
+    (ctx as any).executionEnvManager = {
+      destroyCreatedByRun: vi.fn().mockResolvedValue(1),
+      forgetRun: vi.fn(),
+    };
+    runRegistry = new RunRegistry();
+    runner = new AgentRunner(ctx, { runRegistry });
+  });
+
+  it('registers a foreground run and unregisters it when the run ends', async () => {
+    const { started } = useHangingCliProvider();
+    const running = runner.run(makeQueueItem());
+    await started;
+    const runs = runRegistry.list();
+    expect(runs).toHaveLength(1);
+    expect(runs[0]).toMatchObject({ threadId: 'thread-001', queueItemId: 'qi-001', kind: 'foreground' });
+
+    runRegistry.abortRun(runs[0]!.runId, { kind: 'stopped', source: 'chat', requestedBy: 'u1' });
+    await running;
+    expect(runRegistry.list()).toHaveLength(0);
+  });
+
+  it('a stopped run is recorded as cancelled and returns ok so its queue item is not retried', async () => {
+    const { started } = useHangingCliProvider();
+    const running = runner.run(makeQueueItem());
+    const input = await started;
+    const [run] = runRegistry.list();
+
+    expect(runRegistry.abortRun(run!.runId, { kind: 'stopped', source: 'chat', requestedBy: 'u1' })).toBe(true);
+    const result = await running;
+
+    expect(result.isOk()).toBe(true);
+    expect(input.abortSignal?.aborted).toBe(true);
+    expect(ctx.repos.run.updateStatus).toHaveBeenCalledWith(
+      run!.runId,
+      'cancelled',
+      expect.objectContaining({ error: 'stopped via chat by u1' }),
+    );
+    expect(ctx.repos.run.updateStatus).not.toHaveBeenCalledWith(run!.runId, 'failed', expect.anything());
+    expect((ctx.hostToolsBridge as any).abortRun).toHaveBeenCalledWith(run!.runId);
+    expect((ctx as any).executionEnvManager.destroyCreatedByRun).toHaveBeenCalledWith(run!.runId);
+    expect(ctx.hostToolsBridge.unregisterRunAuthentication).toHaveBeenCalledWith(run!.runId);
+  });
+
+  it('a stop requested before the provider starts never starts the provider', async () => {
+    const { run } = useHangingCliProvider();
+    // Abort as soon as the run registers (still assembling context).
+    const originalRegister = runRegistry.register.bind(runRegistry);
+    runRegistry.register = (info) => {
+      const registration = originalRegister(info);
+      runRegistry.abortRun(info.runId, { kind: 'stopped', source: 'cli', requestedBy: 'talonctl' });
+      return registration;
+    };
+
+    const result = await runner.run(makeQueueItem());
+    expect(result.isOk()).toBe(true);
+    expect(run).not.toHaveBeenCalled();
+    expect(ctx.repos.run.updateStatus).toHaveBeenCalledWith(
+      expect.any(String),
+      'cancelled',
+      expect.objectContaining({ error: 'stopped via cli by talonctl' }),
+    );
+  });
+
+  it('passes an abort signal that fires on timeout too', async () => {
+    runner = new AgentRunner(ctx, { runRegistry, queryTimeoutMs: 20 });
+    const { started } = useHangingCliProvider();
+    const running = runner.run(makeQueueItem());
+    const input = await started;
+    const result = await running;
+    expect(result.isErr()).toBe(true);
+    expect(input.abortSignal?.aborted).toBe(true);
+    expect(ctx.repos.run.updateStatus).toHaveBeenCalledWith(expect.any(String), 'failed', expect.anything());
   });
 });

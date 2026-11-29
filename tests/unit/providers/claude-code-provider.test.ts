@@ -397,6 +397,43 @@ describe('ClaudeCodeProvider', () => {
     }
   });
 
+  it('aborts the SDK query when the run abort signal fires', async () => {
+    let capturedController: AbortController | undefined;
+    const queryMock = vi.fn((args: { options: { abortController?: AbortController } }) => {
+      capturedController = args.options.abortController;
+      return (async function* () {
+        yield { type: 'assistant', message: { content: [{ type: 'text', text: 'working' }] } };
+        yield { type: 'result', result: 'done', usage: {}, is_error: false };
+      })();
+    });
+    vi.doMock('@anthropic-ai/claude-agent-sdk', () => ({ query: queryMock }));
+
+    try {
+      const runAbort = new AbortController();
+      const strategy = provider.createExecutionStrategy();
+      const iterator = strategy
+        .run({
+          prompt: 'long task',
+          systemPrompt: '',
+          model: 'claude-test',
+          mcpServers: {},
+          cwd: '/tmp',
+          maxTurns: 1,
+          timeoutMs: 30_000,
+          abortSignal: runAbort.signal,
+        })
+        [Symbol.asyncIterator]();
+      await iterator.next();
+      expect(capturedController).toBeInstanceOf(AbortController);
+      expect(capturedController!.signal.aborted).toBe(false);
+      runAbort.abort();
+      expect(capturedController!.signal.aborted).toBe(true);
+      await iterator.return?.(undefined);
+    } finally {
+      vi.doUnmock('@anthropic-ai/claude-agent-sdk');
+    }
+  });
+
   it('parseBackgroundResult with timedOut:true preserves the flag and surfaces stderr', () => {
     const result = provider.parseBackgroundResult({
       stdout: '',

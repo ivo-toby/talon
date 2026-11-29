@@ -686,3 +686,65 @@ describe('MessagePipeline', () => {
     });
   });
 });
+
+// ---------------------------------------------------------------------------
+// Inbound commands (`/stop`) — issue #348
+// ---------------------------------------------------------------------------
+
+describe('MessagePipeline inbound commands', () => {
+  function makeCommandPipeline(handle: ReturnType<typeof vi.fn>) {
+    const mocks = makeMocks();
+    const pipeline = new MessagePipeline(
+      mocks.messageRepo,
+      mocks.threadRepo,
+      mocks.channelRepo,
+      mocks.queueManager,
+      mocks.router,
+      mocks.auditLogger,
+      silentLogger(),
+      null,
+      null,
+      { handle } as unknown as import('../../../src/pipeline/inbound-commands.js').InboundCommandHandler,
+    );
+    vi.mocked(mocks.channelRepo.findByName).mockReturnValue(ok(makeChannelRow()));
+    return { mocks, pipeline };
+  }
+
+  it('a handled command is never persisted, queued, or given a thread', async () => {
+    const handle = vi.fn().mockResolvedValue('handled');
+    const { mocks, pipeline } = makeCommandPipeline(handle);
+    vi.mocked(mocks.threadRepo.findByExternalId).mockReturnValue(ok(null));
+
+    const result = await pipeline.handleInboundEvent(makeEvent({ content: '/stop' }));
+
+    expect(result._unsafeUnwrap()).toBe('command');
+    expect(handle).toHaveBeenCalledWith(
+      expect.objectContaining({ channelId: makeChannelRow().id, threadId: null }),
+    );
+    expect(mocks.threadRepo.insert).not.toHaveBeenCalled();
+    expect(mocks.messageRepo.insert).not.toHaveBeenCalled();
+    expect(mocks.queueManager.enqueue).not.toHaveBeenCalled();
+  });
+
+  it('passes the existing thread ID to the handler', async () => {
+    const handle = vi.fn().mockResolvedValue('handled');
+    const { mocks, pipeline } = makeCommandPipeline(handle);
+    vi.mocked(mocks.threadRepo.findByExternalId).mockReturnValue(ok(makeThreadRow()));
+
+    await pipeline.handleInboundEvent(makeEvent({ content: '/stop' }));
+    expect(handle).toHaveBeenCalledWith(expect.objectContaining({ threadId: makeThreadRow().id }));
+  });
+
+  it('a passed message continues through the normal path', async () => {
+    const handle = vi.fn().mockResolvedValue('pass');
+    const { mocks, pipeline } = makeCommandPipeline(handle);
+    vi.mocked(mocks.threadRepo.findByExternalId).mockReturnValue(ok(makeThreadRow()));
+    vi.mocked(mocks.messageRepo.insert).mockReturnValue(ok(makeMessageRow()));
+    vi.mocked(mocks.router.resolvePersona).mockReturnValue(ok('persona-uuid-1'));
+    vi.mocked(mocks.queueManager.enqueue).mockReturnValue(ok(makeQueueItem()));
+
+    const result = await pipeline.handleInboundEvent(makeEvent({ content: 'hello' }));
+    expect(result._unsafeUnwrap()).toBe('enqueued');
+    expect(mocks.queueManager.enqueue).toHaveBeenCalled();
+  });
+});

@@ -50,9 +50,17 @@ export interface NormalizedMessage {
  * - `'no_persona'` — no persona binding found for the channel+thread pair.
  * - `'ignored'`    — a reaction event that does not target a message Talon
  *                    sent (or a removed reaction); nothing was persisted.
+ * - `'command'`    — an inbound command (e.g. `/stop`) the pipeline answered
+ *                    itself; nothing was persisted or queued.
  * - `'error'`      — an unexpected error occurred (details in the Err wrapper).
  */
-export type PipelineResult = 'enqueued' | 'duplicate' | 'no_persona' | 'ignored' | 'error';
+export type PipelineResult =
+  | 'enqueued'
+  | 'duplicate'
+  | 'no_persona'
+  | 'ignored'
+  | 'command'
+  | 'error';
 
 // ---------------------------------------------------------------------------
 // PipelineStats

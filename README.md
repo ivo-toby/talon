@@ -84,6 +84,7 @@ integration, or automation is safe without your configuration and review.
 - **WhatsApp** — WhatsApp Web bridge via Baileys, supports dedicated number or self-chat mode
 - **Email** — IMAP polling + SMTP send (imapflow / nodemailer), thread tracking via References / In-Reply-To headers _(IMAP polling verified against a live KPN mailbox; SMTP send not yet verified live)_
 - **Browser voice** — Opt-in authenticated WebRTC sessions at `/voice/`, backed by the durable queue and configured persona policy
+- **Stop a running agent** — Send `/stop` (or `/cancel`) in the chat to abort the run that is working on your message, or use `talonctl run cancel`. See [Stopping a Run](#stopping-a-run)
 - **Replies, threads and reactions** — On Telegram and WhatsApp the agent sees which message a user replied to, can answer as a native reply, can react with an emoji instead of writing (👍 for "understood"), and is told when a user reacts to one of its messages. Telegram forum topics are separate conversations. See [Replies, Threads and Reactions](#replies-threads-and-reactions)
 
 ### Agent System
@@ -646,6 +647,21 @@ channels:
       botToken: ${SLACK_BOT_TOKEN}
       appToken: ${SLACK_APP_TOKEN}
 ```
+
+#### Stopping a Run
+
+Send `/stop` or `/cancel` in a conversation to abort the agent run that is working on it. The command works in every chat channel (Telegram, Slack, Discord, WhatsApp, email, terminal) and is answered by Talon itself:
+
+- It is handled before queueing, so it never waits behind the run it should stop, and it is never stored as a message or shown to the agent.
+- Only a sender who passes the chat's normal gates (`allowedChatIds`, allowed senders, group rules such as `requireMention`) can use it. In a Telegram group with `requireMention`, send `@YourBot /stop` or reply to one of the bot's messages with `/stop`; `/stop@OtherBot` is ignored.
+- Talon replies `Stopped.`, or `Nothing is running.` when no run is in flight.
+- The whole message must be the command. An email reply that quotes the previous mail is a normal message, and Slack's client may treat `/stop` as a slash command (start it with a space, or use the CLI).
+- The provider is stopped, not just ignored: the Claude SDK query is aborted, and CLI providers (Gemini CLI, Codex CLI, the openai-compatible wrapper) get SIGTERM and, after 5 s, SIGKILL. In-flight host-tool calls of the run stop waiting, and `execution_env` sandboxes the run created with `autoDestroy` are destroyed.
+- The run is recorded as `cancelled` and its queue item completes without a retry, so it does not come back after a restart.
+- Messages queued behind the run are kept and run next, in their normal order. A2A tasks the run delegated and background agents keep running; cancel those with `persona_task_cancel`, `talonctl a2a cancel` or `background_agent` `cancel`. Voice sessions end with their own lifecycle and are not stopped by `/stop`.
+- Every stop request is audit-logged as `run.cancel` (who, which channel, which run, and whether anything was running).
+
+From the host, `talonctl run list` shows the in-flight runs and `talonctl run cancel <run-id|thread-id>` stops one (see [Runs](#runs)).
 
 #### Replies, Threads and Reactions
 
@@ -2680,6 +2696,25 @@ npx talonctl doctor --config talond.yaml
 npx talonctl queue-purge
 npx talonctl queue-purge --statuses dead_letter,failed
 npx talonctl queue-purge --all
+```
+
+### Runs
+
+| Command               | Description                                                                         |
+| --------------------- | ----------------------------------------------------------------------------------- |
+| `run list`            | List the agent runs that are in flight right now                                    |
+| `run cancel <target>` | Stop a run by run ID, or the foreground run of a thread by thread ID (like `/stop`) |
+
+Both talk to the running daemon over IPC; there is no database fallback, because only the daemon can abort a run. A stopped run is recorded as `cancelled` and its queue item is not retried. Cancelling an A2A run by run ID cancels its A2A task (the delegating persona is woken, like `talonctl a2a cancel`). The command exits 1 when nothing was stopped.
+
+| Option             | Description                    | Default           |
+| ------------------ | ------------------------------ | ----------------- |
+| `--ipc-dir <path>` | Daemon IPC directory           | `data/ipc/daemon` |
+| `--timeout <ms>`   | How long to wait for the daemon | `5000`            |
+
+```bash
+npx talonctl run list
+npx talonctl run cancel 5f0c2a8e-2b1d-4a8e-9a55-0f4f3c1d2e77
 ```
 
 ### WhatsApp Authentication

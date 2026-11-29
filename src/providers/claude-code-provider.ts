@@ -211,6 +211,17 @@ export class ClaudeCodeProvider implements AgentProvider {
       options.resume = input.sessionId;
     }
 
+    // A stopped or timed-out run aborts the SDK query, which ends the Claude
+    // Code process and its tool calls.
+    const abortController = new AbortController();
+    const onAbort = (): void => abortController.abort();
+    if (input.abortSignal?.aborted) {
+      abortController.abort();
+    } else {
+      input.abortSignal?.addEventListener('abort', onAbort, { once: true });
+    }
+    options.abortController = abortController;
+
     const agentQuery = query({
       prompt: input.prompt,
       options: options,
@@ -311,6 +322,7 @@ export class ClaudeCodeProvider implements AgentProvider {
         }
       }
     } finally {
+      input.abortSignal?.removeEventListener('abort', onAbort);
       if (typeof agentQuery.return === 'function') {
         agentQuery.return(undefined).catch(() => {});
       }

@@ -76,6 +76,12 @@ import type { VoiceTelemetry } from '../voice/voice-telemetry.js';
 import { getVoiceNativeToolNames } from '../voice/voice-policy.js';
 import { a2aChainDisablesNativeTools } from '../a2a/a2a-native-tools.js';
 import { personaAllowsNativeTools } from '../personas/persona-native-tools.js';
+import {
+  RunRegistry,
+  RunStoppedError,
+  type RunAbortReason,
+  type RunRegistration,
+} from './run-registry.js';
 
 /** Default maximum time (ms) a provider query (SDK or CLI) may run before being aborted. */
 const DEFAULT_QUERY_TIMEOUT_MS = 10 * 60 * 1000; // 10 minutes
@@ -96,8 +102,11 @@ class AgentQueryAttemptError extends Error {
 export interface AgentRunnerOptions {
   queryTimeoutMs?: number;
   imageContextSource?: ImageContextSource;
-  /** Shared registry so aborts survive AgentRunner rebuilds on hot reload. */
-  a2aAborts?: Map<string, () => void>;
+  /**
+   * Shared registry of in-flight runs, so stop requests and A2A cancels
+   * survive AgentRunner rebuilds on hot reload.
+   */
+  runRegistry?: RunRegistry;
   voiceOutputSink?: VoiceOutputSink;
   voiceExecutionGate?: VoiceExecutionGate;
 }
@@ -120,12 +129,12 @@ export class AgentRunner {
    * (no live descriptors, no history projections).
    */
   private readonly imageContextSource?: ImageContextSource;
-  /** Abort callbacks for in-flight A2A runs, keyed by task ID. */
-  private readonly a2aAborts: Map<string, () => void>;
+  /** In-flight runs and their abort switches (`/stop`, A2A cancel). */
+  private readonly runRegistry: RunRegistry;
 
   constructor(ctx: DaemonContext, options?: AgentRunnerOptions) {
     this.ctx = ctx;
-    this.a2aAborts = options?.a2aAborts ?? new Map<string, () => void>();
+    this.runRegistry = options?.runRegistry ?? new RunRegistry();
     this.queryTimeoutMs = options?.queryTimeoutMs ?? DEFAULT_QUERY_TIMEOUT_MS;
     this.voiceOutputSink = options?.voiceOutputSink;
     this.voiceExecutionGate = options?.voiceExecutionGate;
@@ -634,6 +643,35 @@ export class AgentRunner {
       }
     }
 
+    // Register the run so it can be stopped (`/stop`, `talonctl run cancel`)
+    // or, for A2A, aborted when its task is canceled. Voice runs end with
+    // their voice session and are not registered.
+    const runRegistration: RunRegistration | null = isVoiceTask
+      ? null
+      : this.runRegistry.register({
+          runId,
+          threadId: item.threadId,
+          queueItemId: item.id,
+          personaId,
+          personaName,
+          provider: providerEntry.provider.name,
+          kind: isA2ATask ? 'a2a' : isScheduleTask ? 'schedule' : 'foreground',
+          a2aTaskId,
+          startedAt: now,
+        });
+    runRegistration?.signal.addEventListener(
+      'abort',
+      () => {
+        // In-flight host-tool calls of the run stop waiting right away.
+        this.ctx.hostToolsBridge.abortRun?.(runId);
+      },
+      { once: true },
+    );
+    const runStopReason = (): Extract<RunAbortReason, { kind: 'stopped' }> | null => {
+      const reason = runRegistration?.reason() ?? null;
+      return reason?.kind === 'stopped' ? reason : null;
+    };
+
     const content = isVoiceTask
       ? voiceRequest.context.text
       : typeof item.payload.content === 'string'
@@ -1079,6 +1117,9 @@ export class AgentRunner {
               usage: AgentUsage;
               lastStepUsage: AgentUsage | undefined;
             }> => {
+              // Stopped while the context was being assembled: never start
+              // the provider.
+              if (runStopReason()) throw new RunStoppedError();
               // ADR-0002: current-message Image descriptors are appended to
               // the LIVE prompt for every foreground provider, on every
               // provider attempt (retries rebuild the association from the
@@ -1373,7 +1414,12 @@ export class AgentRunner {
                     if (gateResult.isErr()) throw gateResult.error;
                   };
 
+                  // Per-attempt abort: fires on a stop request, an A2A cancel or
+                  // the query timeout, so the provider stops its work (SDK
+                  // abort, CLI child kill) instead of running on unobserved.
+                  const attemptAbort = new AbortController();
                   const queryInput = {
+                    abortSignal: attemptAbort.signal,
                     threadId: item.threadId,
                     prompt: livePrompt,
                     systemPrompt,
@@ -1595,19 +1641,36 @@ export class AgentRunner {
                   const timeoutPromise = new Promise<never>((_, reject) => {
                     timeoutId = setTimeout(() => {
                       queryCancelled = true;
+                      attemptAbort.abort();
                       reject(new Error(`Agent query timed out after ${queryTimeoutMs / 1000}s`));
                     }, queryTimeoutMs);
                   });
 
-                  // A2A cancellation: rejecting this promise aborts the in-flight
-                  // run through the same cleanup path as a timeout.
+                  // Stop request or A2A cancellation: rejecting this promise
+                  // aborts the in-flight run through the same cleanup path as
+                  // a timeout. An abort requested before this point (during
+                  // context assembly) rejects immediately.
                   let abortReject: ((reason: Error) => void) | undefined;
                   const abortPromise = new Promise<never>((_, reject) => {
                     abortReject = reject;
                   });
                   abortPromise.catch(() => {});
+                  const onRunAbort = (): void => {
+                    const reason = runRegistration?.reason();
+                    abortReject?.(
+                      reason?.kind === 'stopped'
+                        ? new RunStoppedError()
+                        : new Error('A2A task canceled'),
+                    );
+                  };
+                  if (runRegistration) {
+                    if (runRegistration.signal.aborted) {
+                      onRunAbort();
+                    } else {
+                      runRegistration.signal.addEventListener('abort', onRunAbort, { once: true });
+                    }
+                  }
                   if (isA2ATask && a2aTaskId) {
-                    this.a2aAborts.set(a2aTaskId, () => abortReject?.(new Error('A2A task canceled')));
                     const stateNow = this.ctx.repos.a2aTask.findById(a2aTaskId);
                     if (stateNow.isOk() && stateNow.value?.state === 'canceled') {
                       abortReject?.(new Error('A2A task canceled'));
@@ -1618,6 +1681,7 @@ export class AgentRunner {
                     await Promise.race([queryPromise, timeoutPromise, abortPromise]);
                   } catch (cause) {
                     queryCancelled = true;
+                    attemptAbort.abort();
                     // Abort the in-flight provider stream to prevent leaked work
                     if (activeIterator?.return) {
                       activeIterator.return(undefined).catch(() => {});
@@ -1641,7 +1705,7 @@ export class AgentRunner {
                     );
                   } finally {
                     clearTimeout(timeoutId!);
-                    if (isA2ATask && a2aTaskId) this.a2aAborts.delete(a2aTaskId);
+                    runRegistration?.signal.removeEventListener('abort', onRunAbort);
                   }
 
                   this.finishProviderToolObservations(
@@ -1705,6 +1769,7 @@ export class AgentRunner {
             } catch (cause) {
               if (
                 !isVoiceTask &&
+                runStopReason() === null &&
                 strategy.type === 'sdk' &&
                 this.shouldRetryFreshSession(cause)
               ) {
@@ -2081,6 +2146,17 @@ export class AgentRunner {
                 );
               }
             }
+            const stopReason = runStopReason();
+            if (stopReason) {
+              // A human stopped the run: record it as cancelled; the run
+              // returns ok below so its queue item completes, not retries.
+              this.ctx.repos.run.updateStatus(runId, 'cancelled', {
+                ended_at: Date.now(),
+                error: `stopped via ${stopReason.source} by ${stopReason.requestedBy}`,
+              });
+              runFinalized = true;
+              throw error;
+            }
             this.ctx.repos.run.updateStatus(runId, 'failed', {
               ended_at: Date.now(),
               error: isVoiceTask ? this.voiceErrorDetail(error) : error.message,
@@ -2102,6 +2178,25 @@ export class AgentRunner {
       return ok(undefined);
     } catch (cause) {
       const error = isVoiceTask ? this.toVoiceError(cause) : this.toError(cause);
+      const stopReason = runStopReason();
+      if (stopReason) {
+        if (!runFinalized) {
+          this.ctx.repos.run.updateStatus(runId, 'cancelled', {
+            ended_at: Date.now(),
+            error: `stopped via ${stopReason.source} by ${stopReason.requestedBy}`,
+          });
+        }
+        if (isA2ATask && a2aTaskId) {
+          // A stopped A2A run ends its task: it must not stay 'working'.
+          this.ctx.a2aTaskMapper?.cancelTask(a2aTaskId, 'run stopped', { wakeCaller: true });
+        }
+        await this.destroyStoppedRunEnvironments(runId);
+        this.ctx.logger.info(
+          { runId, threadId: item.threadId, source: stopReason.source },
+          'agent-runner: run stopped, queue item completes without retry',
+        );
+        return ok(undefined);
+      }
       if (!runFinalized) {
         this.ctx.repos.run.updateStatus(runId, 'failed', {
           ended_at: Date.now(),
@@ -2116,7 +2211,26 @@ export class AgentRunner {
       }
       return err(error);
     } finally {
+      runRegistration?.unregister();
+      this.ctx.executionEnvManager?.forgetRun(runId);
       this.ctx.hostToolsBridge.unregisterRunAuthentication?.(runId);
+    }
+  }
+
+  /** Destroys the autoDestroy execution environments a stopped run created. */
+  private async destroyStoppedRunEnvironments(runId: string): Promise<void> {
+    const manager = this.ctx.executionEnvManager;
+    if (!manager) return;
+    try {
+      const destroyed = await manager.destroyCreatedByRun(runId);
+      if (destroyed > 0) {
+        this.ctx.logger.info({ runId, destroyed }, 'agent-runner: destroyed execution environments of stopped run');
+      }
+    } catch (cause) {
+      this.ctx.logger.warn(
+        { runId, err: cause instanceof Error ? cause.message : String(cause) },
+        'agent-runner: failed to destroy execution environments of stopped run',
+      );
     }
   }
 
@@ -2441,10 +2555,7 @@ export class AgentRunner {
 
   /** Aborts the in-flight run of an A2A task (used when the task is canceled). */
   abortA2ATask(taskId: string): boolean {
-    const abort = this.a2aAborts.get(taskId);
-    if (!abort) return false;
-    abort();
-    return true;
+    return this.runRegistry.abortA2ATask(taskId);
   }
 
   private parseVoiceBackendRequest(item: QueueItem): VoiceBackendRequest | null {

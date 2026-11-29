@@ -43,6 +43,7 @@ import type {
   ImageIngestionService,
 } from '../images/image-ingestion.js';
 import type { NormalizedMessage, PipelineResult, PipelineStats } from './pipeline-types.js';
+import type { InboundCommandHandler } from './inbound-commands.js';
 import {
   prependReplyHeader,
   renderReactionContent,
@@ -91,6 +92,11 @@ export class MessagePipeline {
      * provider message IDs are recorded, and reaction events are ignored.
      */
     private readonly messageRefs: MessageRefRepository | null = null,
+    /**
+     * Inbound chat commands (`/stop`) answered before a message is persisted
+     * or queued. Optional: without it every message goes to the agent.
+     */
+    private readonly inboundCommands: InboundCommandHandler | null = null,
   ) {}
 
   /**
@@ -158,6 +164,22 @@ export class MessagePipeline {
             threadResult.error,
           ),
         );
+      }
+
+      // ------------------------------------------------------------------
+      // Step 2-pre: Inbound commands (`/stop`) are answered here and never
+      // persisted or queued, so they cannot wait behind the run they target.
+      // The connector's gates have already admitted the sender.
+      // ------------------------------------------------------------------
+      if (this.inboundCommands !== null) {
+        const outcome = await this.inboundCommands.handle({
+          event,
+          channelId,
+          threadId: threadResult.value?.id ?? null,
+        });
+        if (outcome === 'handled') {
+          return ok('command');
+        }
       }
 
       let threadId: string;

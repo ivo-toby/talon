@@ -136,6 +136,8 @@ If it doesn't work:
 journalctl --user -u talond -f
 ```
 
+**Stopping a run:** while the agent is working, `/stop` (or `/cancel`) in the same conversation aborts the run and Talon replies "Stopped." (or "Nothing is running."). Only senders who pass this channel's gates can use it. From the host: `npx talonctl run list` and `npx talonctl run cancel <run-id|thread-id>`.
+
 ## Troubleshooting
 
 | Problem | Fix |

@@ -51,6 +51,7 @@ import { moveContextCommand } from './commands/move-context.js';
 import { whatsappAuthCommand } from './commands/whatsapp-auth.js';
 import { setCapabilitiesCommand } from './commands/set-capabilities.js';
 import { a2aCancelCommand, a2aListCommand, a2aSendCommand } from './commands/a2a.js';
+import { runCancelCommand, runListCommand } from './commands/run.js';
 
 // Load .env before anything else so ${VAR} substitution works in config.
 const envPath = resolve(process.env.TALOND_ENV_FILE || '.env');
@@ -1061,5 +1062,37 @@ a2a
       });
     },
   );
+
+// ---------------------------------------------------------------------------
+// Run commands
+// ---------------------------------------------------------------------------
+
+const run = program
+  .command('run')
+  .description('In-flight agent runs of the running daemon (list, stop)');
+
+run
+  .command('list')
+  .description('List agent runs that are in flight right now')
+  .option('--ipc-dir <path>', 'IPC directory (overrides config default)')
+  .option('--timeout <ms>', 'Milliseconds to wait for the daemon', '5000')
+  .action(async (opts: { ipcDir?: string; timeout: string }) => {
+    await runListCommand({ ipcDir: opts.ipcDir, timeoutMs: parseInt(opts.timeout, 10) });
+  });
+
+run
+  .command('cancel <target>')
+  .description(
+    'Stop an in-flight run by run ID, or the foreground run of a thread by thread ID (like /stop in the chat)',
+  )
+  .option('--ipc-dir <path>', 'IPC directory (overrides config default)')
+  .option('--timeout <ms>', 'Milliseconds to wait for the daemon', '5000')
+  .action(async (target: string, opts: { ipcDir?: string; timeout: string }) => {
+    await runCancelCommand({
+      target,
+      ipcDir: opts.ipcDir,
+      timeoutMs: parseInt(opts.timeout, 10),
+    });
+  });
 
 program.parse();

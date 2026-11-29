@@ -147,6 +147,8 @@ If it doesn't work:
 journalctl --user -u talond -f
 ```
 
+**Stopping a run:** a reply whose whole body is `/stop` (or `/cancel`) aborts the run of that email thread and Talon replies "Stopped." (or "Nothing is running."). Most mail clients quote the previous mail below the reply, and a quoted body is a normal message, so turn quoting off for that reply, or stop the run from the host: `npx talonctl run list` and `npx talonctl run cancel <run-id|thread-id>`. Email is polled, so the stop arrives one poll interval late.
+
 ## Images (optional)
 
 Email image attachments are ingested automatically. To let the bound persona

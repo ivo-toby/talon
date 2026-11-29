@@ -26,6 +26,12 @@ export interface AgentRunInput {
   reasoningEffort?: ReasoningEffort;
   /** Disable provider-native shell and filesystem tools for OAuth-authenticated MCP runs. */
   disableNativeShellAndFilesystemTools?: boolean;
+  /**
+   * Fires when the run is stopped (`/stop`, `talonctl run cancel`, an A2A
+   * cancel) or timed out. Providers must stop their work: the SDK query is
+   * aborted, a CLI child process is killed.
+   */
+  abortSignal?: AbortSignal;
 }
 
 export interface AgentRunResult {

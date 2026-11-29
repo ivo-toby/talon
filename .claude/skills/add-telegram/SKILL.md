@@ -306,6 +306,8 @@ curl -s "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/getMe"
 journalctl --user -u talond -f
 ```
 
+**Stopping a run:** while the agent is working, `/stop` (or `/cancel`; in a group with `requireMention`, `@YourBotName /stop` or a reply to the bot) in the same conversation aborts the run and Talon replies "Stopped." (or "Nothing is running."). Only senders who pass this channel's gates can use it. From the host: `npx talonctl run list` and `npx talonctl run cancel <run-id|thread-id>`.
+
 ## Images (optional)
 
 Telegram photos and image-MIME documents are ingested automatically. To let the

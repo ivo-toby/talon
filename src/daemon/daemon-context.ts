@@ -9,6 +9,8 @@
  * access to shared daemon state.
  */
 
+import type { RunRegistry } from './run-registry.js';
+import type { RunStopService } from './run-stop.js';
 import type pino from 'pino';
 import type Database from 'better-sqlite3';
 import type { AgentRunnerProviderConfig, TalondConfig } from '../core/config/config-types.js';
@@ -140,6 +142,10 @@ export interface DaemonContext {
   readonly toolInstructions: Map<string, string>;
   readonly a2aServer: A2AServer | null;
   readonly a2aTaskMapper: A2ATaskMapper | null;
+  /** In-flight runs and their abort switches; shared across AgentRunner rebuilds. */
+  readonly runRegistry: RunRegistry;
+  /** Stops in-flight runs (`/stop`, `talonctl run cancel`). */
+  readonly runStopService: RunStopService;
   /** Optional browservoice runtime; absent when config.voice.enabled is false. */
   readonly voiceStore: DurableVoiceStore | null;
   readonly voicePolicy: VoicePolicy | null;
