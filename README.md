@@ -2990,8 +2990,11 @@ personas:
 > `nativeTools: true` to each persona that needs a host shell, and to every
 > persona that uses `codex-cli` (as `provider` or `backgroundProvider`):
 > codex cannot switch its tools off, so the daemon now refuses to start
-> without it. `talonctl doctor` and the `persona loaded` log line show which
-> personas have native tools on.
+> without it. The same applies when `backgroundAgent.defaultProvider` is
+> codex-cli and a persona with `subagent.background` would fall back to it:
+> give that persona a non-codex `backgroundProvider`, or `nativeTools: true`.
+> `talonctl doctor` and the `persona loaded` log line show which personas
+> have native tools on.
 
 With native tools off (the default), they are disabled for every run of
 the persona, both foreground and background. A background agent spawned by
@@ -3003,9 +3006,22 @@ false`, and so do background agents that run spawns. Unreadable delegation
 records fail closed. Provider web search/fetch, Talon host tools allowed by
 `capabilities`, and configured MCP servers remain available, so a
 locked-down persona can still be given exactly one folder through a
-filesystem MCP server. `codex-cli` cannot disable its built-in tools, so a
-persona that uses it (as `provider` or `backgroundProvider`) is rejected at
-config load unless it sets `nativeTools: true`.
+filesystem MCP server.
+
+`codex-cli` cannot disable its built-in tools, so a persona without
+`nativeTools: true` is rejected at config load when codex-cli would run it:
+
+| Where codex-cli comes from | Fix named in the error |
+|---|---|
+| The persona's `provider` (or `agentRunner.defaultProvider`) | Add `nativeTools: true`, or use another provider |
+| The persona's `backgroundProvider` | Add `nativeTools: true`, or use another provider |
+| The implicit background fallback, for personas with `subagent.background`: their own `provider` if it is enabled under `backgroundAgent.providers`, otherwise `backgroundAgent.defaultProvider` | Set a non-codex `backgroundProvider`, or add `nativeTools: true` |
+
+The error says whether native tools are off because the value is unset (the
+default) or because the persona sets `nativeTools: false`. Two cases can only
+fail at run time, with a message that also points at `nativeTools: true`: an
+agent that names codex-cli explicitly in `background_agent`, and a codex-cli
+persona that receives a task delegated by a persona without native tools.
 
 **openai-compatible environment.** The openai-compatible wrapper and its
 workspace shell are started with an allowlisted environment instead of the

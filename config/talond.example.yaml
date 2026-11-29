@@ -110,7 +110,9 @@ personas:
     # only for personas that need a host shell and talk to trusted users only.
     # When off, they stay off for background runs, background profiles this
     # persona delegates to, and personas it delegates to with persona_send.
-    # codex-cli cannot disable its native tools, so it requires nativeTools: true.
+    # codex-cli cannot disable its native tools, so it requires nativeTools: true
+    # (also when it is the background fallback of a persona with
+    # subagent.background; set a non-codex backgroundProvider to avoid that).
     nativeTools: false
     systemPromptFile: personas/assistant/system.md
     skills: []
