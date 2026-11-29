@@ -36,6 +36,7 @@ import { DaemonIpcServer } from '../ipc/daemon-ipc-server.js';
 import type { DaemonCommand, DaemonResponse } from '../ipc/daemon-ipc.js';
 import type { TalondConfig } from '../core/config/config-types.js';
 import { buildAgentCardRegistry } from '../a2a/persona-agent-card.js';
+import { A2ACompletionNotifier } from '../a2a/a2a-completion-notifier.js';
 import { ensureOwnerOnlyDir } from '../core/fs/private-paths.js';
 import { waitForCodexSandboxRunner } from '../subagents/codex-sandbox-runner-readiness.js';
 
@@ -59,7 +60,9 @@ export class TalondDaemon {
   private ipcServer: DaemonIpcServer | null = null;
   private watchdog: WatchdogNotifier | null = null;
   private mcpRegistry: McpRegistry | null = null;
+  private reloading = false;
   private a2aReaperTimer: ReturnType<typeof setInterval> | null = null;
+  private a2aNotifier: A2ACompletionNotifier | null = null;
   /** Abort registry shared across AgentRunner rebuilds (hot reload). */
   private readonly a2aAborts = new Map<string, () => void>();
 
@@ -264,6 +267,24 @@ export class TalondDaemon {
     this.a2aReaperTimer = setInterval(() => this.reapA2ATasks(), A2A_REAPER_INTERVAL_MS);
     this.a2aReaperTimer.unref();
 
+    // 4b. Deliver owed A2A completion notifications (ADR 0003). Owed rows are
+    // derived from task state, so a restart needs no recovery beyond ticking.
+    // Like the reaper it is not restarted on reload; the batch window is fixed
+    // until restart.
+    if (this.ctx.a2aTaskMapper) {
+      this.a2aNotifier = new A2ACompletionNotifier({
+        taskRepo: this.ctx.repos.a2aTask,
+        threadRepo: this.ctx.repos.thread,
+        channelRepo: this.ctx.repos.channel,
+        personaRepo: this.ctx.repos.persona,
+        queueManager: this.ctx.queueManager,
+        logger: this.logger,
+        batchWindowSeconds: this.ctx.config.a2a.notifyBatchWindowSeconds,
+        taskTtlMinutes: this.ctx.config.a2a.taskTtlMinutes,
+      });
+      this.a2aNotifier.start();
+    }
+
     // 5. Start queue processing.
     this.ctx.queueManager.startProcessing((item) => this.agentRunner!.run(item));
 
@@ -340,6 +361,10 @@ export class TalondDaemon {
     if (this.a2aReaperTimer !== null) {
       clearInterval(this.a2aReaperTimer);
       this.a2aReaperTimer = null;
+    }
+    if (this.a2aNotifier !== null) {
+      this.a2aNotifier.stop();
+      this.a2aNotifier = null;
     }
 
     if (this.watchdog !== null) {
@@ -565,6 +590,24 @@ export class TalondDaemon {
       );
     }
 
+    // Overlapping reloads interleave stopAll/unregister/register on the shared
+    // channel registry and orphan connectors that keep polling (Telegram 409s).
+    if (this.reloading) {
+      return err(new DaemonError('Reload already in progress'));
+    }
+    this.reloading = true;
+    try {
+      return await this.applyReload(configPath);
+    } finally {
+      this.reloading = false;
+    }
+  }
+
+  private async applyReload(configPath?: string): Promise<Result<void, DaemonError>> {
+    if (this.ctx === null) {
+      return err(new DaemonError('Cannot reload daemon without a context'));
+    }
+
     const effectivePath = configPath ?? this.ctx.configPath;
     if (effectivePath === null) {
       this.logger.info('daemon: reload requested but no configPath is known — skipping');
@@ -586,12 +629,14 @@ export class TalondDaemon {
     // coordinator, normalizer, retention timer and vision limits captured them
     // at bootstrap. Keep the running values so rebuilt connectors cannot select
     // or fetch under limits the coordinator would then reject.
-    // The script runtime is fixed for the life of the process too: the broker
-    // allowlist, the scripts root and the limits were captured at bootstrap.
+    // The script runtime and the outbound attachment policy are fixed for the
+    // life of the process too: the broker allowlist, the scripts root, the
+    // limits and the attachment roots were captured at bootstrap.
     const newConfig: TalondConfig = {
       ...configResult.value,
       images: oldConfig.images,
       scripts: oldConfig.scripts,
+      attachments: oldConfig.attachments,
     };
     if (JSON.stringify(oldConfig.scripts) !== JSON.stringify(configResult.value.scripts)) {
       this.logger.warn(
@@ -601,6 +646,11 @@ export class TalondDaemon {
     if (JSON.stringify(oldConfig.images) !== JSON.stringify(configResult.value.images)) {
       this.logger.warn(
         'daemon: reload — images config changed; restart required to apply (running limits kept)',
+      );
+    }
+    if (JSON.stringify(oldConfig.attachments) !== JSON.stringify(configResult.value.attachments)) {
+      this.logger.warn(
+        'daemon: reload — attachments config changed; restart required to apply (running roots and limits kept)',
       );
     }
 
@@ -670,6 +720,9 @@ export class TalondDaemon {
     }
     if (JSON.stringify(oldConfig.scheduler) !== JSON.stringify(newConfig.scheduler)) {
       this.logger.warn('daemon: reload — scheduler config changed; restart required to apply');
+    }
+    if (JSON.stringify(oldConfig.a2a) !== JSON.stringify(newConfig.a2a)) {
+      this.logger.warn('daemon: reload — a2a limits changed; restart required to apply');
     }
     if (
       JSON.stringify(oldConfig.subagentCli) !== JSON.stringify(newConfig.subagentCli) ||
@@ -982,7 +1035,8 @@ export class TalondDaemon {
             data: { taskId, found: false, canceled: false },
           };
         }
-        const cancelResult = mapper.cancelTask(taskId, reason);
+        // An operator cancel is not the caller: the delegator must learn of it.
+        const cancelResult = mapper.cancelTask(taskId, reason, { wakeCaller: true });
         if (cancelResult.isErr()) {
           return {
             id: responseId,

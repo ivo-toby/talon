@@ -127,6 +127,7 @@ import { ImageStore } from '../images/image-store.js';
 import { ImageIngestionCoordinator } from '../images/image-ingestion.js';
 import { ImageService } from '../images/image-service.js';
 import { ImageLifecycleManager } from '../images/image-lifecycle.js';
+import { personaAllowsNativeTools } from '../personas/persona-native-tools.js';
 import {
   buildScriptRuntime,
   createChannelSender,
@@ -870,7 +871,11 @@ export async function bootstrap(
       provenMcpServers.clear();
       for (const serverName of allowedMcpServerNames) provenMcpServers.add(serverName);
       const voiceTools = filterVoiceMcpTools(persona.resolvedCapabilities);
-      const nativeToolsDisabled = hasOAuthMcpAuth(personaRuntimeContext.mcpServers);
+      // Must match the runner's computation exactly: the voice gate compares
+      // this snapshot with the run's own tool list.
+      const nativeToolsDisabled =
+        !personaAllowsNativeTools(persona.config) ||
+        hasOAuthMcpAuth(personaRuntimeContext.mcpServers);
       return voicePolicy!.capture({
         generation: voiceGeneration.value,
         ownerId: owner.ownerId,

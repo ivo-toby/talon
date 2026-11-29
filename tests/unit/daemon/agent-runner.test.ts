@@ -467,6 +467,122 @@ describe('AgentRunner', () => {
       expect(mockQuery).toHaveBeenCalledOnce();
     });
 
+    it('disables provider-native tools by default when the persona does not set nativeTools', async () => {
+      await runner.run(makeQueueItem());
+
+      const options = mockQuery.mock.calls[0]![0].options as Record<string, unknown>;
+      expect(options.tools).toEqual(['WebSearch', 'WebFetch']);
+    });
+
+    it('keeps provider-native tools when the persona sets nativeTools: true', async () => {
+      vi.mocked(ctx.personaLoader.getByName).mockReturnValue(
+        ok({
+          config: {
+            model: 'claude-sonnet-4-20250514',
+            skills: [],
+            capabilities: { allow: [] },
+            nativeTools: true,
+          },
+          systemPromptContent: 'You are a trusted assistant.',
+          resolvedCapabilities: { allow: ['memory.access'], requireApproval: [] },
+        } as any),
+      );
+
+      await runner.run(makeQueueItem());
+
+      const options = mockQuery.mock.calls[0]![0].options as Record<string, unknown>;
+      expect(options).not.toHaveProperty('tools');
+    });
+
+    it('disables provider-native shell/filesystem tools when persona.nativeTools is false', async () => {
+      vi.mocked(ctx.personaLoader.getByName).mockReturnValue(
+        ok({
+          config: {
+            model: 'claude-sonnet-4-20250514',
+            skills: [],
+            capabilities: { allow: [] },
+            nativeTools: false,
+          },
+          systemPromptContent: 'You are a public bot.',
+          resolvedCapabilities: { allow: ['memory.access'], requireApproval: [] },
+        } as any),
+      );
+
+      const result = await runner.run(makeQueueItem());
+
+      expect(result.isOk()).toBe(true);
+      const options = mockQuery.mock.calls[0]![0].options as Record<string, unknown>;
+      expect(options.tools).toEqual(['WebSearch', 'WebFetch']);
+    });
+
+    describe('nativeTools across A2A delegation', () => {
+      const a2aItem = (): QueueItem =>
+        makeQueueItem({
+          type: 'collaboration',
+          payload: { personaId: 'persona-001', kind: 'a2a_task', taskId: 'task-b', content: 'Delegated work' },
+        });
+
+      function withPersonas(restricted: string[]): void {
+        const base = vi.mocked(ctx.personaLoader.getByName).getMockImplementation();
+        vi.mocked(ctx.personaLoader.getByName).mockImplementation((name: string) => {
+          const loaded = base ? base(name) : ok(undefined);
+          if (loaded.isErr() || !loaded.value) return loaded;
+          return ok({
+            ...loaded.value,
+            config: { ...loaded.value.config, nativeTools: !restricted.includes(name) },
+          } as any);
+        });
+      }
+
+      function withChain(rows: Record<string, { source_persona: string; parent_task_id: string | null }>): void {
+        (ctx.repos as any).a2aTask = makeA2ATaskRepoMock({
+          findById: vi.fn((id: string) =>
+            ok(rows[id] ? { id, state: 'submitted', target_persona: 'TestBot', ...rows[id] } : null),
+          ),
+        });
+      }
+
+      it('disables native tools when the delegating persona opted out', async () => {
+        vi.mocked(ctx.personaLoader.getByName).mockReturnValue(
+          ok({
+            config: { model: 'claude-sonnet-4-20250514', skills: [], capabilities: { allow: [] } },
+            systemPromptContent: 'Target.',
+            resolvedCapabilities: { allow: [], requireApproval: [] },
+          } as any),
+        );
+        withPersonas(['public-bot']);
+        withChain({ 'task-b': { source_persona: 'public-bot', parent_task_id: null } });
+
+        expect((await runner.run(a2aItem())).isOk()).toBe(true);
+
+        const options = mockQuery.mock.calls[0]![0].options as Record<string, unknown>;
+        expect(options.tools).toEqual(['WebSearch', 'WebFetch']);
+      });
+
+      it('disables native tools when an opted-out persona is further up the chain', async () => {
+        withPersonas(['public-bot']);
+        withChain({
+          'task-b': { source_persona: 'middle', parent_task_id: 'task-a' },
+          'task-a': { source_persona: 'public-bot', parent_task_id: null },
+        });
+
+        await runner.run(a2aItem());
+
+        const options = mockQuery.mock.calls[0]![0].options as Record<string, unknown>;
+        expect(options.tools).toEqual(['WebSearch', 'WebFetch']);
+      });
+
+      it('keeps native tools when every delegating persona allows them', async () => {
+        withPersonas([]);
+        withChain({ 'task-b': { source_persona: 'assistant', parent_task_id: null } });
+
+        await runner.run(a2aItem());
+
+        const options = mockQuery.mock.calls[0]![0].options as Record<string, unknown>;
+        expect(options).not.toHaveProperty('tools');
+      });
+    });
+
     it('stores session ID when result includes one', async () => {
       const item = makeQueueItem();
 
@@ -1994,7 +2110,7 @@ describe('AgentRunner', () => {
             'schedule_manage',
           ],
           allowedMcpServerNames: [],
-          nativeToolNames: ['WebFetch', 'WebSearch'],
+          nativeToolNames: [],
           requireApproval: false,
           loginRevision: 3,
           capturedAt: 100,
@@ -2041,8 +2157,8 @@ describe('AgentRunner', () => {
           providerName: 'claude-code',
           providerType: 'claude-code',
           modelName: 'claude-sonnet-4-20250514',
-          nativeToolsDisabled: false,
-          nativeToolNames: ['WebSearch', 'WebFetch'],
+          nativeToolsDisabled: true,
+          nativeToolNames: [],
         }),
       );
       expect(sink.executionStarted).toHaveBeenCalledWith(request.delegationId, expect.any(Number));
@@ -2053,7 +2169,7 @@ describe('AgentRunner', () => {
       };
       expect(queryCall.prompt).toBe(request.context.text);
       expect(queryCall.options.systemPrompt).toContain(request.context.text);
-      expect(queryCall.options.tools).toBeUndefined();
+      expect(queryCall.options.tools).toEqual(['WebSearch', 'WebFetch']);
       expect(queryCall.options.systemPrompt).toContain('Previous backend context.');
       expect(ctx.contextAssembler.assemble).toHaveBeenCalledWith('thread-001', 10, {
         excludeMessageId: undefined,
@@ -2712,6 +2828,50 @@ describe('AgentRunner', () => {
       );
       expect(ctx.repos.run.insert).not.toHaveBeenCalled();
       expect(ctx.repos.run.updateStatus).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('a2a completion notification items (ADR 0003)', () => {
+    // Seam: the real AgentRunner.run() with a mocked provider query. The item is
+    // exactly what A2ACompletionNotifier enqueues (type 'message', no messageId).
+    const NOTIFICATION =
+      '[Delegated task finished] 1 task you delegated has finished.\n' +
+      'Task t-1 (target: worker): completed\nResult: all good\n' +
+      'Use persona_task_status with a task ID to fetch the full result.';
+    const notificationItem = () =>
+      makeQueueItem({
+        type: 'message',
+        payload: {
+          personaId: 'persona-001',
+          kind: 'a2a_task_notification',
+          taskIds: ['t-1'],
+          content: NOTIFICATION,
+        },
+      });
+
+    it('runs the SOURCE persona with the notification text as the prompt and attaches no reply target', async () => {
+      const connector = ctx.channelRegistry.get('test-channel')!;
+
+      const result = await runner.run(notificationItem());
+
+      expect(result.isOk()).toBe(true);
+      // Source persona resolved from payload.personaId.
+      expect(ctx.repos.persona.findById).toHaveBeenCalledWith('persona-001');
+      expect(mockQuery).toHaveBeenCalledOnce();
+      const queryCall = mockQuery.mock.calls[0]![0] as { prompt: string };
+      expect(queryCall.prompt).toContain(NOTIFICATION);
+      // Ordinary foreground run: the reply is delivered to the thread's chat,
+      // with no explicit or implicit reply target (no messageId to reply to).
+      const sends = vi.mocked(connector.send).mock.calls;
+      expect(sends.length).toBeGreaterThan(0);
+      for (const call of sends) {
+        expect(JSON.stringify(call[1])).not.toContain('replyTo');
+        expect((call[1] as { replyTo?: unknown }).replyTo).toBeUndefined();
+      }
+      // Not an A2A task run: it is a normal run row for the thread.
+      expect(ctx.repos.run.insert).toHaveBeenCalledWith(
+        expect.objectContaining({ thread_id: 'thread-001', persona_id: 'persona-001' }),
+      );
     });
   });
 

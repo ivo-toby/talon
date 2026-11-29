@@ -424,6 +424,30 @@ const TOOLS = [
           description:
             'Optional explicit recipient on the target channel (e.g. Telegram chat_id or `<chat_id>:<topic_id>`, Slack channel id). Leave out to answer where the run or schedule belongs. Required only for CLI-created scheduled tasks that have no origin chat.',
         },
+        attachments: {
+          type: 'array' as const,
+          description:
+            'Optional files to attach (needs the channel.attach capability). Each item names an absolute host path; '
+            + 'by default only files in this thread\'s `artifacts/` directory (under your working directory) can be sent, plus any directories the operator allowed. '
+            + 'Write the file there first. Never pass file contents or base64. Images (PNG, JPEG, GIF, WebP) arrive as photos, everything else as a document; '
+            + 'the type is detected from the bytes. `content` may be empty when attachments are given. '
+            + 'If any item is refused (outside the allowed directories, too large, disallowed type, …) nothing is sent and the error lists each refusal with a code. '
+            + 'If the text is delivered but an attachment fails at the channel, the result lists which ones failed and the recipient is told.',
+          maxItems: 20,
+          items: {
+            type: 'object' as const,
+            properties: {
+              path: { type: 'string' as const, description: 'Absolute host path of the file.' },
+              filename: { type: 'string' as const, description: 'Optional filename the recipient sees; defaults to the file\'s own name.' },
+              mimeType: {
+                type: 'string' as const,
+                description: 'Optional; only used to pick a text subtype (e.g. text/csv). Binary types come from the file contents.',
+              },
+              caption: { type: 'string' as const, description: 'Optional caption shown with this attachment.' },
+            },
+            required: ['path'],
+          },
+        },
       },
       required: ['channelId', 'content'],
     },
@@ -501,6 +525,11 @@ const TOOLS = [
       'If the state is "timeout", the delegated task keeps running: fetch it later with persona_task_status, ' +
       'unless cancel_on_timeout was set, in which case it is canceled and the state is "canceled"; ' +
       'stop it yourself with persona_task_cancel. ' +
+      'Without await_reply you do not need to poll: when the task finishes (completed, failed or canceled by the system) ' +
+      'you are woken once with a message in this thread, batched with other tasks that finished around the same time, ' +
+      'and can fetch the full result with persona_task_status. Set notify to "none" to opt out. ' +
+      'Waking is only available to foreground runs: a delegated persona or background agent always gets notify "none" ' +
+      '(see notify_hint in the result) and must use await_reply or persona_task_status. ' +
       'A "failed" state is final (no automatic retry); you decide whether to resend.',
     inputSchema: {
       type: 'object' as const,
@@ -527,6 +556,12 @@ const TOOLS = [
           type: 'boolean' as const,
           description:
             'With await_reply: cancel the delegated task if the wait times out. Default: false (task keeps running and can be fetched via persona_task_status).',
+        },
+        notify: {
+          type: 'string' as const,
+          enum: ['wake', 'none'],
+          description:
+            'Whether to wake you with a message in this thread when the task finishes. Default: "wake" without await_reply, "none" with await_reply (a timed-out wait switches to "wake"). Only foreground runs can use "wake"; for other callers it is rejected and the default is "none".',
         },
       },
       required: ['target_persona', 'message'],
