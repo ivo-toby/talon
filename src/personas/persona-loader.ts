@@ -9,6 +9,7 @@
  *   5. Maintain an in-process cache for fast name-based lookups.
  */
 
+import { hasCapabilityPrefix } from '../tools/tool-filter.js';
 import { personaAllowsNativeTools } from './persona-native-tools.js';
 import { readFile, readdir } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -265,6 +266,15 @@ export class PersonaLoader {
         { persona: config.name },
         'persona has provider-native shell/filesystem tools on the host (nativeTools: true); only expose it to trusted users',
       );
+      if (hasCapabilityPrefix(resolvedCapabilities, 'channel.attach')) {
+        // The attachment path checks only limit which paths can be named;
+        // with a host shell the agent can copy any readable file into an
+        // allowed root first, so this persona can send any such file.
+        this.logger.warn(
+          { persona: config.name },
+          'persona combines channel.attach with nativeTools: true, so it can send any host file it can read as an attachment; only expose it to trusted users',
+        );
+      }
     }
 
     return ok(loadedPersona);

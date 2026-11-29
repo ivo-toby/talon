@@ -6,7 +6,15 @@ export interface SpritesClientAdapter {
     resourceLimits: ExecutionEnvResourceLimits;
     workingDirectory: string;
     metadata: Record<string, string>;
-  }): Promise<{ spriteId: string }>;
+  }): Promise<{
+    spriteId: string;
+    /**
+     * The working directory that exists in the new environment. Differs from
+     * the requested one when it could not be created there (the adapter then
+     * falls back to the environment user's home). Undefined when unknown.
+     */
+    workingDirectory?: string;
+  }>;
 
   exec(input: {
     spriteId: string;

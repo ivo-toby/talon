@@ -88,6 +88,91 @@ describe('SpritesClient adapter', () => {
     );
   });
 
+  describe('working directory on create', () => {
+    function config() {
+      return {
+        enabled: true,
+        token: 'sprites-token',
+        apiBaseUrl: 'https://api.sprites.dev',
+        workingDirectory: '/workspace',
+        createTimeoutMs: 60_000,
+        execTimeoutMs: 120_000,
+        autoDestroyOnCompletion: true,
+        resourceLimits: { cpus: 2, memoryMb: 4096, diskGb: 20 },
+      } as any;
+    }
+
+    function respondWith(stdout: string, exitCode = 0): void {
+      spawn.mockImplementation(() => {
+        const command = createMockCommand();
+        queueMicrotask(() => {
+          command.stdout.write(stdout);
+          command.stdout.end();
+          command.stderr.end();
+          command.emit('exit', exitCode);
+        });
+        return command;
+      });
+    }
+
+    it('creates the requested directory from / and reports it', async () => {
+      createSprite.mockResolvedValue({ name: 'sprite-123' });
+      respondWith('/workspace\n');
+
+      const result = await new SpritesClient(config()).create({
+        resourceLimits: { cpus: 2, memoryMb: 4096, diskGb: 20 },
+        workingDirectory: '/workspace',
+        metadata: {},
+      });
+
+      expect(result).toEqual({ spriteId: 'sprite-123', workingDirectory: '/workspace' });
+      const [shell, args, options] = spawn.mock.calls[0]!;
+      expect(shell).toBe('bash');
+      expect(args[1]).toContain(`d='/workspace'`);
+      expect(args[1]).toContain('mkdir -p "$d"');
+      expect(options).toMatchObject({ cwd: '/' });
+    });
+
+    it('reports the home fallback when the directory cannot be created', async () => {
+      createSprite.mockResolvedValue({ name: 'sprite-123' });
+      respondWith('/home/sprite\n');
+
+      const result = await new SpritesClient(config()).create({
+        resourceLimits: { cpus: 2, memoryMb: 4096, diskGb: 20 },
+        workingDirectory: '/workspace',
+        metadata: {},
+      });
+
+      expect(result.workingDirectory).toBe('/home/sprite');
+    });
+
+    it('still returns the sprite when the check fails', async () => {
+      createSprite.mockResolvedValue({ name: 'sprite-123' });
+      respondWith('', 1);
+
+      const result = await new SpritesClient(config()).create({
+        resourceLimits: { cpus: 2, memoryMb: 4096, diskGb: 20 },
+        workingDirectory: '/workspace',
+        metadata: {},
+      });
+
+      expect(result).toEqual({ spriteId: 'sprite-123' });
+    });
+
+    it('quotes a directory name with a single quote safely', async () => {
+      createSprite.mockResolvedValue({ name: 'sprite-123' });
+      respondWith("/srv/it's\n");
+
+      await new SpritesClient(config()).create({
+        resourceLimits: { cpus: 2, memoryMb: 4096, diskGb: 20 },
+        workingDirectory: "/srv/it's",
+        metadata: {},
+      });
+
+      expect(spawn.mock.calls[0]![1][1]).toContain(`d='/srv/it'\\''s'`);
+    });
+  });
+
   it('rejects baseSnapshot until Sprites supports create-from-snapshot', async () => {
     createSprite.mockResolvedValue({ name: 'sprite-123' });
 
@@ -420,13 +505,69 @@ describe('SpritesClient adapter', () => {
     ).rejects.toThrow(/checkpoint not found/i);
   });
 
+  it('downloads an existing file even though fs/list answers 2xx for it', async () => {
+    const fetchMock = vi.mocked(fetch);
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);
+    fetchMock.mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('/fs/read')) return new Response(png, { status: 200 });
+      return new Response(
+        JSON.stringify({
+          path: '/tmp/artifacts/chart.png',
+          count: 1,
+          entries: [{ name: 'chart.png', path: '/tmp/artifacts/chart.png', isDir: false, type: 'file', size: 7 }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    });
+
+    const client = new SpritesClient({
+      enabled: true,
+      token: 'sprites-token',
+      apiBaseUrl: 'https://api.sprites.dev',
+      workingDirectory: '/workspace',
+      createTimeoutMs: 60_000,
+      execTimeoutMs: 120_000,
+      autoDestroyOnCompletion: true,
+      resourceLimits: { cpus: 2, memoryMb: 4096, diskGb: 20 },
+    } as any);
+
+    const dir = await mkdtemp(join(tmpdir(), 'sprites-dl-'));
+    const destination = join(dir, 'artifacts', 'chart.png');
+    try {
+      const result = await client.download({
+        spriteId: 'sprite-123',
+        sourcePath: '/tmp/artifacts/chart.png',
+        destinationPath: destination,
+      });
+      expect(result.bytes).toBe(7);
+      const { readFile } = await import('node:fs/promises');
+      expect(new Uint8Array(await readFile(destination))).toEqual(png);
+      const readUrl = new URL(String(fetchMock.mock.calls[0]![0]));
+      expect(readUrl.pathname).toBe('/v1/sprites/sprite-123/fs/read');
+      expect(readUrl.searchParams.get('path')).toBe('chart.png');
+      expect(readUrl.searchParams.get('workingDir')).toBe('/tmp/artifacts');
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it('rejects directory downloads with a clear error', async () => {
     const fetchMock = vi.mocked(fetch);
-    fetchMock.mockResolvedValueOnce(
-      new Response('[]', {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      }),
+    fetchMock.mockImplementation(async (input) =>
+      String(input).includes('/fs/read')
+        ? new Response('{"error":"read /workspace/project: is a directory"}', { status: 500 })
+        : new Response(
+            JSON.stringify({
+              path: '/workspace/project',
+              count: 2,
+              entries: [
+                { name: 'a.txt', path: '/workspace/project/a.txt', isDir: false },
+                { name: 'src', path: '/workspace/project/src', isDir: true },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
     );
 
     const client = new SpritesClient({

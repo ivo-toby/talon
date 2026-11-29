@@ -37,6 +37,9 @@ import {
 } from './host-tools/image-lookup.js';
 import { ExecutionEnvHandler, type ExecutionEnvArgs } from './host-tools/execution-env.js';
 import { filterVoiceMcpTools, isToolAllowed, MCP_TO_INTERNAL } from './tool-filter.js';
+import type { OutboundAttachmentPolicy } from '../attachments/outbound-attachment-resolver.js';
+import { OutboundAttachmentsConfigSchema } from '../core/config/config-schema.js';
+import type { TalondConfig } from '../core/config/config-types.js';
 import { createDatabase } from '../core/database/connection.js';
 import type { ResolvedCapabilities } from '../personas/persona-types.js';
 import { formatMissingTalonSkillError } from '../skills/skill-runtime-text.js';
@@ -76,6 +79,10 @@ interface RegisteredBridgeAuth {
   bridgeSecret: string;
   threadId: string;
   personaId: string;
+  /** Server-resolved origin conversation of a schedule run. */
+  originThreadId?: string;
+  /** Whether the run executes a schedule. */
+  scheduleRun?: boolean;
   deniedToolNames: ReadonlySet<string>;
   voiceObservation?: VoiceObservationContext;
   trustedTraceparent?: string;
@@ -89,6 +96,30 @@ interface RegisteredBridgeAuth {
 export interface ImageLookupServices {
   images: ImageLookupAccess;
   findings: ImageLookupFindings;
+}
+
+/**
+ * The outbound attachment policy for channel.send: the configured roots and
+ * limits, with Talon's own data directory and config file always denied.
+ * Fixed for the process lifetime, like the `images` config.
+ */
+function buildOutboundAttachmentPolicy(ctx: DaemonContext): OutboundAttachmentPolicy {
+  // Defaults when the section is absent (hand-built configs in tests and tools).
+  const outbound =
+    (ctx.config.attachments as TalondConfig['attachments'] | undefined)?.outbound ??
+    OutboundAttachmentsConfigSchema.parse({});
+  return {
+    allowedRoots: outbound.allowedRoots,
+    deniedPaths: [
+      ...outbound.deniedPaths,
+      resolve(ctx.dataDir),
+      resolve(ctx.config.storage.path),
+      ...(ctx.configPath ? [resolve(ctx.configPath)] : []),
+    ],
+    maxBytes: outbound.maxBytes,
+    maxPerMessage: outbound.maxPerMessage,
+    allowedMimeTypes: outbound.allowedMimeTypes,
+  };
 }
 
 export class HostToolsBridge {
@@ -136,8 +167,17 @@ export class HostToolsBridge {
       channelRepository: ctx.repos.channel,
       messageRepository: ctx.repos.message,
       bindingRepository: ctx.repos.binding,
-      sessionTracker: ctx.sessionTracker,
       ...(ctx.repos.messageRef ? { messageRefRepository: ctx.repos.messageRef } : {}),
+      resolveCapabilities: (personaId): ResolvedCapabilities =>
+        this.resolvePersonaCapabilities(personaId),
+      attachmentPolicy: buildOutboundAttachmentPolicy(ctx),
+      ...((ctx.config.attachments as TalondConfig['attachments'] | undefined)?.outbound
+        .threadArtifacts ?? true
+        ? {
+            threadArtifactsDir: (threadId: string): string =>
+              ctx.threadWorkspace.getArtifactsDir(threadId),
+          }
+        : {}),
       logger: handlerLogger,
     });
 
@@ -162,7 +202,6 @@ export class HostToolsBridge {
       channelRepository: ctx.repos.channel,
       threadRepository: ctx.repos.thread,
       messageRepository: ctx.repos.message,
-      sessionTracker: ctx.sessionTracker,
       logger: handlerLogger,
     });
 
@@ -294,11 +333,21 @@ export class HostToolsBridge {
     voiceObservation?: VoiceObservationContext;
     /** Trusted parent span created by the server for this run. */
     traceparent?: string;
+    /**
+     * Origin conversation thread of a schedule run, resolved server-side
+     * (`resolveScheduleOriginThread`). Exposed to tools as
+     * `ToolExecutionContext.originThreadId`.
+     */
+    originThreadId?: string;
+    /** True for a schedule run; exposed as `ToolExecutionContext.scheduleRun`. */
+    scheduleRun?: boolean;
   }): void {
     this.bridgeAuthByRunId.set(input.runId, {
       bridgeSecret: input.bridgeSecret,
       threadId: input.threadId,
       personaId: input.personaId,
+      ...(input.originThreadId ? { originThreadId: input.originThreadId } : {}),
+      ...(input.scheduleRun ? { scheduleRun: true } : {}),
       deniedToolNames: new Set(
         (input.deniedToolNames ?? []).map((toolName) => TOOL_NAME_MAP[toolName] ?? toolName),
       ),
@@ -622,6 +671,12 @@ export class HostToolsBridge {
     }
 
     const suppliedContext = context as unknown as Record<string, unknown>;
+    if (
+      Object.prototype.hasOwnProperty.call(suppliedContext, 'originThreadId') ||
+      Object.prototype.hasOwnProperty.call(suppliedContext, 'scheduleRun')
+    ) {
+      return 'Origin thread context is server-owned';
+    }
     const forgedKeys = [
       'voiceObservation',
       'voiceRedaction',
@@ -642,10 +697,20 @@ export class HostToolsBridge {
 
   private getAuthenticatedContext(context: ToolExecutionContext): ToolExecutionContext {
     const registered = this.bridgeAuthByRunId.get(context.runId);
-    if (!registered?.voiceObservation) return context;
+    if (!registered) return context;
+    // Background tasks share the runId namespace with their own tasks, never
+    // with a registered run, so the origin applies to registered runs only.
+    const withOrigin: ToolExecutionContext = context.backgroundTaskId
+      ? context
+      : {
+          ...context,
+          ...(registered.originThreadId ? { originThreadId: registered.originThreadId } : {}),
+          ...(registered.scheduleRun ? { scheduleRun: true } : {}),
+        };
+    if (!registered.voiceObservation) return withOrigin;
 
     return {
-      ...context,
+      ...withOrigin,
       voiceObservation: registered.voiceObservation,
       traceparent: registered.trustedTraceparent,
     };

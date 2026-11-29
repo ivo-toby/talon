@@ -487,6 +487,7 @@ dataDir: data
 | `scheduler`            | Scheduler tick interval                                                       |
 | `auth`                 | `subscription` or `api_key` authentication mode                               |
 | `voice`                | Optional browser voice listener, authentication, live model, and lifecycle limits |
+| `attachments`          | Outbound attachments: allowed roots, denylist, size/count limits, allowed MIME types |
 | `subagentCli`          | Opt-in direct Claude Code adapter for bounded sub-agent generations             |
 | `subagentSandbox`      | Opt-in contained Codex runner (`codex-sandbox`) for bounded sub-agent generations |
 | `subagents`            | Per-sub-agent model failover chains overriding the manifest model             |
@@ -699,6 +700,28 @@ To acknowledge without sending text, the agent reacts and then makes its whole r
 - Only reactions on messages Talon sent are forwarded. Reactions on other people's messages, and on messages sent before the ledger existed, are ignored.
 - Removing a reaction is ignored.
 - Each forwarded reaction is one agent run, with the usual model cost.
+
+**Sending files.** With the `channel.attach` capability (in addition to `channel.send`), `channel_send` takes `attachments: [{ path, filename?, mimeType?, caption? }]`, so an agent can send a screenshot, chart, log or report as a native attachment. Supported on **Telegram** (photos via `sendPhoto`, other files via `sendDocument`, topics and replies included), **Slack** (Slack's external upload API into the channel or thread; the app needs the `files:write` scope) **Discord** (one message per file with the caption as text; the bot needs the Attach Files permission; 20 MB per file), **WhatsApp** Baileys and Business (JPEG/PNG up to 5 MB as images, other files as documents up to 100 MB; Business uploads to the Cloud API media endpoint first) and **email** (MIME attachments on the reply, captions listed under the body; if the server refuses the mail, the text goes alone). The terminal channel and browser voice refuse with `channel_unsupported`, and the agent falls back to describing the file.
+
+```yaml
+personas:
+  - name: tester
+    capabilities:
+      allow:
+        - channel.send:*
+        - channel.attach:*
+
+attachments:
+  outbound:
+    threadArtifacts: true          # default: the run's own <dataDir>/threads/<id>/artifacts/
+    allowedRoots: []               # extra absolute directories files may be sent from
+    deniedPaths: []                # extra absolute prefixes that are never sent
+    maxBytes: 20971520             # per file; each connector may cap lower (Telegram 50 MB)
+    maxPerMessage: 5
+    allowedMimeTypes: [image/png, image/jpeg, image/gif, image/webp, application/pdf, text/plain, text/csv, text/markdown, application/json]
+```
+
+The host checks every path, but what that protects depends on the persona. A persona without native tools (the default since `nativeTools` became opt-in) cannot create or copy files on the host, so it can only attach files that reach an allowed folder another way, such as an `execution_env` download into its thread folder, an MCP tool, or a folder you allowed. A persona with `nativeTools: true` has a shell and could copy any file it can read into `artifacts/` first, so for it the checks only stop direct references; Talon logs a warning at startup for every persona that combines `channel.attach` with `nativeTools: true`. Paths must be absolute and must lie inside an allowed root both before and after symlink resolution. System directories, key and credential files (`.ssh`, `.env`, `*.pem`, …) and Talon's own data directory and config are always refused; the exception is the run's own artifacts directory. The type is sniffed from the bytes, not taken from the extension. Any refused item (each with its own code, such as `outside_allowed_roots`, `symlink_escape`, `too_large` or `mime_not_allowed`) fails the whole call before anything is sent. If the text arrives but an upload fails at the channel, the human gets a short notice and the agent gets the per-file result. Delivered attachment messages enter the message ledger, so replies and reactions to them work. The stored message keeps only filename, type, size and hash. To answer with a file, the agent calls `channel_send` into the current conversation and then responds `NO_REPLY`; the final reply text itself never carries files. Changing `attachments` needs a restart; `talonctl reload` keeps the running values and logs a warning. Design: [docs/adr/0003-outbound-attachments.md](docs/adr/0003-outbound-attachments.md).
 
 **Telegram topics.** A message inside a topic (a forum supergroup topic, or a topic in a private chat with the bot) belongs to its own Talon thread, `<chat_id>:<topic_id>`. Each topic has its own conversation, session and memory, and answers go back into the topic. Messages outside a topic keep using the plain `chat_id` thread.
 
@@ -1149,6 +1172,7 @@ prompt a user or block execution.
 | ------------------------ | --------------------------------------------------------------------------- |
 | `channel.send:<channel>` | Send messages to a specific channel                                         |
 | `channel.react:*`        | React with an emoji to messages in the current conversation (Telegram, WhatsApp) |
+| `channel.attach:*`       | Attach files from `attachments.outbound` roots to `channel_send` (every channel except terminal); needs `channel.send` too |
 | `persona.send:*`         | Delegate to any persona, list personas, and fetch or cancel delegated tasks |
 | `persona.send:<persona>` | Delegate only to that persona (repeat the label for several); same list/status/cancel tools |
 | `schedule.manage`        | Create/modify/delete scheduled tasks                                        |
@@ -1804,6 +1828,18 @@ Agent run completes → selected trigger metric exceeds threshold?
 - **Awaited, not fire-and-forget** — rotation completes before the next queue item is processed, preventing race conditions.
 - **Prompt injection mitigation** — injected historical content is framed as "prior-conversation state" and replayed turns use bracketed state tags (`[previous turn, user]: …`) rather than `User:` / `Assistant:` role markers, so the main agent doesn't mistake historical context for live instructions. Recent Messages is scoped to turns AFTER the most recent rotation via `metadata.rotatedThroughTs`; pre-rotation turns are already compressed in the summary/observation.
 - **Bounded observation replay** — for the observational-memory path, the ContextAssembler replays observations up to a character budget (~20K) rather than concatenating the full log. This keeps prompt size flat over the thread's lifetime while preserving the newest state snapshot plus recent consolidated history.
+- **Scheduled messages keep the session** — when a scheduled task (or another conversation, or a background task) sends into a chat with `channel.send` or `channel.broadcast`, the chat's provider session is kept. The next resumed run in that chat is shown every message it missed, oldest first, ahead of the user's message:
+
+  ```
+  [You sent this message to this chat at 2026-11-28 08:00, from a scheduled task (id 4521)]
+  What's on your plate today?
+
+  [New message in this chat]
+  Mostly meetings
+  ```
+
+  "Missed" is worked out from the database (outbound rows from other threads' runs since the session's last completed run), so a daemon restart between the send and the reply loses nothing, and each message is shown once. A run that fails shows them again on the retry. At most 20 messages and 16,000 characters are shown; older ones are counted in an `[N earlier messages … are omitted]` line. Fresh sessions get the messages from Recent Messages instead. Voice, A2A and schedule runs never resume a session, so they are unaffected.
+- **Stateless providers observe on window overflow** — a provider without a provider-side session (openai-compatible without `sessionMode: previous_response_id`, Gemini CLI) rebuilds its context every run, so its prompt rarely reaches `thresholdRatio` and the usage trigger alone would leave everything between the last observation and the recent window unseen. With `summarizer: session-observer`, once `2 × recentMessageCount` messages are unobserved, the observer compresses all but the newest `recentMessageCount` and the observation boundary moves to the last observed message. These runs are shown up to `2 × recentMessageCount` recent messages, so every message is either in the observation log or shown verbatim. The observer runs roughly once per `recentMessageCount` messages; no session is rotated, no `continue` is queued, and a stale pre-roll tail is removed. The legacy `session-summarizer` re-summarizes the whole thread and does not do this; use `session-observer` for stateless providers.
 - **Durable completion state** — each observation persists `taskComplete` in metadata. When the observer flags the prior turn as complete, the assembler suppresses "Current task:" / "Next step:" hints so stale task pointers don't survive rotation and cause the agent to re-enter old work.
 
 **Files:** `src/daemon/context-roller.ts`, `src/daemon/context-assembler.ts`
@@ -2551,6 +2587,7 @@ If your upstream does not emit `prompt_tokens_details`, `cache_read_input_tokens
 | `add-schedule`    | Create a scheduled task for a persona |
 | `list-schedules`  | List all scheduled tasks              |
 | `remove-schedule` | Permanently delete a scheduled task   |
+| `set-schedule-origin` | Make an existing schedule serve a chat |
 
 **`add-schedule`** options:
 
@@ -2562,6 +2599,7 @@ If your upstream does not emit `prompt_tokens_details`, `cache_read_input_tokens
 | `--label <label>`      | Human-readable label (required)                                                                                                                       | —             |
 | `--prompt <prompt>`    | Inline prompt text. Mutually exclusive with `--prompt-file`.                                                                                          | —             |
 | `--prompt-file <name>` | Prompt file basename (without `.md`) under `personas/<persona>/prompts/`. Resolved by the scheduler at fire time. Mutually exclusive with `--prompt`. | —             |
+| `--origin <chatId>`    | Chat the schedule serves (Telegram `chat_id`, or `<chat_id>:<topic_id>` for a topic). The schedule then runs on the same dedicated thread as one created from that chat with `schedule_manage`: `channel_send` defaults to the chat, and memory tools reach it with `scope: "conversation"`. Without it, CLI schedules share one `schedule:<persona>:<channel>` thread and have no chat. | —             |
 | `--config <path>`      | Path to talond.yaml                                                                                                                                   | `talond.yaml` |
 
 Exactly one of `--prompt` or `--prompt-file` must be provided. `--prompt-file` is preferred for reusable, long-form prompts (e.g. `--prompt-file braintoss` resolves to `personas/<persona>/prompts/braintoss.md` at fire time).
@@ -2572,6 +2610,8 @@ Exactly one of `--prompt` or `--prompt-file` must be provided. `--prompt-file` i
 | ------------------ | ---------------------- | ------------- |
 | `--persona <name>` | Filter by persona name | all           |
 | `--config <path>`  | Path to talond.yaml    | `talond.yaml` |
+
+**`set-schedule-origin`** takes a positional `<schedule-id>` and a required `--origin <chatId>` (plus `--config`). It moves that one schedule onto the dedicated thread for its persona, channel and that chat, the thread `--origin` would have given it. Only the schedule moves: its memory items stay on the previous thread (it may be shared with other CLI schedules), and the command reports how many stay behind and warns when no conversation with that chat ID exists yet. Running it again is a no-op.
 
 **`remove-schedule`** takes a positional `<schedule-id>` argument:
 
@@ -3104,7 +3144,7 @@ Agents can query the database via the `db.query` tool, but are constrained by fi
 | ------------------------- | --------------------------------------------------------------------------- | ------------------------------------------------------------- |
 | 1. Regex pre-check        | Rejects non-SELECT statements and forbidden keywords (INSERT, DROP, etc.)   | Write operations via SQL                                      |
 | 2. Table whitelist        | Only 4 approved tables (`memory_items`, `schedules`, `messages`, `threads`) | Access to sensitive tables (personas, audit_log, queue_items) |
-| 3. Thread/persona scoping | Auto-injects `WHERE thread_id = ? AND persona_id = ?` clauses               | Cross-tenant data leakage between personas or threads         |
+| 3. Thread/persona scoping | Auto-injects `WHERE thread_id = ? AND persona_id = ?` clauses (a schedule run: its own thread and its same-persona origin chat) | Cross-tenant data leakage between personas or threads         |
 | 4. Row limit              | Hard cap at 1,000 rows per query                                            | Resource exhaustion via large result sets                     |
 | 5. Read-only connection   | Separate SQLite connection opened with `{ readonly: true }`                 | Any write operation, even if all other layers are bypassed    |
 
@@ -3225,7 +3265,11 @@ Scheduled executions are intentionally short-context, one-shot runs. They do not
 
 The dedicated thread records the origin chat's `external_id` in metadata (`kind: "schedule"`, `originExternalId: "<chat id>"`). Outbound delivery (`channel_send`, typing indicators) reads that field and routes messages back to the originating chat, so users still receive scheduled notifications on the channel they set the schedule up from.
 
+**Memory of the origin chat.** A scheduled run keeps its own state on its schedule thread: `memory_access` and the memory sub-agents work there by default, so heartbeat bookkeeping, dedup lists and last-run markers stay with the schedule. To work on the chat the schedule was created in — grooming its notes, a weekly review — a call passes `scope: "conversation"` to `memory_access`, or to `subagent_invoke` for `memory-groomer` and `memory-retriever`. That reaches the chat only when it is routed to the same persona (a thread-scoped binding decides; otherwise the channel default); otherwise the call fails with an explanation. `db_query` always reads both the schedule thread and that chat. The chat is resolved by the daemon for each run and is never taken from the agent. A schedule created from the CLI has no chat unless it was created with `--origin` or given one with `talonctl set-schedule-origin`. Run provenance (vision Findings, runs) and the prompt's isolation described above are unchanged.
+
 Scheduled tasks created from the CLI (`talonctl add-schedule`) have no `originExternalId` in their schedule-thread metadata, so `channel_send` cannot infer a recipient chat — the tool errors and points at the discovery/broadcast tools. Use `channel_list` to discover available chats, then `channel_send` with an explicit `externalChatId`, or use `channel_broadcast` to fan out to every chat the persona is bound to. Broadcasts skip channel-default bindings (those with `thread_id IS NULL`) with a warning in the `{ delivered, skipped, failed }` result summary.
+
+**Startup schedule migration.** On every boot the daemon heals schedules that predate dedicated schedule threads: a schedule still stored on a live chat thread is moved onto the dedicated thread for that chat, and an old dedicated thread missing its metadata gets it back. A thread whose external ID starts with `schedule:` is never treated as a chat, so a CLI schedule without an origin stays on its shared `schedule:<persona>:<channel>` thread untouched. An earlier version did treat those as chats and left threads whose `originExternalId` is itself a `schedule:…` ID (external ID `schedule:<persona>:<channel>:schedule:<persona>:<channel>`); such a schedule delivers nowhere and has no origin chat. The daemon does not guess the chat: it leaves the schedule, its thread and their memory items as they are and logs one `schedule-migration` warning per boot listing the affected `scheduleIds`. Fix each with `talonctl set-schedule-origin <id> --origin <chatId>` (`/chatid` in the chat shows the ID); the warning stops once no schedule points at such a thread.
 
 List / update / cancel / delete remain persona-scoped rather than thread-scoped, so schedules created from the live chat are still fully visible and editable from the live chat thread.
 
@@ -3314,7 +3358,7 @@ sprites:
 | `token`                   | —                         | Sprites.dev API token (required when enabled)                                     |
 | `apiBaseUrl`              | `https://api.sprites.dev` | API endpoint                                                                      |
 | `defaultBaseSnapshot`     | —                         | Reserved for future snapshot-based creation; currently unsupported by the runtime |
-| `workingDirectory`        | `/workspace`              | Default working directory inside the VM                                           |
+| `workingDirectory`        | `/workspace`              | Default working directory inside the VM. Created when the VM starts; if that is not allowed, Talon uses the VM user's home and logs a warning |
 | `createTimeoutMs`         | `60000`                   | Timeout for VM creation                                                           |
 | `execTimeoutMs`           | `1200000`                 | Default command execution timeout (20 min)                                        |
 | `autoDestroyOnCompletion` | `true`                    | Destroy VMs when the owning task finishes                                         |

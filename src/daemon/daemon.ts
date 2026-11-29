@@ -613,10 +613,21 @@ export class TalondDaemon {
     // coordinator, normalizer, retention timer and vision limits captured them
     // at bootstrap. Keep the running values so rebuilt connectors cannot select
     // or fetch under limits the coordinator would then reject.
-    const newConfig: TalondConfig = { ...configResult.value, images: oldConfig.images };
+    // Outbound attachment policy is likewise captured by the host-tools bridge
+    // at bootstrap, so the running roots and limits stay in force.
+    const newConfig: TalondConfig = {
+      ...configResult.value,
+      images: oldConfig.images,
+      attachments: oldConfig.attachments,
+    };
     if (JSON.stringify(oldConfig.images) !== JSON.stringify(configResult.value.images)) {
       this.logger.warn(
         'daemon: reload — images config changed; restart required to apply (running limits kept)',
+      );
+    }
+    if (JSON.stringify(oldConfig.attachments) !== JSON.stringify(configResult.value.attachments)) {
+      this.logger.warn(
+        'daemon: reload — attachments config changed; restart required to apply (running roots and limits kept)',
       );
     }
 
