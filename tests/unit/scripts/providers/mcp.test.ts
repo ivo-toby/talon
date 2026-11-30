@@ -1,7 +1,7 @@
 import pino, { type Logger } from 'pino';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { fileURLToPath } from 'node:url';
-import { createMcpProvider } from '../../../../src/scripts/providers/mcp.js';
+import { createMcpProvider, withoutStderr } from '../../../../src/scripts/providers/mcp.js';
 import type { McpClientLike, McpToolLike } from '../../../../src/scripts/providers/mcp.js';
 import type { RunProvider } from '../../../../src/scripts/types.js';
 import type { SerializableMcpServer } from '../../../../src/providers/openai-compatible/agent-cli/mcp-tool-limits.js';
@@ -386,5 +386,29 @@ describe('createMcpProvider list and inputSchema', () => {
     const provider = result._unsafeUnwrap();
     expect(provider.list()).toEqual([]);
     expect(provider.inputSchema('a.b')).toBeUndefined();
+  });
+});
+
+describe('withoutStderr', () => {
+  it('discards the stderr of stdio servers and leaves http servers alone', () => {
+    const http = { url: new URL('https://mcp.example.com') };
+    const out = withoutStderr({ local: { command: 'x', args: [] }, remote: http });
+    expect(out.local).toEqual({ command: 'x', args: [], stderr: 'ignore' });
+    expect(out.remote).toBe(http);
+  });
+
+  it('is applied to the servers that the client gets', async () => {
+    let seen: unknown;
+    await createMcpProvider({
+      servers: { local: stdio() },
+      toolClasses: {},
+      connectTimeoutMs: 1000,
+      logger: silent,
+      createClient: (servers) => {
+        seen = servers;
+        return { listToolsets: () => Promise.resolve({}), disconnect: () => Promise.resolve() };
+      },
+    });
+    expect((seen as Record<string, { stderr?: string }>).local.stderr).toBe('ignore');
   });
 });

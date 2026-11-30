@@ -91,6 +91,18 @@ async function disconnectBounded(
   }
 }
 
+/**
+ * A stdio server inherits the daemon's stderr by default, so its own logging
+ * (which can hold tool input or tokens) would land in the daemon log. Discard it.
+ */
+export function withoutStderr<T extends Record<string, object>>(servers: T): T {
+  const out: Record<string, object> = {};
+  for (const [name, server] of Object.entries(servers)) {
+    out[name] = 'command' in server ? { ...server, stderr: 'ignore' } : server;
+  }
+  return out as T;
+}
+
 function splitName(name: string): { server: string; tool: string } | undefined {
   const dot = name.indexOf('.');
   if (dot <= 0 || dot === name.length - 1) return undefined;
@@ -166,7 +178,9 @@ export async function createMcpProvider(
 
   let client: McpClientLike | undefined;
   try {
-    client = (options.createClient ?? defaultCreateClient)(toMastraMcpServers(servers));
+    client = (options.createClient ?? defaultCreateClient)(
+      withoutStderr(toMastraMcpServers(servers)),
+    );
     const listed = await withTimeout(client.listToolsets(), options.connectTimeoutMs);
     if (listed === 'timeout') {
       await disconnectBounded(client, Object.keys(servers), logger);

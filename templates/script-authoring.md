@@ -29,6 +29,7 @@ Use 3 to 20 files. Three are required: `script.ts`, `manifest.json` and `tests.j
   - `channels`: at most 5 channel names for `notify`. The `channelId` of `notify` must equal one of them. To find a name, call your own `channel_list` tool. The `channelName` of its result is the value for `channelId` in `talon.channel_send` and for `channels` here. You can also ask the user.
   - `dryRunInput`: required. The input of the dry run.
   - `liveInput`: optional. The input of a scheduled run. Default null.
+  - `network`: optional, `true` if the script uses `fetch`. Only live runs get network, so stub it out in unit cases and the dry run. Prefer a tool.
   - `inputSchema`: optional JSON Schema, at most 4000 characters. Keywords not allowed: `pattern`, `patternProperties`, `format`, `$ref`, `$defs`, `definitions`, `$dynamicRef`, `not`, `if`, `then`, `else`, `dependentSchemas`. At most 12 levels and 500 nodes. Without it a caller cannot pass an input. The script still gets `dryRunInput` in a dry run and `liveInput` (default null) in a live run. A run input is at most 8000 characters.
   - No other fields.
 - `tests.json`: required. `{ "cases": [...] }` with 1 to 20 cases with unique names. A case has `name`, `input`, `stubs`, `expect`.
@@ -46,6 +47,9 @@ Import from `talon`. Tool names are `<server>.<tool>`.
 - `notify(channelId, content, externalChatId?)` sends a message. It uses `talon.channel_send`, which you must list in `tools`. If it is missing, the call fails with `NOT_IN_MANIFEST`. `channelId` must be in `channels`. Content is 1 to 4000 characters.
 - `model.judge({ prompt: "triage", input, schema })` asks a model. `prompt` is a file name in `prompts/` without `.md`. `schema` has `type: "object"`, at most 16384 characters, and the same keyword rules as `inputSchema`. `input` is at most 200000 characters. List `model.judge` in `tools`.
 - A failed call throws `TalonToolError` with a `code`.
+
+## Results of server tools
+An MCP tool (not `talon.` or `model.`) returns its structured content as an object, or else `{ content: [{ type: "text", text }] }`: `JSON.parse` the text if it is JSON. Never guess fields; write stubs in the same shape. A write returns `{ dryRun: true }` in the dry run.
 
 ## Modes
 - Unit: runs each case of `tests.json`. No real tool runs. Each `stubs` key is a tool name. Its value is a list of answers, used in order. A call without a stub fails, also a call to `model.judge`. `expect` can hold `ok`, `result` and `writes`. `ok` defaults to true. `ok: false` means that the case must fail. `writes` is the exact ordered list of write calls.

@@ -679,6 +679,7 @@ scripts:
   maxCallsPerRun: 200       # 1-2000
   judgeTimeoutMs: 60000     # 1000-300000
   approvalTtlMinutes: 1440  # 5-10080
+  network: true             # approved live runs of a script with `network: true` get internet
   toolClasses: {}           # e.g. { "mailbox.send": write, "mailbox.list": read }
 
 # ---------------------------------------------------------------------------

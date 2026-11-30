@@ -3475,8 +3475,9 @@ Know these limits:
 
 - Each member of the chat that got the message can approve.
 - With `externalChatId`, a script can send to each chat of a channel that the manifest allows.
-- A persona whose agent has shell or file access to the host can change `data/scripts` or the database. Do not enable scripts for such a persona.
-- `readOnlyHint` comes from the MCP server. If the hint is wrong, a write tool runs in a dry run.
+- For a persona with `nativeTools: true`, the approval is not a security boundary: the agent can change the database and mark its own version approved. A changed script file is still refused by the hash check. Scripts work for such a persona and still save tokens, and Talon logs a warning at each start and reload.
+- A script with `network: true` can send data that it read to any internet host in a live run. The approval message says `Internet access: yes`; approve such a script only if you trust where its data goes.
+- `readOnlyHint` comes from the MCP server. If the hint is wrong, a write tool runs in a dry run. A tool without the hint counts as write and does not run in the dry run, so values that come from it are empty in the approval message. Set `scripts.toolClasses` only if you want such a tool to run in the dry run.
 - All personas share one read-only scripts mount. A script can read the script files of another persona.
 - The `inputSchema` limits the form of an input, not its meaning. If the schema has a free text field, the agent selects that text.
 - A voice session has no approval step. If a persona has a `script.run` label in `requireApproval`, the voice session does not get the `script_run` tool. If the label is only in `allow`, the voice session can start a script.
@@ -3502,7 +3503,9 @@ If the server marks an MCP tool with `readOnlyHint`, the tool is a read tool. If
 
 ### Where a script runs
 
-Script code never runs inside the Talon process. Each run gets a new Docker container with no network, a non-root user, a read-only root file system and no capabilities. The scripts root is mounted read-only. The script talks to Talon over standard input and standard output, and Talon removes the container after the run. The tool calls of one run can carry at most 8 MiB of input. A run that sends more ends with `CALL_LIMIT`. A `model.judge` reply longer than 262,144 characters is refused.
+Script code never runs inside the Talon process. Each run gets a new Docker container with a non-root user, a read-only root file system and no capabilities. The scripts root is mounted read-only. The script talks to Talon over standard input and standard output, and Talon removes the container after the run. The tool calls of one run can carry at most 8 MiB of input. A run that sends more ends with `CALL_LIMIT`. A `model.judge` reply longer than 262,144 characters is refused.
+
+Unit cases and the dry run have no network. A live run has the default Docker bridge network only when the approved manifest sets `network: true` and `scripts.network` is on (the default). Turn `scripts.network` off to keep every run offline. Logging of MCP servers that a run starts is discarded, so it does not reach the daemon log.
 
 Each container has the label `talon.broker=1`. When Talon stops, it revokes the active runs and waits at most 10 seconds for them. When Talon starts, it removes the containers with this label that mount the scripts root, because an earlier process left them behind. If Docker does not answer in 5 seconds, Talon logs a warning and starts without this cleanup. Talon never removes a container without this label.
 

@@ -111,6 +111,11 @@ export interface AuthoredManifest {
   liveInput?: unknown;
   /** JSON Schema of the input of a run. Absent: the script accepts no input. */
   inputSchema?: Record<string, unknown>;
+  /**
+   * The script needs internet access. Only approved live runs get it, and only
+   * when `scripts.network` is on; unit cases and the dry run never have network.
+   */
+  network?: boolean;
 }
 
 export type VersionState =

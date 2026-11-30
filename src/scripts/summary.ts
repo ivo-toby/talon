@@ -188,6 +188,7 @@ export interface ApprovalSummaryInput {
     dryRunInput: unknown;
     liveInput?: unknown;
     inputSchema?: Record<string, unknown>;
+    network?: boolean;
   };
   /** The class of a manifest tool, from the provider. `undefined` counts as `write`. */
   toolClass(name: string): ToolClass | undefined;
@@ -277,6 +278,9 @@ export function buildApprovalSummary(input: ApprovalSummaryInput): Result<string
   if (manifest.tools.includes(JUDGE)) {
     head.push('May use the model: yes');
   }
+  if (manifest.network === true) {
+    head.push('Internet access: yes (live runs only; the dry run had none)');
+  }
   if (manifest.channels.length > 0) {
     head.push(`Channels: ${channelList}`);
   }
@@ -306,6 +310,8 @@ export function buildApprovalSummary(input: ApprovalSummaryInput): Result<string
   } else {
     lines.push(`Would write (${writes.length}):`);
     writes.forEach((write, i) => lines.push(`${i + 1}. ${write}`));
+    // A skipped call returns nothing, so text built from its result is empty here.
+    lines.push('Skipped calls return no data in this dry run.');
   }
   // Final guard: no body line can look like a command line.
   const body = [...lines, ...closing]

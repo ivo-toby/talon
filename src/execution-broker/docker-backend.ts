@@ -202,14 +202,15 @@ export function createDockerBackend(
         );
       }
 
+      const network = spec.profile.network === true;
       const body = {
         Image: config.image,
         Cmd: [...FIXED_CMD],
         User: config.user,
-        NetworkDisabled: true,
+        NetworkDisabled: !network,
         Labels: { [BROKER_LABEL]: '1', [BROKER_PID_LABEL]: String(process.pid) },
         HostConfig: {
-          NetworkMode: 'none',
+          NetworkMode: network ? 'bridge' : 'none',
           ReadonlyRootfs: true,
           CapDrop: ['ALL'],
           SecurityOpt: ['no-new-privileges'],

@@ -652,6 +652,11 @@ export const ScriptsConfigSchema = z.object({
   maxCallsPerRun: z.number().int().min(1).max(2000).default(200),
   judgeTimeoutMs: z.number().int().min(1000).max(300_000).default(60_000),
   approvalTtlMinutes: z.number().int().min(5).max(10_080).default(1440),
+  /**
+   * Approved live runs of a script whose manifest sets `network: true` get the
+   * default Docker bridge network. Unit cases and dry runs never have network.
+   */
+  network: z.boolean().default(true),
   /** Overrides the read/write class of an MCP tool by its script name `<server>.<tool>`. */
   toolClasses: z.record(z.string(), z.enum(['read', 'write'])).default({}),
 });
