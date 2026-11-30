@@ -1631,6 +1631,16 @@ Overrides apply everywhere a sub-agent runs, including the context roller's summ
 
 Sub-agents with no entry in `subagents:` use their manifest model unchanged. All per-model fields except `provider` and `name` are optional.
 
+#### Long-running limits for slow local models
+
+Local models can spend many minutes on prompt evaluation or silent reasoning, and delegated tasks can run 30-60 minutes. Three limits matter:
+
+- **Host-tools MCP client timeout** — the internal `__talond_host_tools` server is given a client timeout derived from `PERSONA_TASK_WAIT_MAX_MS` (30 min) plus the transport grace and a 60 s margin (`HOST_TOOLS_MCP_CLIENT_TIMEOUT_MS` in `src/tools/tool-timeouts.ts`), so `persona_send` with `await_reply` and `persona_task_status` with `wait_ms` are no longer cut at Mastra's 60 s default. Applies to foreground runs and background-agent workers. Not configurable. Only the Mastra / OpenAI-compatible path has this client timeout to raise; Claude, Gemini CLI and Codex CLI runs keep the MCP tool-call limit of their own CLI.
+- `options.requestIdleTimeoutSeconds` (openai-compatible providers, default `1800`, `0` = no limit, max `86400`) — how long the wrapper waits for response headers or between streamed body chunks before the request fails. Replaces Node's 300 s undici defaults (`UND_ERR_HEADERS_TIMEOUT` / `UND_ERR_BODY_TIMEOUT`).
+- `options.commandTimeoutSeconds` (openai-compatible providers, default `30`, `1..86400`) — default timeout of the native `execute_command` tool. Agents can still pass `timeout` per call.
+
+The persona's `queryTimeoutMinutes` remains the outer bound for the whole run (the background-agent timeout for background workers). Provider `options` are read once at startup: after changing them, restart the daemon — `talonctl reload` keeps the running values and logs a warning.
+
 #### `providerOptions` — vendor knob passthrough
 
 `providerOptions` is a free-form record of fields forwarded verbatim to the AI SDK call (`generateText` / `generateObject`). Use it to pass vendor-specific knobs like sampling parameters or custom chat template arguments.

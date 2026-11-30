@@ -275,7 +275,11 @@ export const VoiceConfigSchema = z.object({
   allowedOrigins: z.array(z.string().url()).default([]),
   allowedToolNames: z.array(z.string().trim().min(1)).default([]),
   allowedMcpServerNames: z.array(z.string().trim().min(1)).default([]),
-  maxSessionLifetimeMs: z.number().int().min(1_000).default(15 * 60 * 1000),
+  maxSessionLifetimeMs: z
+    .number()
+    .int()
+    .min(1_000)
+    .default(15 * 60 * 1000),
   maxContextChars: z.number().int().min(256).max(256_000).default(32_000),
   maxConcurrentSessions: z.number().int().min(1).default(1),
   maxSessionCreations: z.number().int().min(1).default(5),
@@ -287,12 +291,38 @@ export const VoiceConfigSchema = z.object({
 // Providers
 // ---------------------------------------------------------------------------
 
+// Keep the bounds in sync with src/providers/openai-compatible/agent-cli/runtime-limits.ts
+// (standalone subprocess entrypoint, cannot import from src/core).
+const MAX_RUNTIME_LIMIT_SECONDS = 86_400;
+
+/** Validates the openai-compatible long-running limit options when present. */
+function validateRuntimeLimitOptions(options: Record<string, unknown>, ctx: z.RefinementCtx): void {
+  const check = (key: string, min: number, hint: string): void => {
+    const value = options[key];
+    if (value === undefined) return;
+    if (
+      typeof value !== 'number' ||
+      !Number.isInteger(value) ||
+      value < min ||
+      value > MAX_RUNTIME_LIMIT_SECONDS
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: [key],
+        message: `options.${key} must be an integer between ${min} and ${MAX_RUNTIME_LIMIT_SECONDS} seconds${hint}`,
+      });
+    }
+  };
+  check('requestIdleTimeoutSeconds', 0, ' (0 = no limit)');
+  check('commandTimeoutSeconds', 1, '');
+}
+
 export const ProviderConfigSchema = z.object({
   enabled: z.boolean().default(false),
   type: z.string().trim().min(1).optional(),
   command: z.string(),
   contextWindowTokens: z.number().int().min(1000).default(200_000),
-  options: z.record(z.string(), z.unknown()).optional(),
+  options: z.record(z.string(), z.unknown()).superRefine(validateRuntimeLimitOptions).optional(),
 });
 
 export const ContextManagementConfigSchema = z
@@ -716,7 +746,9 @@ export const TalondConfigSchema = z
     sprites: SpritesConfigSchema.default(() => SpritesConfigSchema.parse({})),
     langfuse: LangfuseConfigSchema.default(() => LangfuseConfigSchema.parse({})),
     subagentCli: SubAgentCliConfigSchema.default(() => SubAgentCliConfigSchema.parse({})),
-    subagentSandbox: SubAgentSandboxConfigSchema.default(() => SubAgentSandboxConfigSchema.parse({})),
+    subagentSandbox: SubAgentSandboxConfigSchema.default(() =>
+      SubAgentSandboxConfigSchema.parse({}),
+    ),
     subagents: SubAgentsConfigSchema.default({}),
     a2a: A2AConfigSchema.default(() => A2AConfigSchema.parse({})),
     images: ImagesConfigSchema.default(() => ImagesConfigSchema.parse({})),

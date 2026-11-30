@@ -34,6 +34,11 @@ import {
 } from './mcp-tool-limits.js';
 import { runResponsesLoop } from './responses-api.js';
 import { buildSandboxEnv } from './safe-env.js';
+import {
+  installIdleTimeoutDispatcher,
+  resolveCommandTimeoutMs,
+  resolveRequestIdleTimeoutMs,
+} from './runtime-limits.js';
 
 const DEFAULT_MAX_STEPS = 1000;
 type OpenAiCompatibleApiMode = 'chat-completions' | 'responses';
@@ -84,6 +89,10 @@ interface WrapperInput {
    * still apply). Defaults to DEFAULT_TOOL_OUTPUT_CAP when omitted.
    */
   toolOutputCap?: number;
+  /** Idle limit (s) for response headers / body chunks; 0 = no limit. Default 1800. */
+  requestIdleTimeoutSeconds?: number;
+  /** Default `execute_command` timeout (s). Default 30; agents may still pass `timeout`. */
+  commandTimeoutSeconds?: number;
 }
 
 type ProviderOptionsPayload = Record<string, JSONObject>;
@@ -187,6 +196,7 @@ async function main(): Promise<void> {
   try {
     const input = parseInput(await readInputLine());
     installStreamOptionsInterceptor(input.baseUrl);
+    installIdleTimeoutDispatcher(resolveRequestIdleTimeoutMs(input.requestIdleTimeoutSeconds));
 
     // These tools run with host authority (uncontained filesystem, local shell).
     // Disabled when the persona sets nativeTools: false or OAuth MCP is mounted.
@@ -214,6 +224,7 @@ async function main(): Promise<void> {
           workingDirectory: input.cwd,
           // Allowlisted only — never hand the model-driven shell the full env.
           env: buildSandboxEnv(process.env),
+          timeout: resolveCommandTimeoutMs(input.commandTimeoutSeconds),
         }),
         tools: workspaceToolsConfig,
       });
@@ -658,6 +669,12 @@ function parseInput(raw: string): WrapperInput {
       : {}),
     ...(typeof parsed.maxSteps === 'number' ? { maxSteps: parsed.maxSteps } : {}),
     ...(typeof parsed.toolOutputCap === 'number' ? { toolOutputCap: parsed.toolOutputCap } : {}),
+    ...(typeof parsed.requestIdleTimeoutSeconds === 'number'
+      ? { requestIdleTimeoutSeconds: parsed.requestIdleTimeoutSeconds }
+      : {}),
+    ...(typeof parsed.commandTimeoutSeconds === 'number'
+      ? { commandTimeoutSeconds: parsed.commandTimeoutSeconds }
+      : {}),
   };
 }
 
@@ -744,8 +761,8 @@ function isWrapperInput(value: unknown): value is WrapperInput {
   }
 
   if (
-    value.disableNativeShellAndFilesystemTools !== undefined
-    && typeof value.disableNativeShellAndFilesystemTools !== 'boolean'
+    value.disableNativeShellAndFilesystemTools !== undefined &&
+    typeof value.disableNativeShellAndFilesystemTools !== 'boolean'
   ) {
     return false;
   }

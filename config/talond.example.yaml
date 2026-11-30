@@ -253,6 +253,18 @@ agentRunner:
         # the wrapper itself) are passed. List extra variables the workspace
         # shell needs here — every listed value is readable by the model.
         # envPassthrough: [GH_TOKEN]
+        #
+        # Long-running limits for slow local models (wrapper process only;
+        # the persona's queryTimeoutMinutes stays the outer bound). Provider
+        # options need a daemon restart; `talonctl reload` does not apply them.
+        # requestIdleTimeoutSeconds: max silence waiting for response headers
+        # or between streamed chunks (undici headersTimeout/bodyTimeout).
+        # Default 1800; 0 = no limit; max 86400. Without it Node's 300 s
+        # default kills long prompt evaluation / silent reasoning.
+        requestIdleTimeoutSeconds: 1800
+        # commandTimeoutSeconds: default timeout of the native execute_command
+        # tool (default 30, 1..86400). Agents may still pass `timeout` per call.
+        commandTimeoutSeconds: 30
         # Per-MCP-server caps and timeouts live in skills/<skill>/mcp/<server>.json
         # (see README "Per-server MCP request timeout and tool-output cap");
         # they are not daemon-level settings. An explicit per-server value

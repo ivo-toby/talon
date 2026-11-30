@@ -238,6 +238,10 @@ For OpenAI-compatible — replace the `claude-code:` block under
         defaultModel: <model from step 1>
         providerId: <a short slot name, e.g. "groq" or "ollama">
         toolOutputCap: 4000
+        # slow local models: silence limit for a request (s, 0 = no limit)
+        # and default execute_command timeout (s)
+        requestIdleTimeoutSeconds: 1800
+        commandTimeoutSeconds: 30
 ```
 
 Apply the same change to `backgroundAgent.providers` (or set

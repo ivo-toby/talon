@@ -27,6 +27,7 @@ import {
   MCP_TO_INTERNAL,
 } from '../tools/tool-filter.js';
 import { resolveToolInstructions } from '../tools/tool-instructions.js';
+import { HOST_TOOLS_MCP_CLIENT_TIMEOUT_MS } from '../tools/tool-timeouts.js';
 import { buildPersonaRosterAppendix } from '../personas/persona-roster.js';
 import { hasOAuthMcpAuth, resolveMcpServers } from '../mcp/resolve-mcp-servers.js';
 import { buildPersonaRuntimeContext } from '../personas/persona-runtime-context.js';
@@ -1286,6 +1287,9 @@ export class AgentRunner {
                       args: [
                         join(import.meta.dirname, '../../dist/tools/host-tools-mcp-server.js'),
                       ],
+                      // Client-side MCP request timeout (honoured by Mastra-based
+                      // providers) must outlast the longest host-side wait.
+                      timeoutMs: HOST_TOOLS_MCP_CLIENT_TIMEOUT_MS,
                       env: {
                         [TALOND_BRIDGE_SECRET_ENV]: bridgeSecret,
                         TALOND_SOCKET: this.ctx.hostToolsBridge.path,
