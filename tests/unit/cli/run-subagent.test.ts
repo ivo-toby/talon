@@ -21,7 +21,8 @@ const resolveMock = vi.fn<
 >();
 
 // Mock the model resolver to avoid needing real API keys.
-vi.mock('../../../src/subagents/model-resolver.js', () => ({
+vi.mock('../../../src/subagents/model-resolver.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../src/subagents/model-resolver.js')>()),
   ModelResolver: class {
     async resolve(config: MockResolveInput) {
       return resolveMock(config);
