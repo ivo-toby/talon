@@ -357,6 +357,64 @@ describe('QueueRepository', () => {
       expect(repo.defer(id, 1)._unsafeUnwrap()).toBe(false);
     });
 
+    it('completeMessagesSentDuring drops only user messages enqueued while the run worked', async () => {
+      const add = (payload: Record<string, unknown>, type: 'message' | 'collaboration' = 'message'): string => {
+        const id = uuid();
+        repo.enqueue({ id, thread_id: threadId, message_id: null, type, payload: JSON.stringify(payload), max_attempts: 1 });
+        return id;
+      };
+      const before = add({ messageId: 'm-before' });
+      await new Promise((r) => setTimeout(r, 5));
+      const from = Date.now();
+      const during = add({ messageId: 'm-during' });
+      const notice = add({ kind: 'a2a_task_notification' });
+      const collab = add({ messageId: 'm-collab' }, 'collaboration');
+      const until = Date.now();
+      await new Promise((r) => setTimeout(r, 5));
+      const after = add({ messageId: 'm-after' });
+
+      const dropped = repo.completeMessagesSentDuring(threadId, from, until)._unsafeUnwrap();
+      expect(dropped).toEqual([during]);
+      expect(repo.findById(during)._unsafeUnwrap()).toMatchObject({ status: 'completed', error: 'stopped' });
+      for (const id of [before, notice, collab, after]) {
+        expect(repo.findById(id)._unsafeUnwrap()!.status).toBe('pending');
+      }
+    });
+
+    it('findOlderWaiting lists waiting non-collaboration items enqueued before the given one', async () => {
+      const add = (type: 'message' | 'collaboration'): string => {
+        const id = uuid();
+        repo.enqueue({ id, thread_id: threadId, message_id: null, type, payload: '{}', max_attempts: 1 });
+        return id;
+      };
+      const running = add('message');
+      repo.claimNext(threadId);
+      const photo = add('message');
+      const collab = add('collaboration');
+      await new Promise((r) => setTimeout(r, 5));
+      const text = add('message');
+      const older = repo.findOlderWaiting(threadId, text)._unsafeUnwrap();
+      expect(older).toContain(photo);
+      expect(older).not.toContain(running);
+      expect(older).not.toContain(collab);
+      expect(older).not.toContain(text);
+      expect(repo.findOlderWaiting(threadId, photo)._unsafeUnwrap()).not.toContain(text);
+    });
+
+    it('completeSteered completes only a pending item, so a steered message never runs twice', () => {
+      const pending = enqueue();
+      expect(repo.completeSteered(pending)._unsafeUnwrap()).toBe(true);
+      const row = repo.findById(pending)._unsafeUnwrap()!;
+      expect(row.status).toBe('completed');
+      expect(row.error).toBe('steered');
+      expect(repo.findPending()._unsafeUnwrap()).toHaveLength(0);
+
+      const claimed = enqueue();
+      repo.claimNext(threadId);
+      expect(repo.completeSteered(claimed)._unsafeUnwrap()).toBe(false);
+      expect(repo.findById(claimed)._unsafeUnwrap()!.status).not.toBe('completed');
+    });
+
     it('cancelPending completes pending and failed items only', () => {
       const pending = enqueue();
       expect(repo.cancelPending(pending)._unsafeUnwrap()).toBe(true);

@@ -6,6 +6,8 @@
  * reporting, and idempotency behaviours are verified.
  */
 
+import { RunRegistry } from '../../../src/daemon/run-registry.js';
+import { RunStopService } from '../../../src/daemon/run-stop.js';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ok, err } from 'neverthrow';
 import type pino from 'pino';
@@ -1030,6 +1032,78 @@ describe('TalondDaemon', () => {
   // -------------------------------------------------------------------------
   // a2a-cancel IPC command
   // -------------------------------------------------------------------------
+
+  describe('run-list and run-cancel IPC commands', () => {
+    const send = (command: 'run-list' | 'run-cancel', payload?: Record<string, unknown>) =>
+      (daemon as any).handleIpcCommand({
+        id: '22222222-2222-4222-8222-222222222222',
+        command,
+        ...(payload ? { payload } : {}),
+      }) as Promise<{ success: boolean; error?: string; data?: Record<string, unknown> }>;
+
+    function runInfo(overrides: Record<string, unknown> = {}) {
+      return {
+        runId: 'run-1',
+        threadId: 'thread-1',
+        queueItemId: 'qi-1',
+        personaId: 'p-1',
+        personaName: 'assistant',
+        provider: 'claude-code',
+        kind: 'foreground' as const,
+        a2aTaskId: null,
+        startedAt: 1,
+        ...overrides,
+      };
+    }
+
+    async function startWithRegistry() {
+      const runRegistry = new RunRegistry();
+      const runStopService = new RunStopService({
+        registry: runRegistry,
+        auditLogger: { logRunCancel: vi.fn() } as any,
+        logger: createSilentLogger(),
+        getA2ATaskMapper: () => null,
+      });
+      setupSuccessfulBootstrap({ runRegistry, runStopService } as any);
+      await daemon.start('/config.yaml');
+      return runRegistry;
+    }
+
+    it('run-list returns the in-flight runs', async () => {
+      const registry = await startWithRegistry();
+      registry.register(runInfo());
+      const response = await send('run-list');
+      expect(response.success).toBe(true);
+      expect(response.data?.runs).toEqual([runInfo()]);
+    });
+
+    it('run-cancel stops a run by run ID', async () => {
+      const registry = await startWithRegistry();
+      const registration = registry.register(runInfo());
+      const response = await send('run-cancel', { target: 'run-1' });
+      expect(response.data).toEqual({ target: 'run-1', matched: 'run', stoppedRunIds: ['run-1'] });
+      expect(registration.reason()).toMatchObject({ kind: 'stopped', source: 'cli', requestedBy: 'talonctl' });
+    });
+
+    it('run-cancel stops the foreground run of a thread by thread ID', async () => {
+      const registry = await startWithRegistry();
+      registry.register(runInfo());
+      const response = await send('run-cancel', { target: 'thread-1' });
+      expect(response.data).toEqual({ target: 'thread-1', matched: 'thread', stoppedRunIds: ['run-1'] });
+    });
+
+    it('run-cancel reports nothing to stop, and requires a target', async () => {
+      await startWithRegistry();
+      expect((await send('run-cancel', { target: 'nope' })).data).toEqual({
+        target: 'nope',
+        matched: 'none',
+        stoppedRunIds: [],
+      });
+      const missing = await send('run-cancel');
+      expect(missing.success).toBe(false);
+      expect(missing.error).toContain('payload.target');
+    });
+  });
 
   describe('a2a-cancel IPC command', () => {
     const command = (payload?: Record<string, unknown>) => ({

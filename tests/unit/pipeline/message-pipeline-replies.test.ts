@@ -35,7 +35,7 @@ describe('MessagePipeline — replies and reactions', () => {
   let pipeline: MessagePipeline;
   let keyCounter: number;
 
-  function buildPipeline(withRefs: boolean): MessagePipeline {
+  function buildPipeline(withRefs: boolean, steering: { offer: ReturnType<typeof vi.fn> } | null = null): MessagePipeline {
     return new MessagePipeline(
       messages,
       threads,
@@ -46,6 +46,8 @@ describe('MessagePipeline — replies and reactions', () => {
       pino({ level: 'silent' }),
       null,
       withRefs ? refs : null,
+      null,
+      steering as never,
     );
   }
 
@@ -342,6 +344,15 @@ describe('MessagePipeline — replies and reactions', () => {
         reaction: { targetMessageId, emoji },
       });
     }
+
+    it('never offers a reaction to a running run as steering', async () => {
+      seedOutbound(CHAT, '4521', 'Shall I book the 14:00 slot?');
+      const offer = vi.fn().mockReturnValue(true);
+      pipeline = buildPipeline(true, { offer });
+      const result = await pipeline.handleInboundEvent(reactionEvent('4521', '👍'));
+      expect(result._unsafeUnwrap()).toBe('enqueued');
+      expect(offer).not.toHaveBeenCalled();
+    });
 
     it("forwards a reaction on one of Talon's messages as a message on that thread", async () => {
       const threadId = seedOutbound(CHAT, '4521', 'Shall I book the 14:00 slot?');

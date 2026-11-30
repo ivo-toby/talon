@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { killChildOnAbort } from './abort-child.js';
 import { createHash, randomUUID } from 'node:crypto';
 import {
   copyFileSync,
@@ -375,7 +376,7 @@ export class CodexCliProvider implements AgentProvider {
       resultFiles,
     };
 
-    const stream = await this.streamInvocation(invocation);
+    const stream = await this.streamInvocation(invocation, input.abortSignal);
     let rawStdout = '';
     let lineBuffer = '';
     const parsedJsonl: CodexParsedOutput = {
@@ -885,7 +886,10 @@ export class CodexCliProvider implements AgentProvider {
     });
   }
 
-  private streamInvocation(invocation: PreparedProviderInvocation): Promise<{
+  private streamInvocation(
+    invocation: PreparedProviderInvocation,
+    abortSignal?: AbortSignal,
+  ): Promise<{
     stdout: AsyncIterable<string>;
     completed: Promise<{
       stderr: string;
@@ -908,6 +912,7 @@ export class CodexCliProvider implements AgentProvider {
       timedOut = true;
       child.kill();
     }, invocation.timeoutMs);
+    const detachAbort = killChildOnAbort(child, abortSignal);
 
     const completed = new Promise<{
       stderr: string;
@@ -917,6 +922,7 @@ export class CodexCliProvider implements AgentProvider {
       child.stderr.on('data', (chunk: Buffer) => stderrChunks.push(chunk));
       child.on('error', (cause) => {
         clearTimeout(timeout);
+        detachAbort();
         reject(
           new BackgroundAgentError(
             `Codex CLI: failed to run provider process: ${cause.message}`,
@@ -926,6 +932,7 @@ export class CodexCliProvider implements AgentProvider {
       });
       child.on('close', (exitCode) => {
         clearTimeout(timeout);
+        detachAbort();
         resolve({
           stderr: Buffer.concat(stderrChunks).toString('utf8'),
           exitCode,

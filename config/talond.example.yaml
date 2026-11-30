@@ -184,6 +184,10 @@ queue:
 
 agentRunner:
   defaultProvider: claude-code
+  # Hand a chat message that arrives while the agent is still working to the
+  # running run ("put 5 milk on the list… oh wait, make that 2"). Supported by
+  # claude-code and openai-compatible; other providers queue it. Default: true.
+  steering: true
   providers:
     claude-code:
       enabled: true

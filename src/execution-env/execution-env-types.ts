@@ -67,6 +67,11 @@ export interface CreateExecutionEnvironmentInput {
   threadId: string;
   personaId: string;
   ownerTaskId?: string | null;
+  /**
+   * Foreground run that created the environment. Kept in memory only, so a
+   * stopped run can destroy the `autoDestroy` environments it created.
+   */
+  createdByRunId?: string;
   workingDirectory?: string;
   baseSnapshot?: string;
   autoDestroy?: boolean;

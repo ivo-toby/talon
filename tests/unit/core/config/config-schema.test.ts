@@ -744,6 +744,7 @@ describe('AgentRunnerConfigSchema', () => {
     if (result.success) {
       expect(result.data).toEqual({
         defaultProvider: 'claude-code',
+        steering: true,
         providers: {
           'claude-code': {
             enabled: true,
@@ -1164,6 +1165,7 @@ describe('TalondConfigSchema', () => {
       expect(result.data.auth.mode).toBe('subscription');
       expect(result.data.agentRunner).toEqual({
         defaultProvider: 'claude-code',
+        steering: true,
         providers: {
           'claude-code': {
             enabled: true,

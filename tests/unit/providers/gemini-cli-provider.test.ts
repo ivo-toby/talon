@@ -20,6 +20,39 @@ describe('GeminiCliProvider', () => {
     cleanupPaths.length = 0;
   });
 
+  it('kills the CLI process when the run abort signal fires', async () => {
+    const { mkdtempSync, writeFileSync, chmodSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const dir = mkdtempSync(join(tmpdir(), 'talon-gemini-abort-'));
+    cleanupPaths.push(dir);
+    const script = join(dir, 'fake-gemini');
+    writeFileSync(script, '#!/bin/sh\nexec sleep 30\n');
+    chmodSync(script, 0o755);
+    const hanging = new GeminiCliProvider({
+      enabled: true,
+      command: script,
+      contextWindowTokens: 1_000_000,
+    });
+    const controller = new AbortController();
+    const started = Date.now();
+    const running = hanging.createExecutionStrategy().run({
+      threadId: 'thread-abort',
+      prompt: 'hang',
+      systemPrompt: '',
+      model: 'gemini-2.5-pro',
+      mcpServers: {},
+      cwd: dir,
+      maxTurns: 1,
+      timeoutMs: 60_000,
+      abortSignal: controller.signal,
+    });
+    setTimeout(() => controller.abort(), 100);
+    const result = await running;
+    expect(result.isError).toBe(true);
+    expect(Date.now() - started).toBeLessThan(5_000);
+  });
+
   it('creates a CLI execution strategy', () => {
     const strategy = provider.createExecutionStrategy();
 

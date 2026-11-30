@@ -8,12 +8,17 @@
  * The daemon orchestrator calls start methods after receiving the context.
  */
 
+import { RunRegistry } from './run-registry.js';
+import { RunStopService, StopCommandHandler } from './run-stop.js';
+import { RunSteeringService } from './run-steering.js';
+import { InboundCommandChain } from '../pipeline/inbound-commands.js';
 import { join, resolve } from 'node:path';
 import { createRequire } from 'node:module';
 import { ok, err, type Result } from 'neverthrow';
 import type pino from 'pino';
 
 import { loadConfig } from '../core/config/config-loader.js';
+import type { TalondConfig } from '../core/config/config-types.js';
 import { createDatabase } from '../core/database/connection.js';
 import { runMigrations } from '../core/database/migrations/runner.js';
 import { BaseRepository } from '../core/database/repositories/base-repository.js';
@@ -1243,6 +1248,37 @@ export async function bootstrap(
   // events admit durable Images; text-only events take the exact same path
   // as before.
   const router = new ChannelRouter(repos.binding, logger);
+  // In-flight runs and `/stop`: the registry outlives AgentRunner rebuilds,
+  // and the pipeline answers `/stop` before a message is queued.
+  const runRegistry = new RunRegistry();
+  const runStopService = new RunStopService({
+    registry: runRegistry,
+    auditLogger,
+    logger,
+    // Created below (step 16); only read when a stop request arrives.
+    getA2ATaskMapper: (): A2ATaskMapper | null => a2aTaskMapper,
+  });
+  let liveConfig = (): TalondConfig => config;
+  const runSteering = new RunSteeringService({
+    registry: runRegistry,
+    logger,
+    // Read per message from the live context once it exists (step 17), so a
+    // hot reload of agentRunner.steering applies.
+    isEnabled: (): boolean => liveConfig().agentRunner.steering !== false,
+    // A lookup failure (null) refuses steering; the message then just queues.
+    olderWaitingItems: (threadId: string, queueItemId: string): string[] | null => {
+      const result = repos.queue.findOlderWaiting(threadId, queueItemId);
+      if (result.isOk()) return result.value;
+      logger.warn(
+        { threadId, queueItemId, err: result.error.message },
+        'run-steering: queue lookup failed; message stays queued',
+      );
+      return null;
+    },
+  });
+  const inboundCommands = new InboundCommandChain([
+    new StopCommandHandler({ stopService: runStopService, channelRegistry, logger }),
+  ]);
   const messagePipeline = new MessagePipeline(
     repos.message,
     repos.thread,
@@ -1253,6 +1289,8 @@ export async function bootstrap(
     logger,
     imageIngestionCoordinator,
     repos.messageRef,
+    inboundCommands,
+    runSteering,
   );
 
   registerChannels(config, channelRegistry, {
@@ -1327,6 +1365,8 @@ export async function bootstrap(
     logger,
     a2aServer,
     a2aTaskMapper,
+    runRegistry,
+    runStopService,
     voiceStore,
     voicePolicy,
     voiceAuth,
@@ -1354,6 +1394,7 @@ export async function bootstrap(
   backgroundAgentManager?.setHostToolsBridge(hostToolsBridge);
   partialCtx.hostToolsBridge = hostToolsBridge;
   const ctx = partialCtx as DaemonContext;
+  liveConfig = (): TalondConfig => ctx.config;
   daemonContextRef.current = ctx;
 
   logger.info('bootstrap: context ready');

@@ -34,6 +34,7 @@
  * deferral take several real seconds.
  */
 
+import { RunRegistry } from '../../../src/daemon/run-registry.js';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import { join } from 'node:path';
@@ -396,10 +397,10 @@ function makeHarness(opts: HarnessOptions = {}) {
   } as unknown as DaemonContext;
 
   // Wiring identical to src/daemon/daemon.ts.
-  const a2aAborts = new Map<string, () => void>();
-  const runner = new AgentRunner(ctx, { a2aAborts });
+  const runRegistry = new RunRegistry();
+  const runner = new AgentRunner(ctx, { runRegistry });
   mapper.setAbortHook((taskId) => {
-    a2aAborts.get(taskId)?.();
+    runRegistry.abortA2ATask(taskId);
   });
 
   // Count how many times each queue item is handed to the runner (claims).
@@ -501,7 +502,7 @@ function makeHarness(opts: HarnessOptions = {}) {
     mapper,
     queueManager,
     runner,
-    a2aAborts,
+    runRegistry,
     threadId,
     personaIds,
     personaNameById,
@@ -865,7 +866,7 @@ describe('A2A delegation end-to-end (real queue + runner + mapper, fake provider
 
       const { taskId } = h.submit('beta', 'long job')._unsafeUnwrap();
       await waitFor(() => h.calls.beta.length === 1 && h.state(taskId) === 'working', 'in flight');
-      await waitFor(() => h.a2aAborts.has(taskId), 'abort hook registered by the runner');
+      await waitFor(() => h.runRegistry.hasA2ATask(taskId), 'abort hook registered by the runner');
       const itemId = h.task(taskId).queue_item_id!;
       const runId = h.task(taskId).run_id!;
 
@@ -877,7 +878,7 @@ describe('A2A delegation end-to-end (real queue + runner + mapper, fake provider
       expect(h.queueRow(itemId).attempts).toBe(0);
       expect(h.runRepo.findById(runId)._unsafeUnwrap()!.status).toBe('failed');
       expect(h.runRepo.findById(runId)._unsafeUnwrap()!.error).toContain('A2A task canceled');
-      expect(h.a2aAborts.has(taskId)).toBe(false);
+      expect(h.runRegistry.hasA2ATask(taskId)).toBe(false);
 
       // Provider eventually returns: result must be discarded.
       g.resolve();

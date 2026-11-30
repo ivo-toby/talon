@@ -3,6 +3,7 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
+import { killChildOnAbort } from './abort-child.js';
 import { err, ok, type Result } from 'neverthrow';
 import { BackgroundAgentError } from '../core/errors/error-types.js';
 import type { ProviderConfig } from '../core/config/config-types.js';
@@ -70,7 +71,7 @@ export class GeminiCliProvider implements AgentProvider {
 
         const invocation = invocationResult.value;
         try {
-          const raw = await this.executeInvocation(invocation);
+          const raw = await this.executeInvocation(invocation, input.abortSignal);
           const parsed = this.parseResult(raw, { failOnSuccessfulNonJson: true });
           return {
             output: parsed.output,
@@ -311,7 +312,10 @@ export class GeminiCliProvider implements AgentProvider {
     return undefined;
   }
 
-  private executeInvocation(invocation: PreparedProviderInvocation): Promise<{
+  private executeInvocation(
+    invocation: PreparedProviderInvocation,
+    abortSignal?: AbortSignal,
+  ): Promise<{
     stdout: string;
     stderr: string;
     exitCode: number | null;
@@ -334,6 +338,7 @@ export class GeminiCliProvider implements AgentProvider {
         timedOut = true;
         child.kill();
       }, invocation.timeoutMs);
+      const detachAbort = killChildOnAbort(child, abortSignal);
 
       child.stdout.on('data', (chunk: Buffer) => {
         stdoutChunks.push(chunk);
@@ -344,6 +349,7 @@ export class GeminiCliProvider implements AgentProvider {
 
       child.on('error', (cause) => {
         clearTimeout(timeout);
+        detachAbort();
         reject(
           new BackgroundAgentError(
             `Gemini CLI: failed to run provider process: ${cause.message}`,
@@ -354,6 +360,7 @@ export class GeminiCliProvider implements AgentProvider {
 
       child.on('close', (exitCode) => {
         clearTimeout(timeout);
+        detachAbort();
         resolve({
           stdout: Buffer.concat(stdoutChunks).toString('utf8'),
           stderr: Buffer.concat(stderrChunks).toString('utf8'),
