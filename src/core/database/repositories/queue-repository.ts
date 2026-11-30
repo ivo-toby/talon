@@ -295,13 +295,21 @@ export class QueueRepository extends BaseRepository {
 
   /**
    * `/stop` is a hard stop: completes the user messages of a thread that were
-   * enqueued while the stopped run was working (`created_at` in
-   * `[fromMs, untilMs]`) and still wait, so none of them runs afterwards.
-   * Only `message` items carrying a message ID qualify, which leaves system
-   * items alone (A2A and background-agent completion notices have none).
-   * Returns the completed item IDs.
+   * sent while the stopped run was working, so none of them runs afterwards.
+   *
+   * "Sent" is the inbound `messages` row's `created_at` (stamped on arrival,
+   * before image processing), not the queue item's, and both bounds come from
+   * the same repository clock: `afterMs` is the run's own `created_at`
+   * (exclusive), `untilMs` the newest inbound message at the time of the stop
+   * (inclusive). Only `message` items whose `payload.messageId` names such a
+   * row qualify, which leaves system items alone (A2A and background-agent
+   * completion notices carry no message ID).
    */
-  completeMessagesSentDuring(threadId: string, fromMs: number, untilMs: number): Result<string[], DbError> {
+  completeMessagesSentDuring(
+    threadId: string,
+    afterMs: number,
+    untilMs: number,
+  ): Result<Array<{ id: string; messageId: string }>, DbError> {
     try {
       const rows = this.db
         .prepare(
@@ -310,15 +318,27 @@ export class QueueRepository extends BaseRepository {
            WHERE thread_id = @threadId
              AND type = 'message'
              AND status = 'pending'
-             AND json_extract(payload, '$.messageId') IS NOT NULL
-             AND created_at >= @fromMs
-             AND created_at <= @untilMs
-           RETURNING id`,
+             AND json_extract(payload, '$.messageId') IN (
+               SELECT id FROM messages
+               WHERE thread_id = @threadId
+                 AND direction = 'inbound'
+                 AND created_at > @afterMs
+                 AND created_at <= @untilMs
+             )
+           RETURNING id, json_extract(payload, '$.messageId') AS message_id`,
         )
-        .all({ threadId, fromMs, untilMs, now: this.now() }) as Array<{ id: string }>;
-      return ok(rows.map((row) => row.id));
+        .all({ threadId, afterMs, untilMs, now: this.now() }) as Array<{
+        id: string;
+        message_id: string;
+      }>;
+      return ok(rows.map((row) => ({ id: row.id, messageId: row.message_id })));
     } catch (cause) {
-      return err(new DbError(`Failed to complete messages of a stopped run: ${String(cause)}`, cause instanceof Error ? cause : undefined));
+      return err(
+        new DbError(
+          `Failed to complete messages of a stopped run: ${String(cause)}`,
+          cause instanceof Error ? cause : undefined,
+        ),
+      );
     }
   }
 

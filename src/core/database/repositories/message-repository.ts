@@ -189,6 +189,28 @@ export class MessageRepository extends BaseRepository {
   }
 
   /** Finds a message by its primary key. */
+  /**
+   * `created_at` of the newest inbound message of a thread, or null when it
+   * has none. Read when a run is stopped, to bound the messages `/stop` drops.
+   */
+  latestInboundCreatedAt(threadId: string): Result<number | null, DbError> {
+    try {
+      const row = this.db
+        .prepare(
+          `SELECT MAX(created_at) AS latest FROM messages WHERE thread_id = ? AND direction = 'inbound'`,
+        )
+        .get(threadId) as { latest: number | null } | undefined;
+      return ok(row?.latest ?? null);
+    } catch (cause) {
+      return err(
+        new DbError(
+          `Failed to read latest inbound message: ${String(cause)}`,
+          cause instanceof Error ? cause : undefined,
+        ),
+      );
+    }
+  }
+
   findById(id: string): Result<MessageRow | null, DbError> {
     try {
       const row = this.findByIdStmt.get(id) as MessageRow | undefined;

@@ -1257,6 +1257,15 @@ export async function bootstrap(
     logger,
     // Created below (step 16); only read when a stop request arrives.
     getA2ATaskMapper: (): A2ATaskMapper | null => a2aTaskMapper,
+    latestInboundMessageAt: (threadId: string): number | null => {
+      const result = repos.message.latestInboundCreatedAt(threadId);
+      if (result.isOk()) return result.value;
+      logger.warn(
+        { threadId, err: result.error.message },
+        'run-stop: latest inbound message lookup failed',
+      );
+      return null;
+    },
   });
   let liveConfig = (): TalondConfig => config;
   const runSteering = new RunSteeringService({
