@@ -63,8 +63,6 @@ export class TalondDaemon {
   private reloading = false;
   private a2aReaperTimer: ReturnType<typeof setInterval> | null = null;
   private a2aNotifier: A2ACompletionNotifier | null = null;
-  /** Abort registry shared across AgentRunner rebuilds (hot reload). */
-  private readonly a2aAborts = new Map<string, () => void>();
 
   private readonly waitForCodexSandboxRunner: typeof waitForCodexSandboxRunner;
 
@@ -145,14 +143,15 @@ export class TalondDaemon {
     // descriptors, fresh-session replay, and rotation projections are real.
     this.agentRunner = new AgentRunner(this.ctx, {
       imageContextSource: this.ctx.imageContextSource,
-      a2aAborts: this.a2aAborts,
+      runRegistry: this.ctx.runRegistry,
       voiceOutputSink: this.ctx.voiceOutputSink ?? undefined,
       voiceExecutionGate: this.ctx.voiceBackendBridge?.beforeProvider.bind(
         this.ctx.voiceBackendBridge,
       ),
     });
+    const runRegistry = this.ctx.runRegistry;
     this.ctx.a2aTaskMapper?.setAbortHook((taskId) => {
-      this.a2aAborts.get(taskId)?.();
+      runRegistry.abortA2ATask(taskId);
     });
     this.ctx.hostToolsBridge.start();
 
@@ -834,7 +833,7 @@ export class TalondDaemon {
     // Rebuild AgentRunner so it picks up the new loadedSkills.
     this.agentRunner = new AgentRunner(this.ctx, {
       imageContextSource: this.ctx.imageContextSource,
-      a2aAborts: this.a2aAborts,
+      runRegistry: this.ctx.runRegistry,
       voiceOutputSink: this.ctx.voiceOutputSink ?? undefined,
       voiceExecutionGate: this.ctx.voiceBackendBridge?.beforeProvider.bind(
         this.ctx.voiceBackendBridge,
@@ -1052,6 +1051,64 @@ export class TalondDaemon {
           commandId: command.id,
           success: true,
           data: { taskId, found: true, canceled: cancelResult.value, state },
+        };
+      }
+
+      case 'run-list': {
+        if (!this.ctx) {
+          return { id: responseId, commandId: command.id, success: false, error: 'Daemon not running' };
+        }
+        return {
+          id: responseId,
+          commandId: command.id,
+          success: true,
+          data: { runs: this.ctx.runStopService.listRuns() },
+        };
+      }
+
+      case 'run-cancel': {
+        // Runs inside the daemon: only the daemon holds the abort switches.
+        if (!this.ctx) {
+          return { id: responseId, commandId: command.id, success: false, error: 'Daemon not running' };
+        }
+        const target =
+          typeof command.payload?.target === 'string' ? command.payload.target.trim() : '';
+        if (target === '') {
+          return {
+            id: responseId,
+            commandId: command.id,
+            success: false,
+            error: 'run-cancel requires payload.target (a run ID or a thread ID)',
+          };
+        }
+        const requester = { source: 'cli' as const, requestedBy: 'talonctl' };
+        const stopService = this.ctx.runStopService;
+        // A run ID wins; otherwise the target is a thread ID and every
+        // foreground run of that thread is stopped, like `/stop` in the chat.
+        if (this.ctx.runRegistry.get(target) !== null) {
+          const result = stopService.stopRun(target, requester);
+          return {
+            id: responseId,
+            commandId: command.id,
+            success: true,
+            data: {
+              target,
+              matched: 'run',
+              stoppedRunIds: result.stopped && result.run ? [result.run.runId] : [],
+              ...(result.reason !== undefined ? { reason: result.reason } : {}),
+            },
+          };
+        }
+        const stopped = stopService.stopThread(target, requester);
+        return {
+          id: responseId,
+          commandId: command.id,
+          success: true,
+          data: {
+            target,
+            matched: stopped.length > 0 ? 'thread' : 'none',
+            stoppedRunIds: stopped.map((run) => run.runId),
+          },
         };
       }
 

@@ -35,8 +35,21 @@ const mockSdkTool = vi.fn(
   }),
 );
 
+/**
+ * Foreground runs use the SDK's streaming-input mode (steering), so the
+ * prompt is an input stream whose first message is the prompt text. Tests
+ * read `prompt` as that text; the stream itself is passed as `promptStream`.
+ */
+function normalizeQueryArgs(args: unknown[]): unknown[] {
+  const first = args[0] as { prompt?: unknown } | undefined;
+  if (!first || typeof first.prompt === 'string' || first.prompt === undefined) return args;
+  const buffered = (first.prompt as { buffer?: Array<{ message?: { content?: unknown } }> }).buffer;
+  const text = buffered?.[0]?.message?.content;
+  return [{ ...first, prompt: typeof text === 'string' ? text : first.prompt, promptStream: first.prompt }, ...args.slice(1)];
+}
+
 vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
-  query: (...args: unknown[]) => mockQuery(...args),
+  query: (...args: unknown[]) => mockQuery(...normalizeQueryArgs(args)),
   createSdkMcpServer: (...args: unknown[]) => mockCreateSdkMcpServer(...args),
   tool: (...args: unknown[]) => mockSdkTool(...args),
 }));
@@ -46,6 +59,7 @@ vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
 // ---------------------------------------------------------------------------
 
 import { AgentRunner } from '../../../src/daemon/agent-runner.js';
+import { RunRegistry } from '../../../src/daemon/run-registry.js';
 import type { DaemonContext } from '../../../src/daemon/daemon-context.js';
 import { type QueueItem, QueueItemStatus } from '../../../src/queue/queue-types.js';
 import { QueueDeferral } from '../../../src/queue/queue-processor.js';
@@ -1039,6 +1053,7 @@ describe('AgentRunner', () => {
         ok({ id: 'chan-001', name: 'test-channel', type: 'voice' } as any),
       );
       ctx.contextRoller = {
+        summarizerNameFor: (name: string | undefined) => name,
         checkAndRotate: vi.fn().mockResolvedValue({ rotated: false, hasOpenThreads: false }),
       } as any;
       mockQuery.mockReturnValue(
@@ -1124,6 +1139,7 @@ describe('AgentRunner', () => {
 
     it('passes the configured cache-read trigger metric into the roller', async () => {
       ctx.contextRoller = {
+        summarizerNameFor: (name: string | undefined) => name,
         checkAndRotate: vi.fn().mockResolvedValue(undefined),
       } as any;
       mockQuery.mockReturnValue(
@@ -1157,6 +1173,7 @@ describe('AgentRunner', () => {
 
     it('passes the configured cache-total trigger metric into the roller', async () => {
       ctx.contextRoller = {
+        summarizerNameFor: (name: string | undefined) => name,
         checkAndRotate: vi.fn().mockResolvedValue(undefined),
       } as any;
       mockQuery.mockReturnValue(
@@ -1233,6 +1250,7 @@ describe('AgentRunner', () => {
       vi.mocked(ctx.sessionTracker.getSessionId).mockReturnValue('resumed-codex-session');
       ctx.config.agentRunner.defaultProvider = 'codex-cli';
       ctx.contextRoller = {
+        summarizerNameFor: (name: string | undefined) => name,
         checkAndRotate: vi.fn().mockResolvedValue(undefined),
       } as any;
       ctx.providerRegistry = {
@@ -1346,6 +1364,7 @@ describe('AgentRunner', () => {
       vi.mocked(ctx.sessionTracker.getSessionId).mockReturnValue(undefined);
       ctx.config.agentRunner.defaultProvider = 'codex-cli';
       ctx.contextRoller = {
+        summarizerNameFor: (name: string | undefined) => name,
         checkAndRotate: vi.fn().mockResolvedValue(undefined),
       } as any;
       ctx.providerRegistry = {
@@ -1464,6 +1483,7 @@ describe('AgentRunner', () => {
       vi.mocked(ctx.sessionTracker.getSessionId).mockReturnValue('resp-abc-123');
       ctx.config.agentRunner.defaultProvider = 'openai-compatible';
       ctx.contextRoller = {
+        summarizerNameFor: (name: string | undefined) => name,
         checkAndRotate: vi.fn().mockResolvedValue(undefined),
       } as any;
       ctx.providerRegistry = {
@@ -1563,6 +1583,7 @@ describe('AgentRunner', () => {
       });
       const connector = ctx.channelRegistry.get('test-channel')!;
       ctx.contextRoller = {
+        summarizerNameFor: (name: string | undefined) => name,
         checkAndRotate: vi.fn().mockResolvedValue(undefined),
       } as any;
       vi.mocked(ctx.personaLoader.getByName).mockReturnValue(
@@ -1680,6 +1701,7 @@ describe('AgentRunner', () => {
 
     it('skips context rotation when provider context management is disabled', async () => {
       ctx.contextRoller = {
+        summarizerNameFor: (name: string | undefined) => name,
         checkAndRotate: vi.fn().mockResolvedValue(undefined),
       } as any;
       ctx.providerRegistry = new ProviderRegistry(
@@ -1714,6 +1736,7 @@ describe('AgentRunner', () => {
       });
       const connector = ctx.channelRegistry.get('test-channel')!;
       ctx.contextRoller = {
+        summarizerNameFor: (name: string | undefined) => name,
         checkAndRotate: vi.fn().mockResolvedValue(undefined),
       } as any;
       vi.mocked(ctx.personaLoader.getByName).mockReturnValue(
@@ -1850,6 +1873,7 @@ describe('AgentRunner', () => {
         enqueue: vi.fn().mockReturnValue(ok({})),
       } as any;
       ctx.contextRoller = {
+        summarizerNameFor: (name: string | undefined) => name,
         checkAndRotate: vi.fn().mockResolvedValue({
           rotated: true,
           hasOpenThreads: true,
@@ -1898,6 +1922,7 @@ describe('AgentRunner', () => {
 
     it('logs and skips rotation when the configured trigger metric is unavailable', async () => {
       ctx.contextRoller = {
+        summarizerNameFor: (name: string | undefined) => name,
         checkAndRotate: vi.fn().mockResolvedValue(undefined),
       } as any;
       const connector = ctx.channelRegistry.get('test-channel')!;
@@ -1971,6 +1996,7 @@ describe('AgentRunner', () => {
         });
 
         ctx.contextRoller = {
+          summarizerNameFor: (name: string | undefined) => name,
           checkAndRotate: vi.fn().mockImplementation(async () => {
             callOrder.push('rotate');
           }),
@@ -2004,6 +2030,7 @@ describe('AgentRunner', () => {
         });
 
         ctx.contextRoller = {
+          summarizerNameFor: (name: string | undefined) => name,
           checkAndRotate: vi.fn().mockImplementation(async () => {
             callOrder.push('rotate');
           }),
@@ -2044,6 +2071,7 @@ describe('AgentRunner', () => {
         });
 
         ctx.contextRoller = {
+          summarizerNameFor: (name: string | undefined) => name,
           checkAndRotate: vi.fn().mockImplementation(async () => {
             callOrder.push('rotate');
           }),
@@ -3010,6 +3038,7 @@ describe('AgentRunner', () => {
       vi.mocked(ctx.repos.run.getLatestSessionId).mockReturnValue(ok('db-schedule-session'));
       vi.mocked(ctx.repos.run.getLatestProviderName).mockReturnValue(ok('stale-schedule-provider'));
       ctx.contextRoller = {
+        summarizerNameFor: (name: string | undefined) => name,
         checkAndRotate: vi.fn(),
         checkAndRotateOM: vi.fn(),
       } as any;
@@ -3187,11 +3216,13 @@ describe('AgentRunner', () => {
       );
       ctx.config.agentRunner.defaultProvider = 'openai-compatible';
       ctx.contextRoller = {
+        summarizerNameFor: (name: string | undefined) => name,
         checkAndRotate: vi.fn().mockResolvedValue({ rotated: false, hasOpenThreads: false }),
         checkAndRotateOM: vi.fn().mockResolvedValue({ rotated: false, hasOpenThreads: false }),
         observeRecentWindowOverflow: vi.fn().mockResolvedValue({ observed: true }),
       } as any;
       const entry = {
+        name: 'openai-compatible',
         type: 'openai-compatible',
         provider: {
           name: 'openai-compatible',
@@ -3254,6 +3285,52 @@ describe('AgentRunner', () => {
       expect(ctx.repos.message.insert).not.toHaveBeenCalledWith(
         expect.objectContaining({ idempotency_key: expect.stringContaining('context-rotation-continue') }),
       );
+    });
+
+    it('runs the summarizers under their provider fallback names when those are bound', async () => {
+      useOpenAiCompatible({ resumable: false, summarizer: 'session-observer' });
+      (ctx.contextRoller as any).summarizerNameFor = (name: string, provider: string) =>
+        `${name}@${provider}`;
+
+      await runner.run(makeQueueItem());
+
+      const omCall = vi.mocked(ctx.contextRoller!.checkAndRotateOM).mock.calls[0]!;
+      expect(omCall[4]).toBe('session-observer@openai-compatible');
+      expect(omCall[5]).toBe('session-reflector@openai-compatible');
+      expect(ctx.contextRoller!.observeRecentWindowOverflow).toHaveBeenCalledWith(
+        'thread-001',
+        'persona-001',
+        expect.objectContaining({
+          observerName: 'session-observer@openai-compatible',
+          reflectorName: 'session-reflector@openai-compatible',
+        }),
+      );
+    });
+
+    it('skips rotation quietly when no summarizer is bound for this provider', async () => {
+      useOpenAiCompatible({ resumable: false, summarizer: 'session-observer' });
+      (ctx.contextRoller as any).summarizerNameFor = () => undefined;
+
+      const result = await runner.run(makeQueueItem());
+
+      expect(result.isOk()).toBe(true);
+      expect(ctx.contextRoller!.checkAndRotateOM).not.toHaveBeenCalled();
+      expect(ctx.contextRoller!.observeRecentWindowOverflow).not.toHaveBeenCalled();
+      expect(ctx.logger.error).not.toHaveBeenCalledWith(
+        expect.anything(),
+        'agent-runner: context rotation failed',
+      );
+    });
+
+    it('passes the fallback name to the legacy summarizer path', async () => {
+      useOpenAiCompatible({ resumable: false, summarizer: 'session-summarizer' });
+      (ctx.contextRoller as any).summarizerNameFor = (name: string, provider: string) =>
+        `${name}@${provider}`;
+
+      await runner.run(makeQueueItem());
+
+      const call = vi.mocked(ctx.contextRoller!.checkAndRotate).mock.calls[0]!;
+      expect(call[4]).toBe('session-summarizer@openai-compatible');
     });
 
     it('skips the window observation when the threshold already rotated this run', async () => {
@@ -4843,6 +4920,7 @@ describe('AgentRunner', () => {
     it('completes without error when provider returns all-zero usage tokens', async () => {
       // Attach a context roller to verify it is correctly skipped when rawMetric is 0.
       ctx.contextRoller = {
+        summarizerNameFor: (name: string | undefined) => name,
         checkAndRotate: vi.fn().mockResolvedValue(undefined),
       } as any;
 
@@ -6603,6 +6681,7 @@ describe('AgentRunner image-aware context (ADR-0002)', () => {
 
   it('passes the image rotation context to the legacy roller when wired', async () => {
     ctx.contextRoller = {
+      summarizerNameFor: (name: string | undefined) => name,
       checkAndRotate: vi.fn().mockResolvedValue(undefined),
     } as any;
     mockQuery.mockReturnValue(
@@ -6642,5 +6721,424 @@ describe('AgentRunner image-aware context (ADR-0002)', () => {
       expect.any(Number),
       { excludeMessageId: 'msg-001' },
     );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Stopping a run (`/stop`, `talonctl run cancel`) — issue #348
+// ---------------------------------------------------------------------------
+
+describe('AgentRunner stop requests', () => {
+  let ctx: DaemonContext;
+  let runRegistry: RunRegistry;
+  let runner: AgentRunner;
+
+  function useHangingCliProvider(): { started: Promise<AgentRunInputLike>; run: ReturnType<typeof vi.fn> } {
+    let started!: (input: AgentRunInputLike) => void;
+    const startedP = new Promise<AgentRunInputLike>((r) => (started = r));
+    const run = vi.fn().mockImplementation((input: AgentRunInputLike) => {
+      started(input);
+      return new Promise(() => {});
+    });
+    ctx.providerRegistry = {
+      getDefault: vi.fn().mockReturnValue({
+        provider: {
+          name: 'hang-cli',
+          createExecutionStrategy: () => ({
+            type: 'cli' as const,
+            supportsSessionResumption: false as const,
+            run,
+          }),
+          prepareBackgroundInvocation: vi.fn(),
+          parseBackgroundResult: vi.fn(),
+          estimateContextUsage: vi.fn().mockReturnValue({ inputTokens: 0, metrics: {} }),
+        },
+        config: makeAgentRunnerProviderConfig(),
+      }),
+    } as any;
+    return { started: startedP, run };
+  }
+
+  type AgentRunInputLike = {
+    abortSignal?: AbortSignal;
+    steering?: {
+      attach: (deliver: (m: { id: string; content: string }) => void) => void;
+      consumed: (id: string) => void;
+      close: () => void;
+    };
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    ctx = makeMockContext();
+    (ctx.hostToolsBridge as any).abortRun = vi.fn();
+    (ctx as any).executionEnvManager = {
+      destroyCreatedByRun: vi.fn().mockResolvedValue(1),
+      forgetRun: vi.fn(),
+    };
+    (ctx.repos as any).queue = Object.assign((ctx.repos as any).queue ?? {}, {
+      completeSteered: vi.fn().mockReturnValue(ok(true)),
+      completeMessagesSentDuring: vi.fn().mockReturnValue(ok([])),
+    });
+    runRegistry = new RunRegistry();
+    runner = new AgentRunner(ctx, { runRegistry });
+  });
+
+  it('registers a foreground run and unregisters it when the run ends', async () => {
+    const { started } = useHangingCliProvider();
+    const running = runner.run(makeQueueItem());
+    await started;
+    const runs = runRegistry.list();
+    expect(runs).toHaveLength(1);
+    expect(runs[0]).toMatchObject({ threadId: 'thread-001', queueItemId: 'qi-001', kind: 'foreground' });
+
+    runRegistry.abortRun(runs[0]!.runId, { kind: 'stopped', source: 'chat', requestedBy: 'u1' });
+    await running;
+    expect(runRegistry.list()).toHaveLength(0);
+  });
+
+  it('a stopped run is recorded as cancelled and returns ok so its queue item is not retried', async () => {
+    const { started } = useHangingCliProvider();
+    const running = runner.run(makeQueueItem());
+    const input = await started;
+    const [run] = runRegistry.list();
+
+    expect(runRegistry.abortRun(run!.runId, { kind: 'stopped', source: 'chat', requestedBy: 'u1' })).toBe(true);
+    const result = await running;
+
+    expect(result.isOk()).toBe(true);
+    expect(input.abortSignal?.aborted).toBe(true);
+    expect(ctx.repos.run.updateStatus).toHaveBeenCalledWith(
+      run!.runId,
+      'cancelled',
+      expect.objectContaining({ error: 'stopped via chat by u1' }),
+    );
+    expect(ctx.repos.run.updateStatus).not.toHaveBeenCalledWith(run!.runId, 'failed', expect.anything());
+    expect((ctx.hostToolsBridge as any).abortRun).toHaveBeenCalledWith(run!.runId);
+    expect((ctx as any).executionEnvManager.destroyCreatedByRun).toHaveBeenCalledWith(run!.runId);
+    expect(ctx.hostToolsBridge.unregisterRunAuthentication).toHaveBeenCalledWith(run!.runId);
+  });
+
+  it('a stop requested before the provider starts never starts the provider', async () => {
+    const { run } = useHangingCliProvider();
+    // Abort as soon as the run registers (still assembling context).
+    const originalRegister = runRegistry.register.bind(runRegistry);
+    runRegistry.register = (info) => {
+      const registration = originalRegister(info);
+      runRegistry.abortRun(info.runId, { kind: 'stopped', source: 'cli', requestedBy: 'talonctl' });
+      return registration;
+    };
+
+    const result = await runner.run(makeQueueItem());
+    expect(result.isOk()).toBe(true);
+    expect(run).not.toHaveBeenCalled();
+    expect(ctx.repos.run.updateStatus).toHaveBeenCalledWith(
+      expect.any(String),
+      'cancelled',
+      expect.objectContaining({ error: 'stopped via cli by talonctl' }),
+    );
+  });
+
+  describe('steering', () => {
+    function makeSteerable(supportsSteering: boolean) {
+      const { started, run } = useHangingCliProvider();
+      const entry = (ctx.providerRegistry as any).getDefault();
+      const original = entry.provider.createExecutionStrategy;
+      entry.provider.createExecutionStrategy = () => ({ ...original(), supportsSteering });
+      (ctx.providerRegistry as any).getDefault = vi.fn().mockReturnValue(entry);
+      (ctx.repos as any).queue = {
+        completeSteered: vi.fn().mockReturnValue(ok(true)),
+        completeMessagesSentDuring: vi.fn().mockReturnValue(ok([])),
+      };
+      return { started, run };
+    }
+
+    const offer = {
+      threadId: 'thread-001',
+      personaId: 'persona-001',
+      queueItemId: 'qi-002',
+      messageId: 'msg-002',
+      content: 'make that 2',
+    };
+
+    it('a stop drops every message handed to the run, consumed or not', async () => {
+      const { started } = makeSteerable(true);
+      const running = runner.run(makeQueueItem());
+      const input = await started;
+      expect(input.steering).toBeDefined();
+      const delivered: Array<{ id: string; content: string }> = [];
+      input.steering!.attach((m) => delivered.push(m));
+
+      expect(runRegistry.offerSteering(offer)).toBe(true);
+      expect(delivered[0]?.id).toBe('msg-002');
+      expect(delivered[0]?.content).toContain('make that 2');
+      // Consumption only records; queue items are settled when the run ends.
+      input.steering!.consumed('msg-002');
+      expect((ctx.repos as any).queue.completeSteered).not.toHaveBeenCalled();
+
+      const [run] = runRegistry.list();
+      runRegistry.abortRun(run!.runId, { kind: 'stopped', source: 'cli', requestedBy: 't', requestedAt: 5_000_000_000_000 });
+      await running;
+      expect((ctx.repos as any).queue.completeSteered).toHaveBeenCalledWith('qi-002');
+      // /stop is a hard stop: every user message sent while the run worked is dropped too.
+      expect((ctx.repos as any).queue.completeMessagesSentDuring).toHaveBeenCalledWith(
+        'thread-001',
+        run!.startedAt,
+        5_000_000_000_000,
+      );
+      // A stopped run takes no more messages.
+      expect(runRegistry.offerSteering({ ...offer, messageId: 'msg-003' })).toBe(false);
+    });
+
+    function useResolvableSteeringProvider() {
+      let release!: (result: { output: string; isError: boolean }) => void;
+      let failWith!: (error: Error) => void;
+      let started!: (input: AgentRunInputLike) => void;
+      const startedP = new Promise<AgentRunInputLike>((r) => (started = r));
+      ctx.providerRegistry = {
+        getDefault: vi.fn().mockReturnValue({
+          provider: {
+            name: 'steer-cli',
+            createExecutionStrategy: () => ({
+              type: 'cli' as const,
+              supportsSessionResumption: false as const,
+              supportsSteering: true,
+              run: (input: AgentRunInputLike) => {
+                started(input);
+                return new Promise((resolve, reject) => {
+                  release = ({ output, isError }) =>
+                    resolve({ output, sessionId: undefined, usage: { inputTokens: 1, outputTokens: 1 }, isError });
+                  failWith = reject;
+                });
+              },
+            }),
+            prepareBackgroundInvocation: vi.fn(),
+            parseBackgroundResult: vi.fn(),
+            estimateContextUsage: vi.fn().mockReturnValue({ inputTokens: 0, metrics: {} }),
+          },
+          config: makeAgentRunnerProviderConfig(),
+        }),
+      } as any;
+      (ctx.repos as any).queue = {
+        completeSteered: vi.fn().mockReturnValue(ok(true)),
+        completeMessagesSentDuring: vi.fn().mockReturnValue(ok([])),
+      };
+      return {
+        started: startedP,
+        release: (output: string) => release({ output, isError: false }),
+        fail: (message: string) => failWith(new Error(message)),
+      };
+    }
+
+    it('a run that succeeds completes only the messages its model consumed', async () => {
+      const provider = useResolvableSteeringProvider();
+      const running = runner.run(makeQueueItem());
+      const input = await provider.started;
+      input.steering!.attach(() => {});
+      runRegistry.offerSteering(offer);
+      runRegistry.offerSteering({ ...offer, queueItemId: 'qi-003', messageId: 'msg-003' });
+      input.steering!.consumed('msg-002');
+      provider.release('Changed to 2.');
+      expect((await running).isOk()).toBe(true);
+      expect((ctx.repos as any).queue.completeSteered).toHaveBeenCalledTimes(1);
+      expect((ctx.repos as any).queue.completeSteered).toHaveBeenCalledWith('qi-002');
+    });
+
+    it('a run that fails completes nothing, so its steered messages run after the retry', async () => {
+      const provider = useResolvableSteeringProvider();
+      const running = runner.run(makeQueueItem());
+      const input = await provider.started;
+      input.steering!.attach(() => {});
+      runRegistry.offerSteering(offer);
+      input.steering!.consumed('msg-002');
+      provider.fail('provider crashed');
+      expect((await running).isErr()).toBe(true);
+      expect((ctx.repos as any).queue.completeSteered).not.toHaveBeenCalled();
+    });
+
+    /** An SDK-style steering strategy driven by a test script. */
+    function useScriptedSdkProvider(
+      script: (input: AgentRunInputLike) => AsyncGenerator<Record<string, unknown>, void, unknown>,
+    ) {
+      ctx.providerRegistry = {
+        getDefault: vi.fn().mockReturnValue({
+          provider: {
+            name: 'scripted-sdk',
+            createExecutionStrategy: () => ({
+              type: 'sdk' as const,
+              supportsSessionResumption: false as const,
+              supportsSteering: true,
+              run: (input: AgentRunInputLike) => script(input),
+            }),
+            prepareBackgroundInvocation: vi.fn(),
+            parseBackgroundResult: vi.fn(),
+            estimateContextUsage: vi.fn().mockReturnValue({ inputTokens: 0, metrics: {} }),
+          },
+          config: makeAgentRunnerProviderConfig(),
+        }),
+      } as any;
+    }
+
+    it('a failure after a delivered turn does not run its steered message again', async () => {
+      useScriptedSdkProvider(async function* (input) {
+        input.steering!.attach(() => {});
+        expect(runRegistry.offerSteering(offer)).toBe(true);
+        input.steering!.consumed('msg-002');
+        yield { type: 'text', content: 'Changed it to 2.' };
+        yield { type: 'turn_end' };
+        throw new Error('turn 3 failed');
+      });
+      const result = await runner.run(makeQueueItem());
+      expect(result.isErr()).toBe(true);
+      // B was answered in a delivered turn: completed, not replayed.
+      expect((ctx.repos as any).queue.completeSteered).toHaveBeenCalledWith('qi-002');
+    });
+
+    it('a failure before the steered message was answered leaves it queued', async () => {
+      useScriptedSdkProvider(async function* (input) {
+        input.steering!.attach(() => {});
+        runRegistry.offerSteering(offer);
+        input.steering!.consumed('msg-002');
+        throw new Error('failed mid-turn');
+        yield { type: 'turn_end' };
+      });
+      expect((await runner.run(makeQueueItem())).isErr()).toBe(true);
+      expect((ctx.repos as any).queue.completeSteered).not.toHaveBeenCalled();
+    });
+
+    it('a stop after a delivered turn still stores the delivered text', async () => {
+      let stop!: () => void;
+      useScriptedSdkProvider(async function* (input) {
+        input.steering!.attach(() => {});
+        yield { type: 'text', content: 'Added 5 milk.' };
+        yield { type: 'turn_end' };
+        // A follow-up turn is running when the user stops.
+        stop();
+        await new Promise(() => {});
+      });
+      stop = () => {
+        const [run] = runRegistry.list();
+        runRegistry.abortRun(run!.runId, { kind: 'stopped', source: 'chat', requestedBy: 'u1' });
+      };
+      expect((await runner.run(makeQueueItem())).isOk()).toBe(true);
+      expect(ctx.repos.message.insert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          direction: 'outbound',
+          content: JSON.stringify({ body: 'Added 5 milk.' }),
+        }),
+      );
+      expect(ctx.repos.run.updateStatus).toHaveBeenCalledWith(expect.any(String), 'cancelled', expect.anything());
+    });
+
+    it('after the last turn the run is no longer stoppable, even while the provider winds down', async () => {
+      let windDown!: () => void;
+      let lastTurnSeen!: () => void;
+      const lastTurn = new Promise<void>((r) => (lastTurnSeen = r));
+      useScriptedSdkProvider(async function* (input) {
+        input.steering!.attach(() => {});
+        yield { type: 'text', content: 'Added 5 milk.' };
+        // Nothing pending: the provider closes its input before turn_end.
+        input.steering!.close();
+        yield { type: 'turn_end' };
+        lastTurnSeen();
+        await new Promise<void>((r) => (windDown = r));
+        yield { type: 'result', result: { output: 'Added 5 milk.', usage: { inputTokens: 1, outputTokens: 1 }, isError: false } };
+      });
+      const running = runner.run(makeQueueItem());
+      await lastTurn;
+      expect(runRegistry.list()).toHaveLength(0);
+      windDown();
+      expect((await running).isOk()).toBe(true);
+      expect(ctx.repos.run.updateStatus).toHaveBeenCalledWith(expect.any(String), 'completed', expect.anything());
+    });
+
+    it('once the provider is done the run can no longer be stopped (no false "Stopped.")', async () => {
+      const provider = useResolvableSteeringProvider();
+      const connector = ctx.channelRegistry.get('test-channel')!;
+      let releaseSend!: () => void;
+      let sending!: () => void;
+      const sendingP = new Promise<void>((r) => (sending = r));
+      vi.mocked(connector.send).mockImplementation(async (_target, output) => {
+        // Hold only the delivery of the answer; other sends pass through.
+        if ((output as { body?: string }).body === 'Added 2 milk.') {
+          sending();
+          await new Promise<void>((r) => (releaseSend = r));
+        }
+        return ok(undefined);
+      });
+      const running = runner.run(makeQueueItem());
+      await provider.started;
+      provider.release('Added 2 milk.');
+      await sendingP;
+      // Delivery is in progress: the run is no longer stoppable or steerable.
+      expect(runRegistry.list()).toHaveLength(0);
+      expect(runRegistry.offerSteering(offer)).toBe(false);
+      releaseSend();
+      expect((await running).isOk()).toBe(true);
+    });
+
+    it('gives no steering channel to a provider that cannot steer, or when steering is off', async () => {
+      let { started } = makeSteerable(false);
+      let running = runner.run(makeQueueItem());
+      let input = await started;
+      expect(input.steering).toBeUndefined();
+      expect(runRegistry.offerSteering(offer)).toBe(false);
+      runRegistry.abortRun(runRegistry.list()[0]!.runId, { kind: 'stopped', source: 'cli', requestedBy: 't' });
+      await running;
+
+      (ctx.config.agentRunner as any).steering = false;
+      ({ started } = makeSteerable(true));
+      running = runner.run(makeQueueItem());
+      input = await started;
+      expect(input.steering).toBeUndefined();
+      runRegistry.abortRun(runRegistry.list()[0]!.runId, { kind: 'stopped', source: 'cli', requestedBy: 't' });
+      await running;
+    });
+
+    it('never steers into A2A or schedule runs', async () => {
+      const { started } = makeSteerable(true);
+      const running = runner.run(makeQueueItem({ type: 'schedule' }));
+      const input = await started;
+      expect(input.steering).toBeUndefined();
+      runRegistry.abortRun(runRegistry.list()[0]!.runId, { kind: 'stopped', source: 'cli', requestedBy: 't' });
+      await running;
+    });
+  });
+
+  it('passes an abort signal that fires on timeout too', async () => {
+    runner = new AgentRunner(ctx, { runRegistry, queryTimeoutMs: 20 });
+    const { started } = useHangingCliProvider();
+    const running = runner.run(makeQueueItem());
+    const input = await started;
+    const result = await running;
+    expect(result.isErr()).toBe(true);
+    expect(input.abortSignal?.aborted).toBe(true);
+    expect(ctx.repos.run.updateStatus).toHaveBeenCalledWith(expect.any(String), 'failed', expect.anything());
+  });
+});
+
+describe('AgentRunner multi-turn delivery (steering)', () => {
+  it('delivers each turn separately, so a NO_REPLY turn stays silent and turns are not glued', async () => {
+    vi.clearAllMocks();
+    const ctx = makeMockContext();
+    const runner = new AgentRunner(ctx, { runRegistry: new RunRegistry() });
+    mockQuery.mockReset();
+    mockQuery.mockReturnValue(
+      (async function* () {
+        yield { type: 'assistant', message: { content: [{ type: 'text', text: 'NO_REPLY' }] } };
+        yield { type: 'result', result: 'NO_REPLY', session_id: 's1', usage: { input_tokens: 1, output_tokens: 1 }, is_error: false };
+        yield { type: 'assistant', message: { content: [{ type: 'text', text: 'Changed it to 2.' }] } };
+        yield { type: 'result', result: 'Changed it to 2.', session_id: 's1', usage: { input_tokens: 1, output_tokens: 1 }, is_error: false };
+      })(),
+    );
+
+    const result = await runner.run(makeQueueItem());
+    expect(result.isOk()).toBe(true);
+    const bodies = vi
+      .mocked(ctx.channelRegistry.get('test-channel')!.send)
+      .mock.calls.map((call) => (call[1] as { body: string }).body);
+    expect(bodies).toContain('Changed it to 2.');
+    expect(bodies.some((body) => body.includes('NO_REPLY'))).toBe(false);
+    expect(bodies.some((body) => body.includes('NO_REPLYChanged'))).toBe(false);
   });
 });

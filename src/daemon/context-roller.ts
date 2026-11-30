@@ -30,6 +30,7 @@ import {
   type VoiceObservationContext,
   type VoicePrivacyClassification,
 } from '../observability/langfuse/voice-observation.js';
+import { providerFallbackSummarizerKey } from './summarizer-fallback.js';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -215,6 +216,21 @@ export class ContextRoller {
 
   constructor(deps: ContextRollerDeps) {
     this.deps = deps;
+  }
+
+  /**
+   * The registry name to run `summarizerName` under for `providerName`: the
+   * summarizer itself when it is bound, else its main-model fallback for that
+   * provider (`summarizer-fallback.ts`) when one is bound, else undefined (no
+   * summarizer for this provider; the caller skips rotation). Without a
+   * resolver the name is returned unchanged.
+   */
+  summarizerNameFor(summarizerName: string | undefined, providerName: string): string | undefined {
+    if (summarizerName === undefined) return undefined;
+    const resolve = this.deps.resolveSummarizerRun;
+    if (!resolve || resolve(summarizerName)) return summarizerName;
+    const fallback = providerFallbackSummarizerKey(summarizerName, providerName);
+    return resolve(fallback) ? fallback : undefined;
   }
 
   /**

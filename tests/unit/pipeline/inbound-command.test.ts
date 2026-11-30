@@ -3,7 +3,7 @@ import { ok, err } from 'neverthrow';
 import pino from 'pino';
 import { MessagePipeline } from '../../../src/pipeline/message-pipeline.js';
 import type { InboundEvent } from '../../../src/channels/channel-types.js';
-import type { InboundCommandHandler } from '../../../src/pipeline/pipeline-types.js';
+import type { EarlyCommandHandler } from '../../../src/pipeline/pipeline-types.js';
 
 function makeEvent(overrides: Partial<InboundEvent> = {}): InboundEvent {
   return {
@@ -43,8 +43,8 @@ function setup() {
     auditLogger as never,
     logger,
   );
-  const handle = vi.fn<InboundCommandHandler['handle']>();
-  const matches = vi.fn<InboundCommandHandler['matches']>(() => true);
+  const handle = vi.fn<EarlyCommandHandler['handle']>();
+  const matches = vi.fn<EarlyCommandHandler['matches']>(() => true);
   const sendReply = vi.fn(async (_c: string, _t: string, _b: string) =>
     ok<unknown, unknown>(undefined),
   );

@@ -153,6 +153,11 @@ If it doesn't work:
 journalctl --user -u talond -f
 ```
 
+**Steering:** a message sent while the agent is still working reaches the running run mid-turn ("put 5 milk on the list… oh wait, make that 2"), no prefix needed. claude-code and openai-compatible personas only; on Gemini CLI and Codex CLI it runs next. Turn off with `agentRunner.steering: false`.
+
+**Stopping a run:** while the agent is working, `/stop` (or `/cancel`) in the same conversation aborts the run and drops the messages sent while it was working; Talon replies "Stopped." (or "Nothing is running."). Only senders who pass this channel's gates can use it. From the host: `npx talonctl run list` and `npx talonctl run cancel <run-id|thread-id>`.
+In a channel, Talon only sees messages that mention it, so send `@YourBot /stop` (this also keeps Slack's client from treating it as a slash command). A reply in a Slack thread is a separate conversation from the channel message that started the run.
+
 ## Troubleshooting
 
 | Problem | Fix |

@@ -1554,6 +1554,52 @@ describe('HostToolsBridge', () => {
     });
   });
 
+  describe('abortRun', () => {
+    it('rejects an in-flight tool call of a stopped run with "Run stopped"', async () => {
+      mockCtx.observability.observeWithTraceparent = vi.fn(async (_traceparent, _input, fn) =>
+        await fn({ update: vi.fn(), getTraceparent: vi.fn().mockReturnValue(null) }));
+      bridge = new HostToolsBridge(mockCtx);
+      bridge.registerRunAuthentication({
+        runId: 'run-001',
+        threadId: 'thread-001',
+        personaId: 'persona-001',
+        bridgeSecret: validBridgeSecret,
+      });
+      let dispatchStarted!: () => void;
+      const started = new Promise<void>((resolve) => (dispatchStarted = resolve));
+      (bridge as any).dispatch = vi.fn().mockImplementation(() => {
+        dispatchStarted();
+        return new Promise(() => {});
+      });
+
+      const socket = { write: vi.fn() } as unknown as ReturnType<typeof createConnection>;
+      const handlePromise = (bridge as any).handleRequest(
+        JSON.stringify({
+          id: 'req-stop',
+          tool: 'schedule_manage',
+          args: { action: 'list' },
+          bridgeSecret: validBridgeSecret,
+          context: {
+            runId: 'run-001',
+            threadId: 'thread-001',
+            personaId: 'persona-001',
+            requestId: 'req-stop',
+          },
+        }),
+        socket,
+      );
+      await started;
+      bridge.abortRun('run-001');
+      await handlePromise;
+      expect((socket.write as any).mock.calls[0]?.[0]).toContain('"error":"Run stopped"');
+    });
+
+    it('is a no-op for an unknown run', () => {
+      bridge = new HostToolsBridge(mockCtx);
+      expect(() => bridge.abortRun('missing')).not.toThrow();
+    });
+  });
+
   describe('image.lookup exposure and dispatch', () => {
     const grantImageRead = (): void => {
       vi.mocked(mockCtx.personaLoader.getByName).mockReturnValue(ok({

@@ -272,6 +272,80 @@ export class QueueRepository extends BaseRepository {
     }
   }
 
+  /**
+   * Completes a pending item whose message was steered into a running run of
+   * the same thread, so it is never dispatched on its own. Only 'pending'
+   * items qualify; returns Ok(false) when the item was already claimed or
+   * finished, in which case the caller must not treat it as steered.
+   */
+  completeSteered(id: string): Result<boolean, DbError> {
+    try {
+      const result = this.db
+        .prepare(
+          `UPDATE queue_items
+           SET status = 'completed', error = 'steered', next_retry_at = NULL, updated_at = @now
+           WHERE id = @id AND status = 'pending'`,
+        )
+        .run({ id, now: this.now() });
+      return ok(result.changes > 0);
+    } catch (cause) {
+      return err(new DbError(`Failed to complete steered queue item: ${String(cause)}`, cause instanceof Error ? cause : undefined));
+    }
+  }
+
+  /**
+   * `/stop` is a hard stop: completes the user messages of a thread that were
+   * enqueued while the stopped run was working (`created_at` in
+   * `[fromMs, untilMs]`) and still wait, so none of them runs afterwards.
+   * Only `message` items carrying a message ID qualify, which leaves system
+   * items alone (A2A and background-agent completion notices have none).
+   * Returns the completed item IDs.
+   */
+  completeMessagesSentDuring(threadId: string, fromMs: number, untilMs: number): Result<string[], DbError> {
+    try {
+      const rows = this.db
+        .prepare(
+          `UPDATE queue_items
+           SET status = 'completed', error = 'stopped', next_retry_at = NULL, updated_at = @now
+           WHERE thread_id = @threadId
+             AND type = 'message'
+             AND status = 'pending'
+             AND json_extract(payload, '$.messageId') IS NOT NULL
+             AND created_at >= @fromMs
+             AND created_at <= @untilMs
+           RETURNING id`,
+        )
+        .all({ threadId, fromMs, untilMs, now: this.now() }) as Array<{ id: string }>;
+      return ok(rows.map((row) => row.id));
+    } catch (cause) {
+      return err(new DbError(`Failed to complete messages of a stopped run: ${String(cause)}`, cause instanceof Error ? cause : undefined));
+    }
+  }
+
+  /**
+   * IDs of the thread's non-collaboration items that still wait to run
+   * ('pending', or 'failed' awaiting a retry) and were enqueued no later than
+   * the given item. Used to keep steering in order.
+   */
+  findOlderWaiting(threadId: string, queueItemId: string): Result<string[], DbError> {
+    try {
+      const rows = this.db
+        .prepare(
+          `SELECT id FROM queue_items
+           WHERE thread_id = @threadId
+             AND id != @id
+             AND type != 'collaboration'
+             AND status IN ('pending', 'failed')
+             AND created_at <= (SELECT created_at FROM queue_items WHERE id = @id)
+           ORDER BY created_at ASC`,
+        )
+        .all({ threadId, id: queueItemId }) as Array<{ id: string }>;
+      return ok(rows.map((row) => row.id));
+    } catch (cause) {
+      return err(new DbError(`Failed to look up waiting queue items: ${String(cause)}`, cause instanceof Error ? cause : undefined));
+    }
+  }
+
   /** Moves a queue item directly to dead_letter state. */
   markDeadLetter(id: string, errorMessage: string): Result<void, DbError> {
     try {

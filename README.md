@@ -84,6 +84,8 @@ integration, or automation is safe without your configuration and review.
 - **WhatsApp** — WhatsApp Web bridge via Baileys, supports dedicated number or self-chat mode
 - **Email** — IMAP polling + SMTP send (imapflow / nodemailer), thread tracking via References / In-Reply-To headers _(IMAP polling verified against a live KPN mailbox; SMTP send not yet verified live)_
 - **Browser voice** — Opt-in authenticated WebRTC sessions at `/voice/`, backed by the durable queue and configured persona policy
+- **Steer a running agent** — A message you send while the agent is still working reaches the run mid-turn, so "put 5 milk on the list… oh wait, make that 2" just works (claude-code, openai-compatible). See [Steering a Run](#steering-a-run)
+- **Stop a running agent** — Send `/stop` (or `/cancel`) in the chat to abort the run that is working on your message, or use `talonctl run cancel`. See [Stopping a Run](#stopping-a-run)
 - **Replies, threads and reactions** — On Telegram and WhatsApp the agent sees which message a user replied to, can answer as a native reply, can react with an emoji instead of writing (👍 for "understood"), and is told when a user reacts to one of its messages. Telegram forum topics are separate conversations. See [Replies, Threads and Reactions](#replies-threads-and-reactions)
 
 ### Agent System
@@ -490,10 +492,17 @@ dataDir: data
 | `voice`                | Optional browser voice listener, authentication, live model, and lifecycle limits |
 | `attachments`          | Outbound attachments: allowed roots, denylist, size/count limits, allowed MIME types |
 | `subagentCli`          | Opt-in direct Claude Code adapter for bounded sub-agent generations             |
+| `subagentSandbox`      | Opt-in contained Codex runner (`codex-sandbox`) for bounded sub-agent generations |
+| `subagents`            | Per-sub-agent model failover chains overriding the manifest model             |
+| `a2a`                  | Persona delegation limits: hops, per-target concurrency/backlog, TTL, notification window |
+| `images`               | Image ingestion limits and normalized-file retention (fixed until restart)    |
 | `langfuse`             | Langfuse observability: API keys, base URL, environment, flush settings       |
 | `sprites`              | Sprites.dev execution environments: token, resource limits, defaults          |
 | `scripts`              | Model-written scripts in a Docker container: image, limits, approval lifetime. See [Scripts](#scripts) |
+| `sandbox` / `ipc`      | Sandbox runtime limits and IPC socket/polling settings                        |
 | `logLevel` / `dataDir` | Runtime logging level and data root                                           |
+
+Every field, type and default is listed in [docs/reference/config-schema.mdx](docs/reference/config-schema.mdx).
 
 For the context-management strategies and migration details, see [docs/context-management.md](docs/context-management.md).
 
@@ -648,6 +657,40 @@ channels:
       botToken: ${SLACK_BOT_TOKEN}
       appToken: ${SLACK_APP_TOKEN}
 ```
+
+#### Steering a Run
+
+A message you send while the agent is still working on your previous one reaches the running run, without a prefix or command:
+
+> put 5 milk on the shopping list
+> oh wait, make that 2
+
+The agent sees the second message between its tool calls, marked as sent while it was working, and can correct course before it answers.
+
+- **Providers:** claude-code (the SDK's streaming input; the message is folded in between tool rounds, or answered in a follow-up turn of the same run) and openai-compatible (added before the wrapper's next model step; the Responses API mode does not steer). Gemini CLI and Codex CLI cannot take a message mid-run: there the message waits in the queue and runs next, as before.
+- **Nothing gets lost:** the message is stored and queued as usual before it is offered to the run. Its queue item is settled when the run ends: completed when the run succeeded and its model saw the message, or when its answer was already delivered (so a run that fails later does not answer it twice); otherwise left in the queue, so it runs on its own. After a failed run that can be before the failed message's retry, because the queue skips a failed item while it waits for its backoff. A daemon crash leaves it queued too.
+- **Order is kept:** a message is not steered while an older message of the conversation still waits in the queue (for example a photo sent just before "use that one"); it then waits behind it. Once one message of a run could not be steered, later ones queue behind it as well.
+- **Scope:** only foreground runs of the same conversation and persona. Schedule, A2A and voice runs never take steering messages; reactions and image messages never steer. At most 10 messages are steered into one run; more queue.
+- **Answers:** when the message arrives after Claude finished its turn, Claude answers it in a follow-up turn of the same run. Each turn's answer is delivered as soon as that turn ends, as its own message (a turn that is only `NO_REPLY` stays silent). Token usage of all turns is summed on the run; the cost is the query's running total.
+- Set `agentRunner.steering: false` to turn it off (every message then waits in the queue). Hot reload applies it to new messages.
+
+`/stop` is the hard stop: it ends the run and drops every message you sent while it was working, steered or not. After "put 5 milk on the list", "oh wait, make that 2" and `/stop`, nothing more happens.
+
+#### Stopping a Run
+
+Send `/stop` or `/cancel` in a conversation to abort the agent run that is working on it. The command is answered by Talon itself, in every chat channel (Telegram, Slack, Discord, WhatsApp, email, terminal):
+
+- It is handled before queueing, so it never waits behind the run it should stop, and it is never stored as a message or shown to the agent.
+- Only a sender who passes the chat's normal gates (`allowedChatIds`, allowed senders, group rules such as `requireMention`) can use it. In a Telegram group with `requireMention`, send `@YourBot /stop` or reply to one of the bot's messages with `/stop`; `/stop@OtherBot` is ignored.
+- Talon replies `Stopped.`, or `Nothing is running.` when no run is in flight.
+- The whole message must be the command, apart from leading bot mentions: in a Slack channel, where Talon only sees messages that mention it, send `@YourBot /stop`. A reply in a Slack thread is a separate conversation from the channel message that started the run, so `/stop` there answers "Nothing is running." An email reply that quotes the previous mail is a normal message, and Slack's client may treat a bare `/stop` as a slash command (start it with a space or a mention, or use the CLI).
+- A stop that arrives after the agent finished working (while its answer is being delivered) answers "Nothing is running.": the answer is already on its way.
+- The provider is stopped, not just ignored: the Claude SDK query is aborted, and CLI providers (Gemini CLI, Codex CLI, the openai-compatible wrapper) get SIGTERM and, after 5 s, SIGKILL. In-flight host-tool calls of the run stop waiting, and `execution_env` sandboxes the run created with `autoDestroy` are destroyed.
+- The run is recorded as `cancelled` and its queue item completes without a retry, so it does not come back after a restart. An A2A run stopped with `talonctl run cancel` is stopped by canceling its A2A task: the task is `canceled`, and the run is recorded `failed` with "A2A task canceled", as for `persona_task_cancel`.
+- `/stop` is a hard stop: messages you sent while the run was working (between its start and the `/stop`) are dropped too, whether or not they were steered into it. Messages that were already waiting when the run started, and anything you send after `/stop`, run as usual. Text the agent already delivered is kept in the conversation. A2A tasks the run delegated and background agents keep running; cancel those with `persona_task_cancel`, `talonctl a2a cancel` or `background_agent` `cancel`. Voice sessions end with their own lifecycle and are not stopped by `/stop`.
+- Every stop request is audit-logged as `run.cancel` (who, which channel, which run, and whether anything was running).
+
+From the host, `talonctl run list` shows the in-flight runs and `talonctl run cancel <run-id|thread-id>` stops one (see [Runs](#runs)).
 
 #### Replies, Threads and Reactions
 
@@ -1838,6 +1881,7 @@ Agent run completes → selected trigger metric exceeds threshold?
   ```
 
   "Missed" is worked out from the database (outbound rows from other threads' runs since the session's last completed run), so a daemon restart between the send and the reply loses nothing, and each message is shown once. A run that fails shows them again on the retry. At most 20 messages and 16,000 characters are shown; older ones are counted in an `[N earlier messages … are omitted]` line. Fresh sessions get the messages from Recent Messages instead. Voice, A2A and schedule runs never resume a session, so they are unaffected.
+- **Summarizer falls back to the main model on openai-compatible** — the observer, reflector and legacy summarizer default to a hosted model. When none of a summarizer's models resolves from the configuration at startup (no API key, for example; this is a config check, not a network call), an openai-compatible provider runs it on its own endpoint and `options.defaultModel` instead, so rotation works without any cost beyond the main model. The fallback uses the provider's base URL, credential, `options.headers` and `options.providerOptions`, always over Chat Completions (also for a provider with `apiMode: responses`), with the summarizer's output budget capped at a quarter of `contextWindowTokens`. It needs `options.defaultModel`; the daemon logs which summarizer runs on which model, or why there is no fallback. A `subagents.<name>` override is never replaced, not even when it does not resolve (rotation then stays off and a warning says so). Claude Code and Codex compact their own sessions and get no fallback; neither does Gemini. Bindings are made at startup; a config reload does not change them.
 - **Stateless providers observe on window overflow** — a provider without a provider-side session (openai-compatible without `sessionMode: previous_response_id`, Gemini CLI) rebuilds its context every run, so its prompt rarely reaches `thresholdRatio` and the usage trigger alone would leave everything between the last observation and the recent window unseen. With `summarizer: session-observer`, once `2 × recentMessageCount` messages are unobserved, the observer compresses all but the newest `recentMessageCount` and the observation boundary moves to the last observed message. These runs are shown up to `2 × recentMessageCount` recent messages, so every message is either in the observation log or shown verbatim. The observer runs roughly once per `recentMessageCount` messages; no session is rotated, no `continue` is queued, and a stale pre-roll tail is removed. The legacy `session-summarizer` re-summarizes the whole thread and does not do this; use `session-observer` for stateless providers.
 - **Durable completion state** — each observation persists `taskComplete` in metadata. When the observer flags the prior turn as complete, the assembler suppresses "Current task:" / "Next step:" hints so stale task pointers don't survive rotation and cause the agent to re-enter old work.
 
@@ -2703,6 +2747,25 @@ npx talonctl doctor --config talond.yaml
 npx talonctl queue-purge
 npx talonctl queue-purge --statuses dead_letter,failed
 npx talonctl queue-purge --all
+```
+
+### Runs
+
+| Command               | Description                                                                         |
+| --------------------- | ----------------------------------------------------------------------------------- |
+| `run list`            | List the agent runs that are in flight right now                                    |
+| `run cancel <target>` | Stop a run by run ID, or the foreground run of a thread by thread ID (like `/stop`) |
+
+Both talk to the running daemon over IPC; there is no database fallback, because only the daemon can abort a run. A stopped run is recorded as `cancelled` and its queue item is not retried. Cancelling an A2A run by run ID cancels its A2A task (the delegating persona is woken, like `talonctl a2a cancel`). The command exits 1 when nothing was stopped.
+
+| Option             | Description                    | Default           |
+| ------------------ | ------------------------------ | ----------------- |
+| `--ipc-dir <path>` | Daemon IPC directory           | `data/ipc/daemon` |
+| `--timeout <ms>`   | How long to wait for the daemon | `5000`            |
+
+```bash
+npx talonctl run list
+npx talonctl run cancel 5f0c2a8e-2b1d-4a8e-9a55-0f4f3c1d2e77
 ```
 
 ### WhatsApp Authentication

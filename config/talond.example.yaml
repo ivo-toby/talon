@@ -190,6 +190,10 @@ queue:
 
 agentRunner:
   defaultProvider: claude-code
+  # Hand a chat message that arrives while the agent is still working to the
+  # running run ("put 5 milk on the list… oh wait, make that 2"). Supported by
+  # claude-code and openai-compatible; other providers queue it. Default: true.
+  steering: true
   providers:
     claude-code:
       enabled: true
@@ -261,6 +265,8 @@ agentRunner:
         # overrides the provider-level fallback above.
     # Add more OpenAI-compatible endpoints by giving each provider a unique
     # name and pointing type at the shared implementation.
+    # If no observer/reflector model is reachable (no API key, no subagents
+    # override), these providers run them on their own defaultModel instead.
     # Without sessionMode: previous_response_id these providers are stateless:
     # every run rebuilds its context. Prefer summarizer: session-observer for
     # them; it also observes the messages that leave the recent window, which

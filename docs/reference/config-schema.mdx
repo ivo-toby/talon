@@ -97,14 +97,19 @@ personas:
 |---|---|---|---|
 | `name` | string | required | Persona name |
 | `model` | string | `claude-sonnet-5-5` | Model identifier |
-| `provider` | string | — | Optional provider override |
+| `provider` | non-empty string | `agentRunner.defaultProvider` | Foreground provider override |
+| `reasoningEffort` | `none \| minimal \| low \| medium \| high \| xhigh \| max \| ultra` | — | Reasoning effort. Only `codex-cli` (`minimal`..`ultra`) and `openai-compatible` (all values, and only with `options.apiMode: responses`) accept it, matched on the provider's `type` (or name). Validated against the foreground provider and, when set, `backgroundProvider`; any other provider is a config error. Use the base model name, not an effort suffix |
+| `backgroundProvider` | non-empty string | — | Provider for background agents this persona spawns. Must be enabled under `backgroundAgent.providers`. When unset, the foreground `provider` is used if it is enabled there, otherwise `backgroundAgent.defaultProvider` |
+| `backgroundModel` | non-empty string | — | Model for those background runs. Requires `backgroundProvider` |
 | `systemPromptFile` | string | — | Path to `system.md` |
+| `queryTimeoutMinutes` | integer `1..480` | `10` | Maximum wait for a single agent query; raise for long Codex or research tasks |
 | `skills` | string[] | `[]` | Attached skill names |
 | `subagents` | string[] | `[]` | Allowed sub-agent names |
 | `capabilities.allow` | string[] | `[]` | Allowed capability labels |
 | `capabilities.requireApproval` | string[] | `[]` | Approval-gated capability labels |
 | `mounts` | array | `[]` | Sandbox mounts |
 | `maxConcurrent` | integer ≥ 1 | — | Optional per-persona concurrency cap |
+| `executionEnv` | object | — | Per-persona defaults for [Sprites](#sprites) execution environments; see below |
 | `nativeTools` | boolean | unset (off) | Provider-native shell/filesystem tools (Claude Bash/Read/Write, Mastra workspace tools, Gemini core tools) on the host. Only an explicit `true` enables them; unset and `false` are both off, for the persona's own runs, its background agents and personas it delegates to. Required for codex-cli, which cannot switch them off: config load refuses a persona without it when codex-cli is its `provider`, its `backgroundProvider`, or (with `subagent.background`) its implicit background fallback. See [Provider-native tools](https://github.com/ivo-toby/talon#provider-native-tools) |
 
 ### `personas[].mounts[]`
@@ -121,6 +126,30 @@ mounts:
 | `source` | string | required | Host path |
 | `target` | string | required | Mount target in the sandbox |
 | `mode` | `ro \| rw` | `ro` | Mount mode |
+
+### `personas[].executionEnv`
+
+```yaml
+executionEnv:
+  sandboxDefault: true
+  workingDirectory: /workspace
+  resourceLimits:
+    cpus: 4
+    memoryMb: 8192
+```
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `sandboxDefault` | boolean | `false` | When `true`, `background_agent spawn` defaults to `sandbox=true` |
+| `baseSnapshot` | string | — | Reserved for snapshot-based creation; currently unsupported by the runtime |
+| `workingDirectory` | string | `/workspace` | VM working directory for this persona |
+| `resourceLimits.cpus` | number ≥ 0.25 | `sprites.resourceLimits.cpus` | CPU override |
+| `resourceLimits.memoryMb` | integer ≥ 256 | `sprites.resourceLimits.memoryMb` | Memory override in MB |
+| `resourceLimits.diskGb` | integer ≥ 1 | `sprites.resourceLimits.diskGb` | Disk override in GB |
+
+Every `resourceLimits` field is optional here; unset fields fall back to the
+`sprites.resourceLimits` values. Sandboxed spawns also need the
+`execution.env` capability.
 
 ---
 
@@ -141,7 +170,7 @@ channels:
 
 | Field | Type | Default | Description |
 |---|---|---|---|
-| `type` | `telegram \| whatsappBusiness \| whatsappBaileys \| slack \| email \| discord \| terminal` | required | Channel connector type |
+| `type` | `telegram \| whatsapp \| whatsappBusiness \| whatsappBaileys \| slack \| email \| discord \| terminal` | required | Channel connector type |
 | `name` | string | required | Channel name |
 | `config` | object | `{}` | Connector-specific config |
 | `tokenRef` | string | — | Optional token reference |
@@ -150,7 +179,8 @@ channels:
 
 Notes:
 
-- The config schema accepts `whatsappBusiness`, not the legacy CLI alias `whatsapp`.
+- `whatsapp` is a legacy alias for `whatsappBusiness` (same Cloud API connector); prefer `whatsappBusiness` in new configs. Baileys is always `whatsappBaileys`.
+- With `voice.enabled: true`, the channel name `browser-voice` is reserved and rejected at config load.
 - `showToolCalls` is optional in config; when omitted the runtime behaves as `false`.
 
 ---
@@ -376,6 +406,7 @@ agentRunner:
 | Field | Type | Default | Description |
 |---|---|---|---|
 | `defaultProvider` | string | `claude-code` | Default foreground provider |
+| `steering` | boolean | `true` | Hand a chat message that arrives while the agent is working to the running run, so it is taken into account mid-run. claude-code and openai-compatible only; other providers queue it. See [Channels: steering a run](../guides/channels#steering-a-run) |
 | `providers` | record | built-in `claude-code` entry | Provider configs |
 
 ### `agentRunner.providers.<name>`
@@ -399,14 +430,16 @@ providers:
 | Field | Type | Default | Description |
 |---|---|---|---|
 | `enabled` | boolean | `false` | Enable the provider |
+| `type` | non-empty string | provider name | Implementation to use (`claude-code`, `codex-cli`, `gemini-cli`, `openai-compatible`); lets one implementation run under another name, e.g. `ollama-mac` |
 | `command` | string | required | CLI command |
 | `contextWindowTokens` | integer ≥ 1000 | `200000` | Context window size |
 | `options` | object | — | Provider-specific options |
 | `contextManagement.enabled` | boolean | `false` | Enable rotation |
-| `contextManagement.triggerMetric` | enum | — | Required when enabled |
-| `contextManagement.thresholdRatio` | number 0-1 | — | Required when enabled |
+| `contextManagement.triggerMetric` | `input_tokens \| cache_read_input_tokens \| cache_creation_input_tokens \| cache_total_input_tokens` | — | Required when enabled |
+| `contextManagement.thresholdRatio` | number `0..1` | — | Required when enabled |
 | `contextManagement.recentMessageCount` | integer ≥ 0 | `10` | Messages retained after rotation |
-| `contextManagement.summarizer` | string | — | Required when enabled |
+| `contextManagement.summarizer` | non-empty string | — | Required when enabled (`session-summarizer`, or `session-observer` for observational memory) |
+| `contextManagement.reflectionThresholdChars` | integer ≥ 1000 | `40000` | Observation-log size that triggers the reflector; only used with `summarizer: session-observer` |
 
 Built-in schema default:
 
@@ -458,7 +491,43 @@ backgroundAgent:
 | `providers` | record | built-in `claude-code` entry | Provider configs |
 | `claudePath` | string | — | Legacy shortcut for creating a `claude-code` provider when no explicit providers are set |
 
-`backgroundAgent.providers.<name>` uses the same provider shape as `ProviderConfigSchema`: `enabled`, `command`, `contextWindowTokens`, and optional `options`.
+`backgroundAgent.providers.<name>` uses the same provider shape as `ProviderConfigSchema`: `enabled` (default `false`), optional `type`, `command`, `contextWindowTokens` (default `200000`), and optional `options`. There is no `contextManagement` here. An omitted `providers` record defaults to an enabled `claude-code` entry (`command: claude`).
+
+---
+
+## `sprites`
+
+Optional [Sprites.dev](https://sprites.dev) execution environments for
+sandboxed background agents. See also [`personas[].executionEnv`](#personasexecutionenv).
+
+```yaml
+sprites:
+  enabled: true
+  token: ${SPRITES_TOKEN}
+  apiBaseUrl: https://api.sprites.dev
+  workingDirectory: /workspace
+  createTimeoutMs: 60000
+  execTimeoutMs: 1200000
+  autoDestroyOnCompletion: true
+  resourceLimits:
+    cpus: 2
+    memoryMb: 4096
+    diskGb: 20
+```
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `enabled` | boolean | `false` | Enable the Sprites integration |
+| `token` | string | `""` | Sprites.dev API token; required (non-blank) when enabled |
+| `apiBaseUrl` | URL string | `https://api.sprites.dev` | API endpoint |
+| `defaultBaseSnapshot` | string | — | Reserved for snapshot-based creation; currently unsupported by the runtime |
+| `workingDirectory` | string | `/workspace` | Default working directory inside the VM. Created when the VM starts; if that is not allowed, Talon uses the VM user's home and logs a warning |
+| `createTimeoutMs` | integer ≥ 1000 | `60000` | VM creation timeout |
+| `execTimeoutMs` | integer ≥ 1000 | `1200000` | Default command execution timeout (20 min) |
+| `autoDestroyOnCompletion` | boolean | `true` | Destroy VMs when the owning task finishes |
+| `resourceLimits.cpus` | number ≥ 0.25 | `2` | CPU cores per VM |
+| `resourceLimits.memoryMb` | integer ≥ 256 | `4096` | RAM in MB |
+| `resourceLimits.diskGb` | integer ≥ 1 | `20` | Disk in GB |
 
 ---
 
@@ -493,6 +562,167 @@ langfuse:
 
 ---
 
+## `subagentCli`
+
+Opt-in direct CLI adapters for bounded sub-agent generations, authenticated
+with the daemon user's existing Claude Code subscription login (not
+`auth.providers`). Each attempt is a single isolated generation: no Talon host
+tools, MCP servers, provider sessions or persona tool access.
+
+```yaml
+subagentCli:
+  claudeCode:
+    enabled: true
+    command: claude
+```
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `claudeCode.enabled` | boolean | `false` | Enable the `claude-code` provider slot in `subagents.*.model[]` |
+| `claudeCode.command` | non-empty string | `claude` | Claude Code CLI path or command name |
+
+Separate from `agentRunner`/`backgroundAgent` providers. Changes need a daemon
+restart; hot reload does not rebuild the sub-agent resolver.
+
+---
+
+## `subagentSandbox`
+
+Optional separately contained Codex subscription runner, backing the
+`codex-sandbox` provider slot in `subagents.*.model[]`. The Codex process runs
+in its own container (`deploy/Dockerfile.codex-runner`), never inside `talond`.
+
+```yaml
+subagentSandbox:
+  codex:
+    enabled: true
+    endpoint: http://codex-runner:9700 # native daemon: http://127.0.0.1:9700
+    token: ${TALON_CODEX_RUNNER_TOKEN}
+    startupTimeoutMs: 30000
+```
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `codex.enabled` | boolean | `false` | Enable the contained Codex runner |
+| `codex.endpoint` | URL string | `http://codex-runner:9700` | Runner endpoint |
+| `codex.startupTimeoutMs` | integer `1000..120000` | `30000` | How long the daemon waits for the runner's `/readyz` at boot before it starts channels, scheduling or queue work |
+| `codex.token` | string, ≥ 32 chars | — | Shared bearer token for Talon → runner traffic; required when enabled. The documented placeholder value is rejected |
+
+Selecting `codex-sandbox` in any `subagents.*.model[]` chain while
+`subagentSandbox.codex.enabled` is false is a config error. Changes need a
+daemon restart.
+
+---
+
+## `subagents`
+
+```yaml
+subagents:
+  memory-groomer:
+    model:
+      - provider: ollama
+        name: qwen3-30b
+      - provider: anthropic
+        name: claude-haiku-5-5
+```
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `subagents.<name>.model` | array, ≥ 1 entry | — | Ordered model failover chain for a sub-agent; the manifest model is the final fallback |
+| `model[].provider` | `anthropic \| openai \| google \| ollama \| claude-code \| codex-sandbox` | required | Sub-agent model provider slot |
+| `model[].name` | non-empty string | required | Model name for that provider |
+| `model[].maxTokens` | integer > 0 | manifest value | Optional max output tokens; advisory for subscription-backed slots |
+| `model[].timeoutMs` | integer ≥ 1000 | manifest value | Optional per-model timeout; on expiry the call is aborted and the next model is tried |
+| `model[].providerOptions` | object | — | Vendor-specific options, effective only for `ollama` passthrough |
+
+`anthropic`, `openai`, `google` and `ollama` are AI SDK provider slots.
+`claude-code` requires [`subagentCli.claudeCode`](#subagentcli) and
+`codex-sandbox` requires an enabled [`subagentSandbox.codex`](#subagentsandbox).
+`subagents.*.model[].provider` is not an agent runtime provider: `codex-cli`,
+`gemini-cli` and `openai-compatible` are invalid here; use `ollama` for
+OpenAI-compatible sub-agent endpoints.
+
+The `vision` sub-agent may only use vision-capable inference slots
+(`anthropic`, `openai`, `google`, `ollama`). Config load rejects a text-only
+entry such as `claude-code` or `codex-sandbox` instead of skipping it, and
+startup revalidates the full effective chain including the manifest fallback.
+
+---
+
+## `a2a`
+
+Limits for in-process persona delegation (`persona_send`,
+`persona_task_status`, `persona_task_cancel`). Omit the block to accept the
+defaults.
+
+```yaml
+a2a:
+  maxHops: 4
+  maxConcurrentPerTarget: 1
+  maxQueuedPerTarget: 10
+  maxAttempts: 1
+  taskTtlMinutes: 60
+  notifyBatchWindowSeconds: 20
+```
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `maxHops` | integer `1..32` | `4` | Maximum delegation chain depth; a task is rejected when `hopCount >= maxHops` |
+| `maxConcurrentPerTarget` | integer `1..100` | `1` | A2A tasks that may run at once for one target persona; further tasks wait FIFO |
+| `maxQueuedPerTarget` | integer `0..1000` | `10` | A2A tasks that may wait for one target persona; submissions beyond it are rejected |
+| `maxAttempts` | integer `1..20` | `1` | Queue attempts for a `collaboration` item before dead-letter; a task is marked `failed` only on the final attempt |
+| `taskTtlMinutes` | integer `1..1440` | `60` | Non-terminal tasks older than this are canceled by the reaper |
+| `notifyBatchWindowSeconds` | integer `0..600` | `20` | Fixed batching window for completion notifications: a source thread is woken once its oldest finished, unnotified task is this old. `0` delivers on the next notifier tick (~5 s) |
+
+The `a2a` limits are fixed until restart: `talonctl reload` logs a warning
+when the block changed and keeps using the running values. Which
+personas a persona may delegate to is set by its `persona.send:<persona-name>`
+capability labels, not here. See
+[ADR 0003](https://github.com/ivo-toby/talon/blob/main/docs/adr/0003-a2a-completion-notification.md).
+
+---
+
+## `images`
+
+Inbound image ingestion and normalization (Telegram, WhatsApp Business and
+Baileys, email). Pixels only ever go to the `vision` sub-agent; the main agent
+gets text descriptors and saved Findings. Omit the block to accept the
+defaults.
+
+```yaml
+images:
+  maxInputBytes: 10485760
+  maxPerMessage: 5
+  maxPerInspection: 5
+  maxEdge: 4096
+  jpegQuality: 85
+  maxInputPixels: 100000000
+  maxNormalizedBytes: 3750000
+  retentionHours: 24
+```
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `maxInputBytes` | integer ≥ 1 | `10485760` (10 MiB) | Maximum input bytes per Image; actual bytes are checked, not just declared sizes |
+| `maxPerMessage` | integer ≥ 1 | `5` | Upload slots per message; eligible attachments beyond it are Rejected/`count_limit` |
+| `maxPerInspection` | integer ≥ 1 | `5` | Maximum distinct current-thread Image IDs per Inspection; independent of `maxPerMessage` |
+| `maxEdge` | integer ≥ 1 | `4096` | Longest edge of the normalized file in pixels; aspect ratio preserved, no upscaling |
+| `jpegQuality` | integer `1..100` | `85` | JPEG quality of normalized files |
+| `maxInputPixels` | integer `1..268402689` | `100000000` | Maximum decoded source pixels (width × height); larger sources are Rejected/`size_limit` before decoding (decompression-bomb guard). Capped at sharp's own limit |
+| `maxNormalizedBytes` | integer ≥ 1 | `3750000` | Maximum normalized JPEG bytes; quality, then edge, is stepped down until it fits, otherwise Rejected/`size_limit`. The default keeps base64 under Anthropic's 5 MB per-image limit |
+| `retentionHours` | number > 0 | `24` | How long normalized files are kept; fractional values (e.g. `0.5`) are valid. Image rows, GPS/EXIF, Findings and conversation text are not deleted by this setting |
+
+The `images` block is fixed for the process lifetime. Connectors select and
+fetch attachments under these limits, so `talonctl reload` keeps the running
+values (connectors included) and logs a warning; restart the daemon to apply a
+change. Email's 10 MiB whole-message cap leaves roughly 7.5 MiB or less for one
+decoded image. The fetch (60 s per message) and normalization (60 s per
+message, at most 3 attempts per Image) deadlines are fixed constants, not
+configuration. See
+[ADR 0001](https://github.com/ivo-toby/talon/blob/main/docs/adr/0001-vision-subagent.md).
+
+---
+
 ## `attachments`
 
 Files an agent may attach to outbound messages with `channel_send` `attachments`. Personas also need the `channel.attach:*` capability. Supported on every channel except terminal and browser voice. Fixed for the process lifetime (a reload keeps the running values). Design: [ADR 0003](../adr/0003-outbound-attachments.md).
@@ -518,30 +748,3 @@ attachments:
 | `outbound.allowedMimeTypes` | string[] | common images, PDF, plain text, CSV, Markdown, JSON | MIME types sniffed from the file contents; the extension is never trusted |
 
 With `threadArtifacts: false` and no `allowedRoots`, attachments are off. The path checks limit which paths an agent can name. A persona with `nativeTools: true` can copy any file it can read into an allowed root first, so Talon warns at startup for personas that combine `channel.attach` with native tools.
-
----
-
-## `subagents`
-
-```yaml
-subagents:
-  memory-groomer:
-    model:
-      - provider: ollama
-        name: qwen3-30b
-      - provider: anthropic
-        name: claude-haiku-5-5
-```
-
-| Field | Type | Default | Description |
-|---|---|---|---|
-| `subagents.<name>.model` | array | — | Ordered model failover chain for a sub-agent |
-| `model[].provider` | `anthropic \| openai \| google \| ollama` | required | AI SDK model provider slot |
-| `model[].name` | string | required | Model name for that provider |
-| `model[].maxTokens` | integer > 0 | manifest value | Optional max output tokens |
-| `model[].timeoutMs` | integer ≥ 1000 | manifest value | Optional per-model timeout |
-| `model[].providerOptions` | object | — | Vendor-specific options, effective only for `ollama` passthrough |
-
-`subagents.*.model[].provider` is not an agent runtime provider. `codex-cli`,
-`claude-code`, `gemini-cli`, and `openai-compatible` are invalid here; use
-`ollama` for OpenAI-compatible sub-agent endpoints.

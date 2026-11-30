@@ -120,7 +120,9 @@ type WrapperEvent =
         cacheReadTokens?: number;
       };
     }
-  | { type: 'error'; message: string; diagnostic?: ProviderErrorDiagnostic };
+  | { type: 'error'; message: string; diagnostic?: ProviderErrorDiagnostic }
+  /** A steering message from stdin was added to the conversation before a model step. */
+  | { type: 'steer_consumed'; id: string };
 
 function emit(event: WrapperEvent): void {
   process.stdout.write(`${JSON.stringify(event)}\n`);
@@ -183,7 +185,7 @@ async function main(): Promise<void> {
   let aggregatedText = '';
 
   try {
-    const input = parseInput(await readStdin());
+    const input = parseInput(await readInputLine());
     installStreamOptionsInterceptor(input.baseUrl);
 
     // These tools run with host authority (uncontained filesystem, local shell).
@@ -357,6 +359,18 @@ async function main(): Promise<void> {
     // naturally once it emits a no-tool-calls turn.
     const stream = await agent.stream(input.prompt, {
       maxSteps: input.maxSteps ?? DEFAULT_MAX_STEPS,
+      // Steering: messages the user sent while this run works arrive on
+      // stdin and join the conversation before the next model step, after
+      // the tool results of the previous one.
+      prepareStep: ({ messageList }) => {
+        const steers = steeringInbox.splice(0);
+        if (steers.length === 0) return undefined;
+        for (const steer of steers) {
+          messageList.add({ role: 'user', content: steer.content }, 'user');
+          emit({ type: 'steer_consumed', id: steer.id });
+        }
+        return { messageList };
+      },
       ...(input.providerOptions ? { providerOptions: input.providerOptions } : {}),
     });
     const shouldStream = input.streamEvents !== false;
@@ -544,6 +558,9 @@ async function main(): Promise<void> {
   } finally {
     await mcpClient?.disconnect().catch(() => {});
     await workspace?.destroy().catch(() => {});
+    // The host may keep stdin open for steering; stop reading so the process
+    // can exit once the run is done.
+    process.stdin.destroy();
   }
 }
 
@@ -644,12 +661,58 @@ function parseInput(raw: string): WrapperInput {
   };
 }
 
-async function readStdin(): Promise<string> {
-  const chunks: Buffer[] = [];
-  for await (const chunk of process.stdin) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
-  }
-  return Buffer.concat(chunks).toString('utf8');
+/** Steering messages read from stdin, waiting for the next model step. */
+const steeringInbox: Array<{ id: string; content: string }> = [];
+
+/**
+ * Reads the input JSON from the first stdin line (or all of stdin when it
+ * ends without a newline, as background runs send it). Every later line is a
+ * steering message `{"type":"steer","id","content"}` and is queued for the
+ * next model step; stdin may stay open for the whole run.
+ */
+async function readInputLine(): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let buffer = '';
+    let first: string | null = null;
+    const onLine = (line: string): void => {
+      if (first === null) {
+        first = line;
+        resolve(line);
+        return;
+      }
+      const trimmed = line.trim();
+      if (!trimmed) return;
+      try {
+        const parsed = JSON.parse(trimmed) as unknown;
+        if (
+          isRecord(parsed) &&
+          parsed.type === 'steer' &&
+          typeof parsed.id === 'string' &&
+          typeof parsed.content === 'string'
+        ) {
+          steeringInbox.push({ id: parsed.id, content: parsed.content });
+        }
+      } catch {
+        // Ignore malformed steering lines; the host never consumes them.
+      }
+    };
+    process.stdin.setEncoding('utf8');
+    process.stdin.on('data', (chunk: string) => {
+      buffer += chunk;
+      let newline = buffer.indexOf('\n');
+      while (newline !== -1) {
+        onLine(buffer.slice(0, newline));
+        buffer = buffer.slice(newline + 1);
+        newline = buffer.indexOf('\n');
+      }
+    });
+    process.stdin.on('end', () => {
+      if (buffer.length > 0) onLine(buffer);
+      buffer = '';
+      if (first === null) resolve('');
+    });
+    process.stdin.on('error', reject);
+  });
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

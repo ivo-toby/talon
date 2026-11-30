@@ -13,6 +13,22 @@ interface ProviderCredentials {
   baseURL?: string;
 }
 
+/**
+ * Prefix of a sub-agent model provider that reuses an agent-runner provider's
+ * own endpoint: `agent-provider:<providerName>`. Bound by the daemon as the
+ * summarizer fallback (`src/daemon/summarizer-fallback.ts`); it reaches only
+ * endpoints the operator already configured for an openai-compatible provider.
+ */
+export const AGENT_PROVIDER_MODEL_PREFIX = 'agent-provider:';
+
+/** OpenAI-compatible endpoint of an agent-runner provider. */
+export interface AgentProviderEndpoint {
+  baseURL: string;
+  apiKey?: string;
+  /** Extra request headers, as the provider's runtime sends them. */
+  headers?: Record<string, string>;
+}
+
 interface ModelConfig {
   provider: string;
   name: string;
@@ -60,9 +76,17 @@ export class ModelResolver {
     private readonly sandbox: SubAgentSandboxConfig = {
       codex: { enabled: false, endpoint: 'http://codex-runner:9700', startupTimeoutMs: 30_000 },
     },
+    private readonly agentProviderEndpoints: Readonly<Record<string, AgentProviderEndpoint>> = {},
   ) {}
 
   async resolve(config: ModelConfig): Promise<Result<LanguageModel, ConfigError>> {
+    if (config.provider.startsWith(AGENT_PROVIDER_MODEL_PREFIX)) {
+      return this.resolveAgentProvider(
+        config.provider.slice(AGENT_PROVIDER_MODEL_PREFIX.length),
+        config.name,
+      );
+    }
+
     if (isSubscriptionCliProvider(config.provider)) {
       return this.resolveSubscriptionCli(config.provider, config.name);
     }
@@ -154,6 +178,35 @@ export class ModelResolver {
         token: codex.token,
       }),
     );
+  }
+
+  /** An agent-runner provider's own OpenAI-compatible endpoint. */
+  private async resolveAgentProvider(
+    providerName: string,
+    modelName: string,
+  ): Promise<Result<LanguageModel, ConfigError>> {
+    const endpoint = this.agentProviderEndpoints[providerName];
+    if (!endpoint) {
+      return err(
+        new ConfigError(`No OpenAI-compatible endpoint registered for agent provider "${providerName}"`),
+      );
+    }
+    try {
+      const { createOpenAICompatible } = await import('@ai-sdk/openai-compatible');
+      return ok(
+        createOpenAICompatible({
+          name: providerName,
+          baseURL: endpoint.baseURL,
+          ...(endpoint.apiKey ? { apiKey: endpoint.apiKey } : {}),
+          ...(endpoint.headers ? { headers: endpoint.headers } : {}),
+        })(modelName),
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      return err(
+        new ConfigError(`Failed to create model for agent provider ${providerName}/${modelName}: ${message}`),
+      );
+    }
   }
 
   private async createModel(

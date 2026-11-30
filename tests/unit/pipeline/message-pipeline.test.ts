@@ -686,3 +686,123 @@ describe('MessagePipeline', () => {
     });
   });
 });
+
+// ---------------------------------------------------------------------------
+// Inbound commands (`/stop`) — issue #348
+// ---------------------------------------------------------------------------
+
+describe('MessagePipeline inbound commands', () => {
+  function makeCommandPipeline(handle: ReturnType<typeof vi.fn>) {
+    const mocks = makeMocks();
+    const pipeline = new MessagePipeline(
+      mocks.messageRepo,
+      mocks.threadRepo,
+      mocks.channelRepo,
+      mocks.queueManager,
+      mocks.router,
+      mocks.auditLogger,
+      silentLogger(),
+      null,
+      null,
+      { handle } as unknown as import('../../../src/pipeline/inbound-commands.js').InboundCommandHandler,
+    );
+    vi.mocked(mocks.channelRepo.findByName).mockReturnValue(ok(makeChannelRow()));
+    return { mocks, pipeline };
+  }
+
+  it('a handled command is never persisted, queued, or given a thread', async () => {
+    const handle = vi.fn().mockResolvedValue('handled');
+    const { mocks, pipeline } = makeCommandPipeline(handle);
+    vi.mocked(mocks.threadRepo.findByExternalId).mockReturnValue(ok(null));
+
+    const result = await pipeline.handleInboundEvent(makeEvent({ content: '/stop' }));
+
+    expect(result._unsafeUnwrap()).toBe('command');
+    expect(handle).toHaveBeenCalledWith(
+      expect.objectContaining({ channelId: makeChannelRow().id, threadId: null }),
+    );
+    expect(mocks.threadRepo.insert).not.toHaveBeenCalled();
+    expect(mocks.messageRepo.insert).not.toHaveBeenCalled();
+    expect(mocks.queueManager.enqueue).not.toHaveBeenCalled();
+  });
+
+  it('passes the existing thread ID to the handler', async () => {
+    const handle = vi.fn().mockResolvedValue('handled');
+    const { mocks, pipeline } = makeCommandPipeline(handle);
+    vi.mocked(mocks.threadRepo.findByExternalId).mockReturnValue(ok(makeThreadRow()));
+
+    await pipeline.handleInboundEvent(makeEvent({ content: '/stop' }));
+    expect(handle).toHaveBeenCalledWith(expect.objectContaining({ threadId: makeThreadRow().id }));
+  });
+
+  it('a passed message continues through the normal path', async () => {
+    const handle = vi.fn().mockResolvedValue('pass');
+    const { mocks, pipeline } = makeCommandPipeline(handle);
+    vi.mocked(mocks.threadRepo.findByExternalId).mockReturnValue(ok(makeThreadRow()));
+    vi.mocked(mocks.messageRepo.insert).mockReturnValue(ok(makeMessageRow()));
+    vi.mocked(mocks.router.resolvePersona).mockReturnValue(ok('persona-uuid-1'));
+    vi.mocked(mocks.queueManager.enqueue).mockReturnValue(ok(makeQueueItem()));
+
+    const result = await pipeline.handleInboundEvent(makeEvent({ content: 'hello' }));
+    expect(result._unsafeUnwrap()).toBe('enqueued');
+    expect(mocks.queueManager.enqueue).toHaveBeenCalled();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Steering offers — a message for a thread with a running run
+// ---------------------------------------------------------------------------
+
+describe('MessagePipeline steering offers', () => {
+  function makeSteeringPipeline(offer: ReturnType<typeof vi.fn>) {
+    const mocks = makeMocks();
+    const pipeline = new MessagePipeline(
+      mocks.messageRepo,
+      mocks.threadRepo,
+      mocks.channelRepo,
+      mocks.queueManager,
+      mocks.router,
+      mocks.auditLogger,
+      silentLogger(),
+      null,
+      null,
+      null,
+      { offer } as unknown as import('../../../src/pipeline/steering.js').SteeringTarget,
+    );
+    vi.mocked(mocks.channelRepo.findByName).mockReturnValue(ok(makeChannelRow()));
+    vi.mocked(mocks.threadRepo.findByExternalId).mockReturnValue(ok(makeThreadRow()));
+    vi.mocked(mocks.messageRepo.insert).mockReturnValue(ok(makeMessageRow()));
+    vi.mocked(mocks.router.resolvePersona).mockReturnValue(ok('persona-uuid-1'));
+    vi.mocked(mocks.queueManager.enqueue).mockReturnValue(ok(makeQueueItem({ id: 'qi-steer' })));
+    return { mocks, pipeline };
+  }
+
+  it('offers an enqueued message to the running run of its thread', async () => {
+    const offer = vi.fn().mockReturnValue(true);
+    const { mocks, pipeline } = makeSteeringPipeline(offer);
+
+    const result = await pipeline.handleInboundEvent(makeEvent({ content: 'oh wait, make that 2' }));
+
+    expect(result._unsafeUnwrap()).toBe('enqueued');
+    // Durable first: the message is persisted and queued before the offer.
+    expect(mocks.messageRepo.insert).toHaveBeenCalled();
+    expect(mocks.queueManager.enqueue).toHaveBeenCalled();
+    expect(offer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        threadId: makeThreadRow().id,
+        personaId: 'persona-uuid-1',
+        queueItemId: 'qi-steer',
+        content: 'oh wait, make that 2',
+      }),
+    );
+  });
+
+  it('keeps the message queued when the offer throws', async () => {
+    const offer = vi.fn().mockImplementation(() => {
+      throw new Error('boom');
+    });
+    const { pipeline } = makeSteeringPipeline(offer);
+    const result = await pipeline.handleInboundEvent(makeEvent());
+    expect(result._unsafeUnwrap()).toBe('enqueued');
+  });
+});

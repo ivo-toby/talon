@@ -26,6 +26,38 @@ export interface AgentRunInput {
   reasoningEffort?: ReasoningEffort;
   /** Disable provider-native shell and filesystem tools for OAuth-authenticated MCP runs. */
   disableNativeShellAndFilesystemTools?: boolean;
+  /**
+   * Fires when the run is stopped (`/stop`, `talonctl run cancel`, an A2A
+   * cancel) or timed out. Providers must stop their work: the SDK query is
+   * aborted, a CLI child process is killed.
+   */
+  abortSignal?: AbortSignal;
+  /**
+   * Steering channel, passed only to strategies with `supportsSteering`:
+   * messages the user sends while this run is working, to be taken into
+   * account mid-run.
+   */
+  steering?: RunSteering;
+}
+
+/** A chat message handed to a running run (already framed for the model). */
+export interface SteeringMessage {
+  /** Stable ID; Claude uses it as the SDK user-message uuid. */
+  id: string;
+  content: string;
+}
+
+/**
+ * Provider side of steering. The provider calls `attach` once it can take
+ * messages, reports every message the model has actually seen with
+ * `consumed`, and calls `close` as soon as it can take no more (the run is
+ * finishing). A message that is never reported consumed is not lost: it stays
+ * queued and runs on its own after this run.
+ */
+export interface RunSteering {
+  attach(deliver: (message: SteeringMessage) => void): void;
+  consumed(id: string): void;
+  close(): void;
 }
 
 export interface AgentRunResult {
@@ -71,9 +103,16 @@ export type AgentStreamEvent =
       excerptChars?: number;
     }
   | { type: 'result'; result: AgentRunResult }
+  /**
+   * A query that answers several messages (steering) finished one of its
+   * turns; the runner delivers that turn's text as its own block.
+   */
+  | { type: 'turn_end' }
   | { type: 'error'; message: string; diagnostic?: ProviderErrorDiagnostic };
 
 export interface SDKExecutionStrategy {
+  /** True when the strategy takes `AgentRunInput.steering` messages mid-run. */
+  readonly supportsSteering?: boolean;
   readonly type: 'sdk';
   readonly supportsSessionResumption: true;
   readonly requiresContinuationAfterContextRotation?: boolean;
@@ -81,6 +120,8 @@ export interface SDKExecutionStrategy {
 }
 
 export interface StatelessSDKExecutionStrategy {
+  /** True when the strategy takes `AgentRunInput.steering` messages mid-run. */
+  readonly supportsSteering?: boolean;
   readonly type: 'sdk';
   readonly supportsSessionResumption: false;
   readonly requiresContinuationAfterContextRotation?: boolean;
@@ -88,6 +129,8 @@ export interface StatelessSDKExecutionStrategy {
 }
 
 export interface CLIExecutionStrategy {
+  /** True when the strategy takes `AgentRunInput.steering` messages mid-run. */
+  readonly supportsSteering?: boolean;
   readonly type: 'cli';
   readonly supportsSessionResumption: true;
   readonly requiresContinuationAfterContextRotation?: boolean;
@@ -95,6 +138,8 @@ export interface CLIExecutionStrategy {
 }
 
 export interface StatelessCLIExecutionStrategy {
+  /** True when the strategy takes `AgentRunInput.steering` messages mid-run. */
+  readonly supportsSteering?: boolean;
   readonly type: 'cli';
   readonly supportsSessionResumption: false;
   readonly requiresContinuationAfterContextRotation?: boolean;

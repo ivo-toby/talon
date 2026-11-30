@@ -153,6 +153,8 @@ export class HostToolsBridge {
   private readonly socketPath: string;
   private readonlyDb: Database.Database | null = null;
   private readonly bridgeAuthByRunId = new Map<string, RegisteredBridgeAuth>();
+  /** Aborts in-flight tool calls of a stopped run; keyed by run ID. */
+  private readonly runAborts = new Map<string, AbortController>();
   private readonly dispatchLogger: ReturnType<typeof createVoiceDispatchLogger>;
   private scheduleHandler: ScheduleManageHandler;
   private channelHandler: ChannelSendHandler;
@@ -384,6 +386,7 @@ export class HostToolsBridge {
     /** True for a schedule run; exposed as `ToolExecutionContext.scheduleRun`. */
     scheduleRun?: boolean;
   }): void {
+    this.runAborts.set(input.runId, new AbortController());
     this.bridgeAuthByRunId.set(input.runId, {
       bridgeSecret: input.bridgeSecret,
       threadId: input.threadId,
@@ -434,6 +437,17 @@ export class HostToolsBridge {
 
   unregisterRunAuthentication(runId: string): void {
     this.bridgeAuthByRunId.delete(runId);
+    this.runAborts.delete(runId);
+  }
+
+  /**
+   * Rejects every in-flight tool call of a stopped run with "Run stopped".
+   * Calls that arrive later are refused by authentication once the runner
+   * unregisters the run. The tool's own work is not interrupted; only the
+   * agent stops waiting for it.
+   */
+  abortRun(runId: string): void {
+    this.runAborts.get(runId)?.abort();
   }
 
   /** Starts listening on the Unix socket. Removes stale socket file if present. */
@@ -713,10 +727,24 @@ export class HostToolsBridge {
 
       let timeoutId: ReturnType<typeof setTimeout> | undefined;
       const requestTimeoutMs = getHostToolRequestTimeoutMs(normalizedTool, args);
+      // A stopped run (`/stop`, `talonctl run cancel`) ends its in-flight
+      // tool calls too, whichever path dispatched them.
+      const runAbortSignal = this.runAborts.get(context.runId)?.signal;
+      let removeAbortListener: (() => void) | undefined;
 
       try {
         const toolResult = await Promise.race([
           this.dispatch(normalizedTool, args, authenticatedContext),
+          new Promise<never>((_, reject) => {
+            if (!runAbortSignal) return;
+            const onAbort = (): void => reject(new Error('Run stopped'));
+            if (runAbortSignal.aborted) {
+              onAbort();
+              return;
+            }
+            runAbortSignal.addEventListener('abort', onAbort, { once: true });
+            removeAbortListener = (): void => runAbortSignal.removeEventListener('abort', onAbort);
+          }),
           new Promise<never>((_, reject) => {
             timeoutId = setTimeout(() => {
               requestLogger.warn(
@@ -746,6 +774,7 @@ export class HostToolsBridge {
         if (timeoutId) {
           clearTimeout(timeoutId);
         }
+        removeAbortListener?.();
       }
     });
   }

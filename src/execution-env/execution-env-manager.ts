@@ -33,6 +33,9 @@ interface ExecutionEnvManagerDeps {
 }
 
 export class ExecutionEnvManager {
+  /** autoDestroy environments created by foreground runs that are still running. */
+  private readonly autoDestroyByRun = new Map<string, Set<string>>();
+
   constructor(private readonly deps: ExecutionEnvManagerDeps) {}
 
   async create(
@@ -95,6 +98,12 @@ export class ExecutionEnvManager {
           );
         }
         return err(new ExecutionEnvError(repoResult.error.message, repoResult.error));
+      }
+
+      if (input.createdByRunId && autoDestroy) {
+        const envIds = this.autoDestroyByRun.get(input.createdByRunId) ?? new Set<string>();
+        envIds.add(repoResult.value.id);
+        this.autoDestroyByRun.set(input.createdByRunId, envIds);
       }
 
       return ok(repoResult.value);
@@ -314,6 +323,35 @@ export class ExecutionEnvManager {
     }
 
     await this.destroy(envResult.value.id);
+  }
+
+  /**
+   * Destroys the `autoDestroy` environments a stopped foreground run created.
+   * Returns the number destroyed. Environments created with
+   * `autoDestroy: false` are kept, like on a normal run end.
+   */
+  async destroyCreatedByRun(runId: string): Promise<number> {
+    const envIds = this.autoDestroyByRun.get(runId);
+    this.autoDestroyByRun.delete(runId);
+    if (!envIds) return 0;
+    let destroyed = 0;
+    for (const envId of envIds) {
+      const result = await this.destroy(envId);
+      if (result.isOk()) {
+        destroyed++;
+      } else {
+        this.deps.logger.warn(
+          { envId, runId, err: result.error.message },
+          'execution-env: failed to destroy environment of a stopped run',
+        );
+      }
+    }
+    return destroyed;
+  }
+
+  /** Forgets the environments of a run that ended normally (they stay as they are). */
+  forgetRun(runId: string): void {
+    this.autoDestroyByRun.delete(runId);
   }
 
   async recoverOrphanedEnvironments(): Promise<void> {

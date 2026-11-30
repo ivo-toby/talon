@@ -1900,6 +1900,159 @@ describe('bootstrap', () => {
       }
     });
 
+    describe('summarizer fallback to the main model of an openai-compatible provider', () => {
+      const observerRun = vi.fn().mockResolvedValue(ok({ summary: 'obs' }));
+      const reflectorRun = vi.fn().mockResolvedValue(ok({ summary: 'reflected' }));
+      const resolverCtor = vi.fn();
+
+      async function bootWith(extraConfig: Record<string, unknown>) {
+        observerRun.mockClear();
+        reflectorRun.mockClear();
+        resolverCtor.mockClear();
+        vi.doMock('../../../src/subagents/subagent-loader.js', () => ({
+          SubAgentLoader: vi.fn().mockImplementation(() => ({
+            loadAll: vi.fn().mockImplementation(async (dir: string) => {
+              if (!dir.includes('subagents/default')) return ok([]);
+              return ok(
+                (['session-observer', 'session-reflector'] as const).map((name) => ({
+                  manifest: {
+                    name,
+                    version: '0.1.0',
+                    description: name,
+                    model: { provider: 'anthropic', name: 'claude-sonnet-4-6', maxTokens: 16384 },
+                    requiredCapabilities: [],
+                    rootPaths: [],
+                    timeoutMs: 30000,
+                  },
+                  promptContents: [name],
+                  run: name === 'session-observer' ? observerRun : reflectorRun,
+                  rootDir: `/tmp/${name}`,
+                })),
+              );
+            }),
+          })),
+        }));
+        // Hosted models do not resolve (no API key); only a provider's own
+        // endpoint does.
+        vi.doMock('../../../src/subagents/model-resolver.js', async (importOriginal) => {
+          const actual = await importOriginal<typeof import('../../../src/subagents/model-resolver.js')>();
+          return {
+            ...actual,
+            ModelResolver: vi.fn().mockImplementation((...args: unknown[]) => {
+              resolverCtor(...args);
+              return {
+                resolve: vi.fn().mockImplementation(async (m: { provider: string }) =>
+                  m.provider.startsWith('agent-provider:')
+                    ? ok({ modelId: 'fallback-model' })
+                    : err(new Error(`no credentials for ${m.provider}`)),
+                ),
+              };
+            }),
+          };
+        });
+        vi.resetModules();
+
+        const { loadConfig: isolatedLoadConfig } = await import('../../../src/core/config/config-loader.js');
+        const { createDatabase: isolatedCreateDatabase } = await import('../../../src/core/database/connection.js');
+        const { runMigrations: isolatedRunMigrations } = await import('../../../src/core/database/migrations/runner.js');
+        const { createObservabilityService: isolatedCreateObservabilityService } = await import('../../../src/observability/langfuse/index.js');
+        const { bootstrap: isolatedBootstrap } = await import('../../../src/daemon/daemon-bootstrap.js');
+
+        const config = makeConfig({
+          agentRunner: {
+            defaultProvider: 'claude-code',
+            providers: {
+              'claude-code': makeAgentRunnerProviderConfig({
+                contextManagement: makeContextManagementConfig({ summarizer: 'session-observer' }),
+              }),
+              litellm: makeAgentRunnerProviderConfig({
+                type: 'openai-compatible',
+                command: 'node',
+                contextWindowTokens: 16000,
+                options: {
+                  baseUrl: 'http://litellm:4000/v1',
+                  defaultModel: 'glm-flash',
+                  headers: { 'X-Gateway': 'talon' },
+                },
+                contextManagement: makeContextManagementConfig({ summarizer: 'session-observer' }),
+              }),
+              'litellm-off': makeAgentRunnerProviderConfig({
+                enabled: false,
+                type: 'openai-compatible',
+                command: 'node',
+                options: { baseUrl: 'http://off/v1', defaultModel: 'off' },
+                contextManagement: makeContextManagementConfig({ summarizer: 'session-observer' }),
+              }),
+            },
+          },
+          ...extraConfig,
+        });
+        vi.mocked(isolatedLoadConfig).mockReturnValue(ok(config as any));
+        vi.mocked(isolatedCreateDatabase).mockReturnValue(ok(makeMockDb() as any));
+        vi.mocked(isolatedRunMigrations).mockReturnValue(ok(1));
+        vi.mocked(isolatedCreateObservabilityService).mockResolvedValue({
+          observe: vi.fn(),
+          observeWithTraceparent: vi.fn(),
+          shutdown: vi.fn().mockResolvedValue(undefined),
+        } as any);
+
+        const result = await isolatedBootstrap('/config.yaml', logger);
+        expect(result.isOk()).toBe(true);
+        return result._unsafeUnwrap();
+      }
+
+      afterEach(() => {
+        vi.doUnmock('../../../src/subagents/subagent-loader.js');
+        vi.doUnmock('../../../src/subagents/model-resolver.js');
+        vi.resetModules();
+      });
+
+      it('binds observer and reflector to the openai-compatible provider only', async () => {
+        const ctx = await bootWith({});
+
+        expect(ctx.contextRoller).toBeTruthy();
+        const resolve = (ctx.contextRoller as any).deps.resolveSummarizerRun as (n: string) => unknown;
+        expect(resolve('session-observer')).toBeNull();
+        expect(resolve('session-observer@litellm')).toBeTypeOf('function');
+        expect(resolve('session-reflector@litellm')).toBeTypeOf('function');
+        // Claude Code compacts natively, a disabled provider is skipped.
+        expect(resolve('session-observer@claude-code')).toBeNull();
+        expect(resolve('session-observer@litellm-off')).toBeNull();
+        expect(ctx.contextRoller!.summarizerNameFor('session-observer', 'litellm')).toBe(
+          'session-observer@litellm',
+        );
+        expect(ctx.contextRoller!.summarizerNameFor('session-observer', 'claude-code')).toBeUndefined();
+
+        // The endpoint is registered with its headers, the disabled one is not.
+        const endpoints = resolverCtor.mock.calls[0]![3] as Record<string, unknown>;
+        expect(endpoints).toEqual({
+          litellm: { baseURL: 'http://litellm:4000/v1', headers: { 'X-Gateway': 'talon' } },
+        });
+
+        // Output budget is capped at a quarter of the provider window.
+        await (resolve('session-observer@litellm') as (...a: unknown[]) => Promise<unknown>)(
+          't',
+          'p',
+          { transcript: 'x' },
+        );
+        expect(observerRun).toHaveBeenCalledWith(
+          expect.objectContaining({ maxOutputTokens: 4000 }),
+          { transcript: 'x' },
+        );
+      });
+
+      it('never replaces an explicit subagents override, even an unresolvable one', async () => {
+        const ctx = await bootWith({
+          subagents: { 'session-observer': { model: [{ provider: 'anthropic', name: 'typo-model' }] } },
+        });
+
+        const resolve = (ctx.contextRoller as any).deps.resolveSummarizerRun as (n: string) => unknown;
+        expect(resolve('session-observer@litellm')).toBeNull();
+        expect(resolve('session-reflector@litellm')).toBeTypeOf('function');
+        // The reflector has no override, so it still falls back.
+      });
+    });
+
     it('executes bootstrap-bound summarizer, observer, and reflector runs with privacy-safe descendants', async () => {
       const generateObject = vi.fn().mockResolvedValue({
         object: {
