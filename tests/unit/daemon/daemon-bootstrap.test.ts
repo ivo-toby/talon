@@ -247,6 +247,8 @@ import {
 } from '../../../src/daemon/image-context-source.js';
 import { createDiscardLogger } from './helpers.js';
 import { createObservabilityService } from '../../../src/observability/langfuse/index.js';
+import { InboundCommandChain } from '../../../src/pipeline/inbound-commands.js';
+import { ScriptApprovalCommandHandler } from '../../../src/scripts/inbound-approval-command.js';
 
 // ---------------------------------------------------------------------------
 // Test helpers
@@ -2743,7 +2745,8 @@ describe('bootstrap with scripts enabled', () => {
   const DIGEST_IMAGE = `node@sha256:${'b'.repeat(64)}`;
   let logger: pino.Logger;
   let root: string;
-  let setInboundCommandHandler: ReturnType<typeof vi.fn>;
+  let inboundCommands: InboundCommandChain | undefined;
+  let append: ReturnType<typeof vi.spyOn>;
   let setScriptRunner: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
@@ -2762,31 +2765,41 @@ describe('bootstrap with scripts enabled', () => {
     vi.mocked(PersonaRepository).mockImplementation(
       () => ({ findAll: vi.fn().mockReturnValue(ok([{ id: 'persona-1' }])) }) as any,
     );
-    setInboundCommandHandler = vi.fn();
-    vi.mocked(MessagePipeline).mockImplementation(() => ({ setInboundCommandHandler }) as any);
+    inboundCommands = undefined;
+    // The 10th constructor argument is the inbound command chain.
+    vi.mocked(MessagePipeline).mockImplementation((...args: unknown[]) => {
+      inboundCommands = args[9] as InboundCommandChain;
+      return {} as any;
+    });
+    append = vi.spyOn(InboundCommandChain.prototype, 'append');
     setScriptRunner = vi.fn();
     vi.mocked(Scheduler).mockImplementation(() => ({ setScriptRunner }) as any);
   });
 
   afterEach(() => {
     rmSync(root, { recursive: true, force: true });
+    append.mockRestore();
     vi.mocked(MessagePipeline).mockImplementation(() => ({}) as any);
     vi.mocked(Scheduler).mockImplementation(() => ({}) as any);
   });
 
-  it('builds the script service and gives the pipeline a handler and the scheduler a runner', async () => {
+  it('builds the script service, appends its approval handler to the command chain and gives the scheduler a runner', async () => {
     const result = await bootstrap('/config.yaml', logger);
 
     expect(result.isOk()).toBe(true);
     const ctx = result._unsafeUnwrap();
     expect(ctx.scriptService).toBeDefined();
     expect(ctx.scriptService).not.toBeNull();
-    expect(setInboundCommandHandler).toHaveBeenCalledTimes(1);
-    const [handler, sendReply] = setInboundCommandHandler.mock.calls[0];
-    expect(typeof handler.matches).toBe('function');
-    expect(typeof handler.handle).toBe('function');
-    expect(typeof sendReply).toBe('function');
-    expect(handler.matches({ channelName: 'c', externalThreadId: 't', content: 'hi' })).toBe(false);
+    expect(append).toHaveBeenCalledTimes(1);
+    const [handler] = append.mock.calls[0] as [ScriptApprovalCommandHandler];
+    expect(handler).toBeInstanceOf(ScriptApprovalCommandHandler);
+    // The handler joins the chain the pipeline was built with.
+    expect(append.mock.instances[0]).toBe(inboundCommands);
+    const event = { channelName: 'c', externalThreadId: 't', content: 'hi' } as any;
+    expect(handler.matches({ event, channelId: 'chan', threadId: null })).toBe(false);
+    await expect(
+      inboundCommands!.handle({ event, channelId: 'chan', threadId: null }),
+    ).resolves.toBe('pass');
     expect(setScriptRunner).toHaveBeenCalledWith(ctx.scriptService);
     // script_manage reads the service through the bridge, and the guide loads from templates/.
     expect(ctx.hostToolsBridge.setScriptService).toHaveBeenCalledWith(ctx.scriptService);
@@ -2805,7 +2818,7 @@ describe('bootstrap with scripts enabled', () => {
 
     expect(result.isErr()).toBe(true);
     expect(result._unsafeUnwrapErr().message).toContain('script runtime');
-    expect(setInboundCommandHandler).not.toHaveBeenCalled();
+    expect(append).not.toHaveBeenCalled();
     expect(setScriptRunner).not.toHaveBeenCalled();
   });
 

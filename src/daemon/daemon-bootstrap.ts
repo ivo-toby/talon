@@ -141,11 +141,8 @@ import { ImageIngestionCoordinator } from '../images/image-ingestion.js';
 import { ImageService } from '../images/image-service.js';
 import { ImageLifecycleManager } from '../images/image-lifecycle.js';
 import { personaAllowsNativeTools } from '../personas/persona-native-tools.js';
-import {
-  buildScriptRuntime,
-  createChannelSender,
-  reapScriptContainers,
-} from '../scripts/daemon-wiring.js';
+import { buildScriptRuntime, reapScriptContainers } from '../scripts/daemon-wiring.js';
+import { ScriptApprovalCommandHandler } from '../scripts/inbound-approval-command.js';
 import type { ScriptService } from '../scripts/service.js';
 import { DaemonImageContextSource, ImageLookupAccessAdapter } from './image-context-source.js';
 
@@ -1444,13 +1441,7 @@ export async function bootstrap(
     hostToolsBridge.setScriptService(scriptService);
     await reapScriptContainers(config.scripts, logger);
     const service = scriptService;
-    messagePipeline.setInboundCommandHandler(
-      {
-        matches: (event) => service.matchesInbound(event),
-        handle: (event) => service.handleInbound(event),
-      },
-      createChannelSender(channelRegistry),
-    );
+    inboundCommands.append(new ScriptApprovalCommandHandler({ service, channelRegistry, logger }));
     scheduler.setScriptRunner(service);
     logger.info('bootstrap: script runtime ready');
   }

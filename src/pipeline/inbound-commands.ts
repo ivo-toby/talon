@@ -23,6 +23,17 @@ export interface InboundCommandContext {
 export type InboundCommandOutcome = 'handled' | 'pass';
 
 export interface InboundCommandHandler {
+  /**
+   * Optional synchronous claim. When present, the chain calls `handle` only
+   * if it returns true, so a message the handler does not claim costs no
+   * await. Must be cheap. A throw counts as false.
+   */
+  matches?(context: InboundCommandContext): boolean;
+  /**
+   * Answers the command. With `matches`, called only after `matches`
+   * returned true for the same context. Must not reject: a handler that can
+   * fail returns `pass`, and the message continues as a normal message.
+   */
   handle(context: InboundCommandContext): Promise<InboundCommandOutcome>;
 }
 
@@ -54,14 +65,39 @@ export function parseStopCommand(content: string): StopCommandName | null {
   return match[1].toLowerCase() as StopCommandName;
 }
 
-/** Runs handlers in order; the first one that handles the event wins. */
+/**
+ * Runs handlers in order; the first one that handles the event wins.
+ *
+ * Handlers can be added after construction with `append`: the script runtime
+ * starts after the pipeline, so its approval handler (`/approve`, `/reject`)
+ * joins the chain later in bootstrap. A handler whose `matches` returns false
+ * (or throws) is skipped without an await.
+ */
 export class InboundCommandChain implements InboundCommandHandler {
-  constructor(private readonly handlers: readonly InboundCommandHandler[]) {}
+  private readonly handlers: InboundCommandHandler[];
+
+  constructor(handlers: readonly InboundCommandHandler[] = []) {
+    this.handlers = [...handlers];
+  }
+
+  /** Adds a handler after the existing ones. */
+  append(handler: InboundCommandHandler): void {
+    this.handlers.push(handler);
+  }
 
   async handle(context: InboundCommandContext): Promise<InboundCommandOutcome> {
     for (const handler of this.handlers) {
+      if (handler.matches !== undefined && !safeMatches(handler, context)) continue;
       if ((await handler.handle(context)) === 'handled') return 'handled';
     }
     return 'pass';
+  }
+}
+
+function safeMatches(handler: InboundCommandHandler, context: InboundCommandContext): boolean {
+  try {
+    return handler.matches?.(context) === true;
+  } catch {
+    return false;
   }
 }

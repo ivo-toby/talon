@@ -39,13 +39,7 @@ import type { AuditLogger } from '../core/logging/audit-logger.js';
 import type { InboundEvent } from '../channels/channel-types.js';
 import { MessageNormalizer } from './message-normalizer.js';
 import type { ImageIngestionRequest, ImageIngestionService } from '../images/image-ingestion.js';
-import type {
-  EarlyCommandHandler,
-  InboundReplySender,
-  NormalizedMessage,
-  PipelineResult,
-  PipelineStats,
-} from './pipeline-types.js';
+import type { NormalizedMessage, PipelineResult, PipelineStats } from './pipeline-types.js';
 import type { InboundCommandHandler } from './inbound-commands.js';
 import type { SteeringTarget } from './steering.js';
 import {
@@ -75,9 +69,6 @@ export class MessagePipeline {
     errors: 0,
   };
 
-  private commandHandler: EarlyCommandHandler | null = null;
-  private sendReply: InboundReplySender | null = null;
-
   constructor(
     private readonly messageRepo: MessageRepository,
     private readonly threadRepo: ThreadRepository,
@@ -100,8 +91,10 @@ export class MessagePipeline {
      */
     private readonly messageRefs: MessageRefRepository | null = null,
     /**
-     * Inbound chat commands (`/stop`) answered before a message is persisted
-     * or queued. Optional: without it every message goes to the agent.
+     * Inbound chat commands (`/stop`, `/cancel`, script `/approve`/`/reject`)
+     * answered before a message is persisted or queued. Usually an
+     * `InboundCommandChain`, to which handlers can be appended later.
+     * Optional: without it every message goes to the agent.
      */
     private readonly inboundCommands: InboundCommandHandler | null = null,
     /**
@@ -113,95 +106,16 @@ export class MessagePipeline {
   ) {}
 
   /**
-   * Installs the handler that may claim inbound commands before a thread is
-   * touched. `sendReply` delivers the handler's reply text to the chat. With
-   * no handler set the pipeline behaves as before.
-   */
-  setInboundCommandHandler(handler: EarlyCommandHandler, sendReply: InboundReplySender): void {
-    this.commandHandler = handler;
-    this.sendReply = sendReply;
-  }
-
-  /**
-   * Synchronous claim: true only when a handler is set and the handler's
-   * `matches` agrees. Every non-reaction event is offered, also a long one or
-   * one with attachments, because the handler must see each message that can
-   * hold an approval code. Nothing is awaited when `matches` is false, so
-   * ordinary messages reach the thread lookup exactly as without a handler.
-   * Never logs event content.
-   */
-  private isCommand(event: InboundEvent): boolean {
-    const handler = this.commandHandler;
-    if (handler === null || this.sendReply === null) return false;
-    try {
-      return handler.matches(event);
-    } catch (cause) {
-      this.logger.error(
-        {
-          errName: cause instanceof Error ? cause.name : 'unknown',
-          channelName: event.channelName,
-        },
-        'pipeline: inbound command matcher failed; continuing as a normal message',
-      );
-      return false;
-    }
-  }
-
-  /**
-   * Runs a claimed command. Returns true when the event was consumed (reply
-   * sent, attempted, or none to send). A claimed command is deliberately not recorded in the
-   * idempotency store: a connector redelivery reaches the handler again, so
-   * the handler is responsible for one-time use.
-   */
-  private async runCommand(event: InboundEvent): Promise<boolean> {
-    const handler = this.commandHandler;
-    const sendReply = this.sendReply;
-    if (handler === null || sendReply === null) return false;
-
-    let handled: { reply?: string } | undefined;
-    try {
-      handled = await handler.handle(event);
-    } catch (cause) {
-      this.logger.error(
-        {
-          errName: cause instanceof Error ? cause.name : 'unknown',
-          channelName: event.channelName,
-        },
-        'pipeline: inbound command handler failed; continuing as a normal message',
-      );
-      return false;
-    }
-    if (handled === undefined || handled === null) return false;
-    const reply = handled.reply;
-    if (typeof reply !== 'string') return true;
-
-    try {
-      const sent = await sendReply(event.channelName, event.externalThreadId, reply);
-      if (sent.isErr()) {
-        this.logger.warn(
-          { channelName: event.channelName },
-          'pipeline: command reply could not be sent',
-        );
-      }
-    } catch {
-      this.logger.warn(
-        { channelName: event.channelName },
-        'pipeline: command reply could not be sent',
-      );
-    }
-    return true;
-  }
-
-  /**
    * Processes a single InboundEvent through the full pipeline.
    *
    * Steps:
    *  1. Resolve channel by name.
    *  1a. Reaction events: resolve the reacted-to message through the ledger
    *      and continue at step 4 on that message's thread, or ignore the event.
-   *  1b. Commands claimed by the inbound command handler (synchronous
-   *      `matches`) are answered directly and stop here.
-   *  2. Resolve (or create) thread by external ID.
+   *  2. Look up the thread by external ID.
+   *  2-pre. Inbound commands (`/stop`, `/approve`, ...) are answered here,
+   *      before a thread is created, and stop with `'command'`.
+   *  2b. Create the thread if it does not exist yet.
    *  2a. Native replies: prefix the content with the resolved reply header.
    *  3. Normalize event to canonical NormalizedMessage.
    *  3a. Image-bearing events (with an ingestion coordinator): hand off to
@@ -248,14 +162,6 @@ export class MessagePipeline {
       }
 
       // ------------------------------------------------------------------
-      // Step 1b: Commands are consumed here, before any thread or message
-      // row exists, so an agent can never read or produce them.
-      // ------------------------------------------------------------------
-      if (this.isCommand(event) && (await this.runCommand(event))) {
-        return ok('ignored');
-      }
-
-      // ------------------------------------------------------------------
       // Step 2: Resolve or create thread.
       // ------------------------------------------------------------------
       const threadResult = this.threadRepo.findByExternalId(channelId, event.externalThreadId);
@@ -270,9 +176,11 @@ export class MessagePipeline {
       }
 
       // ------------------------------------------------------------------
-      // Step 2-pre: Inbound commands (`/stop`) are answered here and never
-      // persisted or queued, so they cannot wait behind the run they target.
-      // The connector's gates have already admitted the sender.
+      // Step 2-pre: Inbound commands are answered here and never persisted
+      // or queued: `/stop` cannot wait behind the run it targets, and an
+      // approval code never reaches a thread, the message store or an agent.
+      // No thread is created for them (threadId may be null). The
+      // connector's gates have already admitted the sender.
       // ------------------------------------------------------------------
       if (this.inboundCommands !== null) {
         const outcome = await this.inboundCommands.handle({

@@ -9,6 +9,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { ok, err } from 'neverthrow';
 import pino from 'pino';
 import { MessagePipeline } from '../../../src/pipeline/message-pipeline.js';
+import { InboundCommandChain } from '../../../src/pipeline/inbound-commands.js';
 import { PipelineError } from '../../../src/core/errors/index.js';
 import { DbError, ChannelError, QueueError } from '../../../src/core/errors/index.js';
 import type { InboundEvent } from '../../../src/channels/channel-types.js';
@@ -688,12 +689,13 @@ describe('MessagePipeline', () => {
 });
 
 // ---------------------------------------------------------------------------
-// Inbound commands (`/stop`) — issue #348
+// Inbound commands (`/stop`, script `/approve`) — one InboundCommandChain
 // ---------------------------------------------------------------------------
 
 describe('MessagePipeline inbound commands', () => {
   function makeCommandPipeline(handle: ReturnType<typeof vi.fn>) {
     const mocks = makeMocks();
+    const chain = new InboundCommandChain([{ handle }]);
     const pipeline = new MessagePipeline(
       mocks.messageRepo,
       mocks.threadRepo,
@@ -704,13 +706,13 @@ describe('MessagePipeline inbound commands', () => {
       silentLogger(),
       null,
       null,
-      { handle } as unknown as import('../../../src/pipeline/inbound-commands.js').InboundCommandHandler,
+      chain,
     );
     vi.mocked(mocks.channelRepo.findByName).mockReturnValue(ok(makeChannelRow()));
-    return { mocks, pipeline };
+    return { mocks, pipeline, chain };
   }
 
-  it('a handled command is never persisted, queued, or given a thread', async () => {
+  it('a handled /stop is never persisted, queued, or given a thread', async () => {
     const handle = vi.fn().mockResolvedValue('handled');
     const { mocks, pipeline } = makeCommandPipeline(handle);
     vi.mocked(mocks.threadRepo.findByExternalId).mockReturnValue(ok(null));
@@ -746,6 +748,23 @@ describe('MessagePipeline inbound commands', () => {
     const result = await pipeline.handleInboundEvent(makeEvent({ content: 'hello' }));
     expect(result._unsafeUnwrap()).toBe('enqueued');
     expect(mocks.queueManager.enqueue).toHaveBeenCalled();
+  });
+
+  it('a handler appended after construction answers an approval without a thread', async () => {
+    const stop = vi.fn().mockResolvedValue('pass');
+    const { mocks, pipeline, chain } = makeCommandPipeline(stop);
+    const approve = vi.fn().mockResolvedValue('handled');
+    chain.append({ matches: ({ event }) => event.content.startsWith('/approve'), handle: approve });
+    vi.mocked(mocks.threadRepo.findByExternalId).mockReturnValue(ok(null));
+
+    const result = await pipeline.handleInboundEvent(makeEvent({ content: '/approve ABCDEFGH' }));
+
+    expect(result._unsafeUnwrap()).toBe('command');
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(approve).toHaveBeenCalledWith(expect.objectContaining({ threadId: null }));
+    expect(mocks.threadRepo.insert).not.toHaveBeenCalled();
+    expect(mocks.messageRepo.insert).not.toHaveBeenCalled();
+    expect(mocks.queueManager.enqueue).not.toHaveBeenCalled();
   });
 });
 
