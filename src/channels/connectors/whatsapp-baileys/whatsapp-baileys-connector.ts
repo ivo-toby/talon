@@ -78,6 +78,11 @@ import {
   extractReaction,
 } from './whatsapp-baileys-replies.js';
 import { isBaileysInternalRejection } from './whatsapp-baileys-rejection-matcher.js';
+import {
+  extractMentionedJids,
+  matchTriggerWord,
+  resolveGroupContent,
+} from './whatsapp-baileys-addressing.js';
 
 /**
  * Baileys socket type. Type-only import: erased at compile time, so Baileys
@@ -240,6 +245,24 @@ export class WhatsAppBaileysConnector implements ChannelConnector {
     // Register the rejection shield once per instance. Reconnects re-enter
     // start() but the guard inside registerRejectionShield keeps it idempotent.
     this.registerRejectionShield();
+
+    if (
+      this.config.allowGroupChats === true &&
+      this.config.requireMention === false &&
+      (this.config.allowedSenders === undefined || this.config.allowedSenders.length === 0)
+    ) {
+      this.logger.warn(
+        { channelName: this.name },
+        'whatsapp-baileys requireMention is false without allowedSenders: the bot answers every message from anyone in every group it is in',
+      );
+    }
+    const triggerMatch: unknown = this.config.triggerMatch;
+    if (triggerMatch !== undefined && triggerMatch !== 'start' && triggerMatch !== 'anywhere') {
+      this.logger.warn(
+        { channelName: this.name, triggerMatch },
+        "whatsapp-baileys triggerMatch must be 'start' or 'anywhere'; using 'start'",
+      );
+    }
 
     try {
       const baileys = await import('@whiskeysockets/baileys').catch(() => {
@@ -721,16 +744,9 @@ export class WhatsAppBaileysConnector implements ChannelConnector {
           );
           return;
         }
-        // Require at least one triggerWord for groups — without one every group
-        // message would reach the agent.
-        const triggerWords = this.config.triggerWords;
-        if (!triggerWords || triggerWords.length === 0) {
-          this.logger.warn(
-            { channelName: this.name, jid },
-            'whatsapp-baileys: group message dropped — allowGroupChats is true but no triggerWords are configured',
-          );
-          return;
-        }
+        // Whether the message addresses Talon (@mention, trigger word, reply
+        // to Talon's account, or requireMention: false) is decided below,
+        // after the sender checks and before any media download.
         // Require a valid participant JID so senderId is always a real sender.
         if (!msg.key.participant) {
           this.logger.warn(
@@ -739,7 +755,7 @@ export class WhatsAppBaileysConnector implements ChannelConnector {
           );
           return;
         }
-        // Group messages fall through to the triggerWords filter below.
+        // Group messages fall through to the group addressing check below.
       }
 
       // Enforce allowedSenders restriction if configured.
@@ -791,12 +807,55 @@ export class WhatsAppBaileysConnector implements ChannelConnector {
       maxPerMessage: this.imageMedia.maxPerMessage,
     });
 
-    // ── Trigger word filter (applies to media captions too) ───────────
+    // ── Group addressing (applies to media captions too) ──────────────
+    // A group message must address Talon, as on Telegram: an @mention of
+    // Talon's account, a leading trigger word, or a quoted reply to a message
+    // from Talon's account — unless requireMention is false. Self-chat
+    // threads are never groups, so they keep the trigger-word filter below.
     const triggerWords = this.config.triggerWords;
-    if (triggerWords && triggerWords.length > 0) {
-      const lower = text.toLowerCase();
-      const matched = triggerWords.find((tw) => lower.startsWith(tw.toLowerCase()));
-      if (!matched) {
+    const triggerMatch = this.config.triggerMatch === 'anywhere' ? 'anywhere' : 'start';
+    if (!selfChat && jid.endsWith('@g.us')) {
+      const content = resolveGroupContent({
+        text,
+        mentionedJids: extractMentionedJids(unwrapped),
+        ...(replyTo?.senderId !== undefined ? { quotedSenderId: replyTo.senderId } : {}),
+        selfIds: this.selfIds,
+        triggerWords: triggerWords ?? [],
+        triggerMatch,
+        requireMention: this.config.requireMention !== false,
+      });
+      if (content === null) {
+        this.logger.debug(
+          { channelName: this.name, jid },
+          'whatsapp-baileys: group message has no @mention, trigger word, or reply to Talon, dropping',
+        );
+        // Authorization failed BEFORE any media request: no download happens.
+        return;
+      }
+      text = content;
+      // Mention/trigger only and no media slot: nothing to deliver.
+      if (!text && selection.images.length === 0) return;
+    } else if (triggerWords && triggerWords.length > 0) {
+      // ── Trigger word filter (direct and self-chat) ──────────────────
+      const content = matchTriggerWord(text, triggerWords, triggerMatch);
+      if (content !== null) {
+        // A leading trigger word and the whitespace after it are stripped.
+        text = content;
+        // Trigger word only and no media slot: nothing to deliver. A media
+        // message whose caption was trigger-only still proceeds as image-only.
+        if (!text && selection.images.length === 0) return;
+      } else if (!selfChat && this.config.requireTriggerInDirectChats === false) {
+        // requireTriggerInDirectChats: false — every direct message from an
+        // allowed sender addresses the bot. Groups never reach this branch
+        // and self-chat keeps the filter, so notes-to-self stay quiet.
+        if (text === '' && selection.images.length === 0) {
+          this.logger.debug(
+            { channelName: this.name, jid, messageType: Object.keys(msg.message)[0] },
+            'whatsapp-baileys: skipping non-text message',
+          );
+          return;
+        }
+      } else {
         this.logger.debug(
           { channelName: this.name, jid },
           'whatsapp-baileys: no trigger word matched, dropping',
@@ -804,11 +863,6 @@ export class WhatsAppBaileysConnector implements ChannelConnector {
         // Authorization failed BEFORE any media request: no download happens.
         return;
       }
-      // Strip the trigger word and any leading whitespace after it.
-      text = text.slice(matched.length).trimStart();
-      // Trigger word only and no media slot: nothing to deliver. A media
-      // message whose caption was trigger-only still proceeds as image-only.
-      if (!text && selection.images.length === 0) return;
     } else if (text === '' && selection.images.length === 0) {
       // No caption and no media content type: keep the legacy behavior for
       // video/audio/location/etc. (dropped, logged, never downloaded).
