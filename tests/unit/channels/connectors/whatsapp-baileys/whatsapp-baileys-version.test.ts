@@ -9,7 +9,10 @@
 
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import pino from 'pino';
-import { WhatsAppBaileysConnector } from '../../../../../src/channels/connectors/whatsapp-baileys/whatsapp-baileys-connector.js';
+import {
+  WhatsAppBaileysConnector,
+  resolveWaWebVersion,
+} from '../../../../../src/channels/connectors/whatsapp-baileys/whatsapp-baileys-connector.js';
 
 type EventHandler = (payload: unknown) => void;
 
@@ -98,10 +101,68 @@ describe('WhatsAppBaileysConnector WA Web version', () => {
     expect(await advertisedVersion()).toEqual(PUBLISHED);
   });
 
-  it('leaves the version unset (bundled default) when both fetches fail', async () => {
+  it('passes an abort signal to the live fetch', async () => {
+    baileysMock.fetchLatestWaWebVersion.mockResolvedValue({ version: LIVE, isLatest: true });
+
+    await advertisedVersion();
+    const options = baileysMock.fetchLatestWaWebVersion.mock.calls[0]?.[0] as {
+      signal?: unknown;
+    };
+    expect(options.signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it('leaves the version unset (bundled default) when both lookups report errors', async () => {
+    // Real Baileys never throws here: it returns its bundled version + `error`.
+    baileysMock.fetchLatestWaWebVersion.mockResolvedValue({
+      version: PUBLISHED,
+      isLatest: false,
+      error: new Error('network down'),
+    });
+    baileysMock.fetchLatestBaileysVersion.mockResolvedValue({
+      version: PUBLISHED,
+      isLatest: false,
+      error: new Error('github down'),
+    });
+
+    expect(await advertisedVersion()).toBeUndefined();
+  });
+
+  it('leaves the version unset when both lookups throw', async () => {
     baileysMock.fetchLatestWaWebVersion.mockRejectedValue(new Error('network down'));
     baileysMock.fetchLatestBaileysVersion.mockRejectedValue(new Error('github down'));
 
     expect(await advertisedVersion()).toBeUndefined();
+  });
+});
+
+describe('resolveWaWebVersion timeouts', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('moves on to the published version when the live fetch hangs', async () => {
+    vi.useFakeTimers();
+    const pending = resolveWaWebVersion(
+      () => new Promise(() => undefined),
+      async () => ({ version: PUBLISHED, isLatest: true }),
+      logger,
+      'test-baileys',
+      1_000,
+    );
+    await vi.advanceTimersByTimeAsync(1_000);
+    await expect(pending).resolves.toEqual(PUBLISHED);
+  });
+
+  it('falls back to the bundled default when both fetches hang', async () => {
+    vi.useFakeTimers();
+    const pending = resolveWaWebVersion(
+      () => new Promise(() => undefined),
+      () => new Promise(() => undefined),
+      logger,
+      'test-baileys',
+      1_000,
+    );
+    await vi.advanceTimersByTimeAsync(2_000);
+    await expect(pending).resolves.toBeUndefined();
   });
 });
