@@ -187,7 +187,14 @@ export class WhatsAppBaileysConnector implements ChannelConnector {
       });
       if (this.stopRequested) return;
 
-      const { makeWASocket, useMultiFileAuthState, fetchLatestBaileysVersion, DisconnectReason, Browsers } = baileys;
+      const {
+        makeWASocket,
+        useMultiFileAuthState,
+        fetchLatestBaileysVersion,
+        fetchLatestWaWebVersion,
+        DisconnectReason,
+        Browsers,
+      } = baileys;
 
       const authDir = this.config.authDir ?? './baileys-auth';
       const { state, saveCreds } = await useMultiFileAuthState(authDir);
@@ -195,9 +202,19 @@ export class WhatsAppBaileysConnector implements ChannelConnector {
 
       // Fetch the latest WhatsApp Web version to avoid 405 protocol rejections.
       // Baileys' bundled default goes stale as WhatsApp increments server-side.
+      // Prefer the live revision from web.whatsapp.com: the version Baileys
+      // publishes on GitHub can lag behind WhatsApp's cutoff (2026-12-01: 405
+      // "client too old" on every connect). Fall back to the Baileys one.
       let version: [number, number, number] | undefined;
       try {
-        const fetched = await fetchLatestBaileysVersion();
+        let fetched: { version: [number, number, number] } | undefined;
+        try {
+          const live = await fetchLatestWaWebVersion({});
+          if (!live.error && live.isLatest) fetched = live;
+        } catch {
+          // fall back to the Baileys-published version below
+        }
+        fetched ??= await fetchLatestBaileysVersion();
         version = fetched.version;
         this.logger.info(
           { channelName: this.name, version },

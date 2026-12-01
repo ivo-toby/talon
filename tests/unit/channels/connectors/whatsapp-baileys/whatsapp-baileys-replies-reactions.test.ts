@@ -44,6 +44,7 @@ const { baileysState } = vi.hoisted(() => ({
 vi.mock('@whiskeysockets/baileys', () => ({
   makeWASocket: () => baileysState.socket,
   useMultiFileAuthState: async () => ({ state: {}, saveCreds: async () => undefined }),
+  fetchLatestWaWebVersion: async () => ({ version: [2, 3000, 0], isLatest: true }),
   fetchLatestBaileysVersion: async () => ({ version: [2, 3000, 0] }),
   DisconnectReason: { loggedOut: 401 },
   Browsers: { appropriate: (name: string) => [name, 'Chrome', '1.0.0'] },
