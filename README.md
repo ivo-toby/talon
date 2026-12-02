@@ -912,9 +912,13 @@ config:
   authDir: './baileys-auth'
   allowGroupChats: true
   # requireMention: false   # answer every group message (default: true)
+  allowedGroups:            # optional: only these groups (default: all)
+    - '120363001234567890@g.us'
   allowedSenders:
     - '96490886312027'
 ```
+
+`allowedGroups` restricts the bot to the listed groups. Without it, an allowed sender can address the bot in any group it has been added to, and the answer is posted to everyone in that group. To find a group's JID, set `allowedGroups` to any value, send a message in the group, and copy the `jid` from the log line `whatsapp-baileys: ignoring group not in allowedGroups` (logged once per group). Either the full JID or the part before `@` works.
 
 A reply counts as addressing the bot when it quotes any message from the bot's account, including one the account's owner typed by hand. Whether the quoted message was really Talon's is still decided by the message ledger when the reply is rendered for the agent.
 

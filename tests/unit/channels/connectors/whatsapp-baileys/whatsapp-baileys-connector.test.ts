@@ -930,6 +930,56 @@ describe('WhatsAppBaileysConnector', () => {
       expect(received[0].attachments).toHaveLength(1);
     });
 
+    it('answers only in groups listed in allowedGroups (JID or bare ID)', async () => {
+      for (const listed of [GROUP, '120363001234567890']) {
+        const { c, received } = groupConnector({ allowedGroups: [listed] });
+
+        await handle(
+          c,
+          groupMsg({ text: '@96490886312027 hi', mentionedJid: ['96490886312027@lid'] }),
+        );
+
+        expect(received).toHaveLength(1);
+      }
+    });
+
+    it('ignores a group outside allowedGroups, even when it mentions the bot', async () => {
+      const { c, received } = groupConnector({ allowedGroups: ['999@g.us'], requireMention: false });
+
+      await handle(
+        c,
+        groupMsg({ text: '@96490886312027 hi', mentionedJid: ['96490886312027@lid'] }),
+      );
+
+      expect(received).toHaveLength(0);
+    });
+
+    it('logs an unlisted group once at info level', async () => {
+      const info = vi.fn();
+      const spyLogger = {
+        info,
+        warn: vi.fn(),
+        debug: vi.fn(),
+        error: vi.fn(),
+      } as unknown as pino.Logger;
+      const c = new WhatsAppBaileysConnector(
+        { allowGroupChats: true, allowedGroups: ['999@g.us'] },
+        'test-baileys',
+        spyLogger,
+      );
+      setSelfIds(c, SELF_PN, SELF_LID);
+      c.onMessage(async () => {});
+
+      await handle(c, groupMsg({ text: 'one' }));
+      await handle(c, groupMsg({ text: 'two' }));
+
+      const reports = info.mock.calls.filter(
+        (call) => String(call[1]) === 'whatsapp-baileys: ignoring group not in allowedGroups',
+      );
+      expect(reports).toHaveLength(1);
+      expect(reports[0][0]).toMatchObject({ jid: GROUP });
+    });
+
     it('drops a group message with neither text nor an image when requireMention is false', async () => {
       const { c, received } = groupConnector({ requireMention: false });
 
@@ -944,7 +994,7 @@ describe('WhatsAppBaileysConnector', () => {
   // -------------------------------------------------------------------------
 
   describe('startup warning', () => {
-    const OPEN_TO_ALL = 'whatsapp-baileys requireMention is false without allowedSenders';
+    const OPEN_TO_ALL = 'whatsapp-baileys requireMention is false without allowedSenders or allowedGroups';
     const OPEN_GROUP: WhatsAppBaileysConfig = { allowGroupChats: true, requireMention: false };
 
     function warningsOnCreate(config: WhatsAppBaileysConfig): string[] {
@@ -967,6 +1017,7 @@ describe('WhatsAppBaileysConnector', () => {
     it('stays quiet with an allow-list, requireMention on, groups off, or selfChat', () => {
       for (const config of [
         { ...OPEN_GROUP, allowedSenders: ['31612345678'] },
+        { ...OPEN_GROUP, allowedGroups: ['120363001234567890@g.us'] },
         { allowGroupChats: true },
         { requireMention: false },
         { ...OPEN_GROUP, selfChat: true },

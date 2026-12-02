@@ -62,11 +62,19 @@ export interface WhatsAppBaileysConfig {
    */
   allowGroupChats?: boolean;
   /**
+   * Optional allowlist of group chats the bot answers in, as group JIDs
+   * (e.g. '120363001234567890@g.us') or their bare ID
+   * ('120363001234567890'). A group that is not listed is ignored, and its
+   * JID is logged once so it can be added. When empty or omitted, every group
+   * the bot is in is allowed. Only applies with `allowGroupChats`.
+   */
+  allowedGroups?: string[];
+  /**
    * Whether a group message must address the bot (an @mention, a trigger
    * word, or a reply to the bot) to be answered. Defaults to true. Set to
    * false to answer every message in the group chats the bot is in. Combine
-   * with `allowedSenders`: without it the bot answers anyone in any group it
-   * is added to. Direct chats are not affected.
+   * with `allowedSenders` and/or `allowedGroups`: without them the bot
+   * answers anyone in any group it is added to. Direct chats are not affected.
    */
   requireMention?: boolean;
   /**

@@ -140,6 +140,9 @@ export class WhatsAppBaileysConnector implements ChannelConnector {
    */
   private selfIds = new Set<string>();
 
+  /** Bare IDs of groups outside `allowedGroups` already reported in the log. */
+  private readonly reportedGroups = new Set<string>();
+
   constructor(
     private readonly config: WhatsAppBaileysConfig,
     private readonly channelName: string,
@@ -158,11 +161,12 @@ export class WhatsAppBaileysConnector implements ChannelConnector {
       config.allowGroupChats === true &&
       config.requireMention === false &&
       config.selfChat !== true &&
-      (config.allowedSenders === undefined || config.allowedSenders.length === 0)
+      (config.allowedSenders === undefined || config.allowedSenders.length === 0) &&
+      (config.allowedGroups === undefined || config.allowedGroups.length === 0)
     ) {
       logger.warn(
         { channelName },
-        'whatsapp-baileys requireMention is false without allowedSenders: the bot answers every message from anyone in every group it is in',
+        'whatsapp-baileys requireMention is false without allowedSenders or allowedGroups: the bot answers every message from anyone in every group it is in',
       );
     }
   }
@@ -616,6 +620,21 @@ export class WhatsAppBaileysConnector implements ChannelConnector {
             'whatsapp-baileys: skipping group message (allowGroupChats not enabled)',
           );
           return;
+        }
+        const allowedGroups = this.config.allowedGroups;
+        if (allowedGroups && allowedGroups.length > 0) {
+          const groupId = bareJid(jid);
+          if (!allowedGroups.some((g) => bareJid(g) === groupId)) {
+            // Logged once per group at info level so the JID can be copied
+            // into allowedGroups; later messages from it are debug only.
+            const firstTime = !this.reportedGroups.has(groupId);
+            if (firstTime) this.reportedGroups.add(groupId);
+            this.logger[firstTime ? 'info' : 'debug'](
+              { channelName: this.name, jid },
+              'whatsapp-baileys: ignoring group not in allowedGroups',
+            );
+            return;
+          }
         }
         // Whether the message addresses Talon (@mention, trigger word, reply
         // to Talon's account, or requireMention: false) is decided below,

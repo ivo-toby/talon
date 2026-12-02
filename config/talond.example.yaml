@@ -57,6 +57,8 @@ channels:
   #     allowedSenders:                  # Restrict who can message the bot (recommended)
   #       - '96490886312027'            # Use sender ID from logs (phone number or LID)
   #     # allowGroupChats: true          # answer @mentions, trigger words and replies to the bot in groups
+  #     # allowedGroups:                 # only these groups (default: every group the bot is in)
+  #     #   - '120363001234567890@g.us'   # group JID from the log line "ignoring group not in allowedGroups"
   #     # requireMention: false          # answer every group message (default: true)
   #
   # Self-chat (personal number):

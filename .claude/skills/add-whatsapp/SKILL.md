@@ -134,8 +134,12 @@ Ask whether the bot should answer in WhatsApp groups. If so, add:
 
 ```yaml
   allowGroupChats: true
+  allowedGroups:            # optional: only these groups (default: all)
+    - '120363001234567890@g.us'
   # requireMention: false   # answer every group message (default: true)
 ```
+
+To limit the bot to specific groups, find each group's JID: set `allowedGroups` to a placeholder (e.g. `['0']`), restart talond, ask the user to send a message in the group, and read the `jid` from the log line "ignoring group not in allowedGroups". Replace the placeholder with it and restart.
 
 In a group the bot then answers a message that @mentions its account, starts with one of the `triggerWords`, or quotes one of its messages. `triggerWords` are not required for groups. With `requireMention: false` it answers every group message: only set this together with `allowedSenders`, or the bot answers anyone in any group it is added to, and two bots in one group that both answer everything will reply to each other indefinitely. Group chats have no effect in self-chat mode.
 
@@ -219,9 +223,9 @@ WhatsApp-specific behaviour worth warning the user about:
 |---------|-----|
 | QR code not appearing | Run `npx talonctl whatsapp-auth` again in a visible terminal window. The QR is printed by `talonctl whatsapp-auth`, not by the connector — there is no `printQR` config option |
 | "logged out" error | Delete `authDir` folder and restart to re-authenticate |
-| Group messages ignored | Check that `allowGroupChats: true` is set (and `selfChat` is not). The message must @mention the bot's account, start with a trigger word, or quote one of the bot's messages (or set `requireMention: false`). The group participant must be in `allowedSenders` when that list is set |
+| Group messages ignored | Check that `allowGroupChats: true` is set (and `selfChat` is not). The message must @mention the bot's account, start with a trigger word, or quote one of the bot's messages (or set `requireMention: false`). The group participant must be in `allowedSenders`, and the group in `allowedGroups`, when those lists are set. Check the logs for "ignoring group not in allowedGroups" |
 | Module not found | Run `npm install @whiskeysockets/baileys` — it's an optional dependency |
-| Only text messages work | Normal — Talon v1 supports text only; media messages are logged but skipped |
+| Images not reaching the agent | See [Images (optional)](#images-optional). Other media (audio, video, stickers) is not supported |
 | Self-chat not responding | Check `selfChat: true` in config. Verify `selfJid` appears in connect log |
 | Trigger word not matching | Trigger words are case-insensitive. Check spelling. Message must **start** with the trigger word |
 | Bot responds to everything in self-chat | Add `triggerWords` to only process triggered messages |
@@ -241,6 +245,8 @@ channels:
       allowedSenders:                            # Optional — restrict who can message the bot
         - '96490886312027'
       allowGroupChats: false                     # Optional — answer in group chats (default: false)
+      allowedGroups:                             # Optional — only these groups (default: all)
+        - '120363001234567890@g.us'
       requireMention: true                       # Optional — group message must @mention, trigger or reply to the bot (default: true)
       replyToTrigger: groups                     # Optional — never | groups (default) | always
       inboundReactions: true                     # Optional (default: true)

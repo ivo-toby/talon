@@ -650,6 +650,22 @@ describe('WhatsAppBaileysConnector replies and reactions', () => {
       expect(event).not.toHaveProperty('externalMessageId');
     });
 
+    it('drops a reaction in a group that is not in allowedGroups', async () => {
+      const { sock, received } = await startConnector({
+        allowGroupChats: true,
+        allowedGroups: ['999@g.us'],
+      });
+
+      await fireUpsert(sock, [
+        reactionMsg(
+          { targetId: 'TARGET-GRP', text: '🎉' },
+          { remoteJid: GROUP_JID, participant: PARTICIPANT_JID, id: 'group-reaction-002' },
+        ),
+      ]);
+
+      expect(received).toHaveLength(0);
+    });
+
     it('forwards a fromMe reaction in the self JID thread in selfChat mode', async () => {
       const { sock, received } = await startConnector({ selfChat: true });
 
