@@ -69,7 +69,7 @@ import {
   extractReaction,
 } from './whatsapp-baileys-replies.js';
 import { isBaileysInternalRejection } from './whatsapp-baileys-rejection-matcher.js';
-import { extractMentionedJids, resolveGroupContent } from './whatsapp-baileys-addressing.js';
+import { bareJid, extractMentionedJids, resolveGroupContent } from './whatsapp-baileys-addressing.js';
 
 /**
  * Baileys socket type. Type-only import: erased at compile time, so Baileys
@@ -150,6 +150,21 @@ export class WhatsAppBaileysConnector implements ChannelConnector {
     this.imageMedia = resolveBaileysImageSettings(imageMedia, (message, signal) =>
       this.openMediaWithBaileys(message, signal),
     );
+
+    // Warn here rather than in start(): start() is also the reconnect path,
+    // and this should be logged once per daemon start. Group messages are
+    // never processed in self-chat mode, so the warning does not apply there.
+    if (
+      config.allowGroupChats === true &&
+      config.requireMention === false &&
+      config.selfChat !== true &&
+      (config.allowedSenders === undefined || config.allowedSenders.length === 0)
+    ) {
+      logger.warn(
+        { channelName },
+        'whatsapp-baileys requireMention is false without allowedSenders: the bot answers every message from anyone in every group it is in',
+      );
+    }
   }
 
   async start(): Promise<void> {
@@ -168,17 +183,6 @@ export class WhatsAppBaileysConnector implements ChannelConnector {
     // Register the rejection shield once per instance. Reconnects re-enter
     // start() but the guard inside registerRejectionShield keeps it idempotent.
     this.registerRejectionShield();
-
-    if (
-      this.config.allowGroupChats === true &&
-      this.config.requireMention === false &&
-      (this.config.allowedSenders === undefined || this.config.allowedSenders.length === 0)
-    ) {
-      this.logger.warn(
-        { channelName: this.name },
-        'whatsapp-baileys requireMention is false without allowedSenders: the bot answers every message from anyone in every group it is in',
-      );
-    }
 
     try {
       const baileys = await import('@whiskeysockets/baileys').catch(() => {
@@ -262,8 +266,8 @@ export class WhatsAppBaileysConnector implements ChannelConnector {
             this.selfIds.clear();
             const userPn = sock.user?.id;
             const userLid = sock.user?.lid;
-            if (userPn) this.selfIds.add(userPn.replace(/@.*$/, '').replace(/:\d+$/, ''));
-            if (userLid) this.selfIds.add(userLid.replace(/@.*$/, '').replace(/:\d+$/, ''));
+            if (userPn) this.selfIds.add(bareJid(userPn));
+            if (userLid) this.selfIds.add(bareJid(userLid));
             const allowedSenders = this.config.allowedSenders;
             this.logger.info(
               {
@@ -589,10 +593,10 @@ export class WhatsAppBaileysConnector implements ChannelConnector {
     if (selfChat) {
       if (this.selfIds.size === 0) return; // not yet connected
       // Compare bare ID against all known self-identifiers (PN + LID).
-      const bareJid = jid.replace(/@.*$/, '').replace(/:\d+$/, '');
-      if (!this.selfIds.has(bareJid)) {
+      const bareId = bareJid(jid);
+      if (!this.selfIds.has(bareId)) {
         this.logger.debug(
-          { channelName: this.name, jid, bareJid, selfIds: [...this.selfIds] },
+          { channelName: this.name, jid, bareJid: bareId, selfIds: [...this.selfIds] },
           'whatsapp-baileys: self-chat mode, ignoring non-self JID',
         );
         return;
@@ -636,7 +640,7 @@ export class WhatsAppBaileysConnector implements ChannelConnector {
       const allowedSenders = this.config.allowedSenders;
       if (allowedSenders && allowedSenders.length > 0) {
         const senderJid = isGroup ? msg.key.participant! : jid;
-        const senderId = senderJid.replace(/@.*$/, '').replace(/:\d+$/, '');
+        const senderId = bareJid(senderJid);
         if (!allowedSenders.includes(senderId)) {
           this.logger.warn(
             { channelName: this.name, jid, senderId },

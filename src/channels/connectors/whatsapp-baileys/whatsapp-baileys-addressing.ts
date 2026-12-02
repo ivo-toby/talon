@@ -45,6 +45,12 @@ export function extractMentionedJids(content: Record<string, unknown> | undefine
   return [];
 }
 
+/** The configured trigger word `text` starts with (case-insensitive), if any. */
+function matchTriggerWord(text: string, triggerWords: readonly string[]): string | undefined {
+  const lower = text.toLowerCase();
+  return triggerWords.find((tw) => tw !== '' && lower.startsWith(tw.toLowerCase()));
+}
+
 export interface GroupAddressingInput {
   /** Message text or media caption. */
   text: string;
@@ -67,7 +73,8 @@ export interface GroupAddressingInput {
  *
  * Checked in Telegram's order: an @mention of Talon's account (its `@<id>`
  * token is stripped), a leading trigger word (stripped), a quoted reply to a
- * message from Talon's account, then `requireMention: false`.
+ * message from Talon's account, then `requireMention: false`. A trigger word
+ * typed next to an @mention is stripped as well.
  */
 export function resolveGroupContent(input: GroupAddressingInput): string | null {
   const { text, selfIds } = input;
@@ -77,14 +84,17 @@ export function resolveGroupContent(input: GroupAddressingInput): string | null 
     let stripped = text;
     for (const id of selfIds) {
       // WhatsApp renders a mention as "@<id>" in the text; the id is digits,
-      // so a following digit means a different (longer) id.
-      stripped = stripped.replace(new RegExp(`@${escapeRegExp(id)}(?!\\d)`, 'g'), '');
+      // so a following digit means a different (longer) id. Only the token and
+      // the spaces around it are collapsed, so indentation elsewhere survives.
+      stripped = stripped.replace(new RegExp(`[ \\t]*@${escapeRegExp(id)}(?!\\d)[ \\t]*`, 'g'), ' ');
     }
-    return stripped.replace(/[ \t]{2,}/g, ' ').trim();
+    stripped = stripped.trim();
+    // People used to trigger words keep typing one next to the mention.
+    const trigger = matchTriggerWord(stripped, input.triggerWords);
+    return trigger === undefined ? stripped : stripped.slice(trigger.length).trimStart();
   }
 
-  const lower = text.toLowerCase();
-  const matched = input.triggerWords.find((tw) => tw !== '' && lower.startsWith(tw.toLowerCase()));
+  const matched = matchTriggerWord(text, input.triggerWords);
   if (matched !== undefined) {
     return text.slice(matched.length).trimStart();
   }

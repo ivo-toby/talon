@@ -905,7 +905,7 @@ Off by default. With `allowGroupChats: true` (dedicated number only) the bot ans
 - starts with one of the `triggerWords` (stripped), or
 - quotes a message sent from the bot's account, so a conversation can continue without addressing the bot again.
 
-Add `requireMention: false` to answer every message in the groups the bot is in. Combine it with `allowedSenders`, or the bot answers anyone in any group it is added to. Direct chats are not affected by `requireMention`.
+Add `requireMention: false` to answer every message in the groups the bot is in. Direct chats are not affected by `requireMention`. Always combine it with `allowedSenders`: without it the bot answers anyone in any group it is added to. Unlike Telegram, WhatsApp does not hide bot messages from other bots, so two automated accounts in one group that both answer every message (two Talon instances with `requireMention: false`, or Talon next to any other bot) will answer each other indefinitely, and every round is a paid agent run. `allowedSenders` prevents this, because the other bot is then not an allowed sender.
 
 ```yaml
 config:
@@ -948,7 +948,7 @@ Once authenticated, the daemon uses the saved credentials — no QR code display
 - **Access control**: Optional `allowedSenders` allowlist (dedicated-number mode) or `selfChat: true` (personal number)
 - **Trigger words**: Optional `triggerWords` filter — trigger is stripped before reaching the agent
 - **Group chats**: opt-in with `allowGroupChats`; answers an @mention of the bot's account, a trigger word, or a quoted reply to the bot (`requireMention: false` answers every message). See [Group Chats](#group-chats)
-- **Inbound**: WhatsApp Web socket via Baileys, text messages from individual chats only (group and media messages logged and skipped in v1)
+- **Inbound**: WhatsApp Web socket via Baileys; text and images from direct chats, and from group chats when `allowGroupChats` is on
 - **Outbound**: Send via Baileys socket using WhatsApp JID (e.g. `447700900000@s.whatsapp.net`)
 - **Idempotency key**: Baileys message ID
 - **Thread mapping**: Sender JID

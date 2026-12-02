@@ -171,7 +171,7 @@ Notes:
 
 - quoted replies and emoji reactions work in both directions; see [Replies, threads and reactions](#replies-threads-and-reactions)
 - in normal mode, group messages are ignored unless `allowGroupChats` is true; the bot then answers an @mention of its account, a trigger word, or a quoted reply to one of its messages, and with `requireMention: false` every message
-- set `allowedSenders` with `requireMention: false`, or the bot answers anyone in any group it is added to
+- set `allowedSenders` with `requireMention: false`, or the bot answers anyone in any group it is added to. WhatsApp does not hide bot messages from other bots, so two automated accounts in one group that both answer every message will answer each other indefinitely, each round a paid agent run; `allowedSenders` stops this because the other bot is not an allowed sender
 - in self-chat mode, Talon accepts only your own "Message Yourself" thread and only `fromMe` messages
 - trigger words are stripped before the prompt reaches the agent
 

@@ -6,7 +6,7 @@
  * filtering and normalisation logic directly.
  */
 
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import pino from 'pino';
 import { WhatsAppBaileysConnector } from '../../../../../src/channels/connectors/whatsapp-baileys/whatsapp-baileys-connector.js';
 import { markdownToWhatsApp } from '../../../../../src/channels/connectors/whatsapp-business/whatsapp-format.js';
@@ -891,6 +891,89 @@ describe('WhatsAppBaileysConnector', () => {
       );
 
       expect(received).toHaveLength(0);
+    });
+
+    it('delivers an image whose caption is only the mention as image-only', async () => {
+      let openCalls = 0;
+      const c = makeConnector(
+        { allowGroupChats: true },
+        {
+          openMedia: async () => {
+            openCalls += 1;
+            throw new Error('media unavailable');
+          },
+        },
+      );
+      setSelfIds(c, SELF_PN, SELF_LID);
+      const received: InboundEvent[] = [];
+      c.onMessage(async (event) => { received.push(event); });
+
+      await handle(c, {
+        key: {
+          fromMe: false,
+          remoteJid: GROUP,
+          participant: '31612345678@s.whatsapp.net',
+          id: 'grp-img-1',
+        },
+        message: {
+          imageMessage: {
+            caption: '@96490886312027',
+            contextInfo: { mentionedJid: ['96490886312027@lid'] },
+          },
+        },
+        messageTimestamp: 1700000000,
+      });
+
+      expect(openCalls).toBe(1);
+      expect(received).toHaveLength(1);
+      expect(received[0].content).toBe('');
+      expect(received[0].attachments).toHaveLength(1);
+    });
+
+    it('drops a group message with neither text nor an image when requireMention is false', async () => {
+      const { c, received } = groupConnector({ requireMention: false });
+
+      await handle(c, groupMsg({ text: '' }));
+
+      expect(received).toHaveLength(0);
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // Start-up warning
+  // -------------------------------------------------------------------------
+
+  describe('startup warning', () => {
+    const OPEN_TO_ALL = 'whatsapp-baileys requireMention is false without allowedSenders';
+    const OPEN_GROUP: WhatsAppBaileysConfig = { allowGroupChats: true, requireMention: false };
+
+    function warningsOnCreate(config: WhatsAppBaileysConfig): string[] {
+      const warn = vi.fn();
+      const spyLogger = {
+        info: vi.fn(),
+        warn,
+        debug: vi.fn(),
+        error: vi.fn(),
+      } as unknown as pino.Logger;
+      new WhatsAppBaileysConnector(config, 'test-baileys', spyLogger);
+      return warn.mock.calls.map((call) => String(call[1]));
+    }
+
+    it('warns when every group is answered without an allow-list', () => {
+      const warnings = warningsOnCreate(OPEN_GROUP);
+      expect(warnings.some((m) => m.startsWith(OPEN_TO_ALL))).toBe(true);
+    });
+
+    it('stays quiet with an allow-list, requireMention on, groups off, or selfChat', () => {
+      for (const config of [
+        { ...OPEN_GROUP, allowedSenders: ['31612345678'] },
+        { allowGroupChats: true },
+        { requireMention: false },
+        { ...OPEN_GROUP, selfChat: true },
+      ]) {
+        const warnings = warningsOnCreate(config);
+        expect(warnings.some((m) => m.startsWith(OPEN_TO_ALL))).toBe(false);
+      }
     });
   });
 

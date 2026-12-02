@@ -140,4 +140,30 @@ describe('resolveGroupContent', () => {
       }),
     ).toBe('hi');
   });
+
+  it('keeps indentation and spacing elsewhere in a mentioned message', () => {
+    const content = resolveGroupContent({
+      ...base,
+      text: '@96490886312027 fix this:\nif (x) {\n    return  1;\n}',
+      mentionedJids: ['96490886312027@lid'],
+    });
+    expect(content).toBe('fix this:\nif (x) {\n    return  1;\n}');
+  });
+
+  it('collapses only the gap a mid-sentence mention leaves', () => {
+    const content = resolveGroupContent({
+      ...base,
+      text: 'hey  @96490886312027   look',
+      mentionedJids: ['96490886312027@lid'],
+    });
+    expect(content).toBe('hey look');
+  });
+
+  it('strips a trigger word typed next to a mention', () => {
+    for (const text of ['@96490886312027 @Talon hi', '@Talon @96490886312027 hi']) {
+      expect(
+        resolveGroupContent({ ...base, text, mentionedJids: ['96490886312027@lid'] }),
+      ).toBe('hi');
+    }
+  });
 });
