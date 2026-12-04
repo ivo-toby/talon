@@ -48,9 +48,21 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
  * neither is present, so callers never mistake cumulative shapes for
  * per-step data.
  */
-export function extractPerStepUsage(payload: Record<string, unknown>): UsageSnapshot | undefined {
+export function extractPerStepUsage(
+  payload: Record<string, unknown>,
+  chunkType?: string,
+): UsageSnapshot | undefined {
   const stepResult = isRecord(payload.stepResult) ? payload.stepResult : undefined;
-  const candidates: unknown[] = [payload.usage, stepResult?.usage];
+  const output = isRecord(payload.output) ? payload.output : undefined;
+  // Current Mastra puts the per-step usage of a `step-finish` chunk on
+  // `payload.output.usage` (the same location a `finish` chunk uses for the
+  // loop total). Without this, per-step usage is never found and rotation
+  // gating falls back to the cumulative total of every tool step.
+  const candidates: unknown[] = [
+    payload.usage,
+    stepResult?.usage,
+    chunkType === 'step-finish' ? output?.usage : undefined,
+  ];
   for (const candidate of candidates) {
     const snapshot = toUsageSnapshot(candidate);
     if (snapshot) {
@@ -70,10 +82,16 @@ export function extractPerStepUsage(payload: Record<string, unknown>): UsageSnap
  */
 export function extractCumulativeUsage(
   payload: Record<string, unknown>,
+  chunkType?: string,
 ): UsageSnapshot | undefined {
   const stepResult = isRecord(payload.stepResult) ? payload.stepResult : undefined;
   const output = isRecord(payload.output) ? payload.output : undefined;
-  const candidates: unknown[] = [output?.usage, payload.totalUsage, stepResult?.totalUsage];
+  // On a `step-finish` chunk `output.usage` is per-step, not a running total.
+  const candidates: unknown[] = [
+    chunkType === 'step-finish' ? undefined : output?.usage,
+    payload.totalUsage,
+    stepResult?.totalUsage,
+  ];
   for (const candidate of candidates) {
     const snapshot = toUsageSnapshot(candidate);
     if (snapshot) {

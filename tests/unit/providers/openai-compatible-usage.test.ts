@@ -278,4 +278,21 @@ describe('openai-compatible wrapper usage extraction', () => {
       });
     });
   });
+  describe('step-finish output.usage (current Mastra shape)', () => {
+    it('reads per-step usage from output.usage on a step-finish chunk', () => {
+      const payload = { output: { usage: { inputTokens: 75_000, outputTokens: 40 } } };
+      expect(extractPerStepUsage(payload, 'step-finish')?.inputTokens).toBe(75_000);
+    });
+
+    it('does not treat output.usage as per-step on a finish chunk', () => {
+      const payload = { output: { usage: { inputTokens: 600_000, outputTokens: 900 } } };
+      expect(extractPerStepUsage(payload, 'finish')).toBeUndefined();
+      expect(extractCumulativeUsage(payload, 'finish')?.inputTokens).toBe(600_000);
+    });
+
+    it('does not treat step-finish output.usage as cumulative', () => {
+      const payload = { output: { usage: { inputTokens: 75_000 } } };
+      expect(extractCumulativeUsage(payload, 'step-finish')).toBeUndefined();
+    });
+  });
 });

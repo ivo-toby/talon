@@ -385,7 +385,7 @@ async function main(): Promise<void> {
       const chunk = normalizeStreamChunk(rawChunk);
       if (!chunk) continue;
 
-      const perStep = extractPerStepUsage(chunk.payload);
+      const perStep = extractPerStepUsage(chunk.payload, chunk.type);
       if (perStep) {
         perStepUsage = mergeUsage(perStepUsage, perStep);
         sawAnyPerStep = true;
@@ -395,7 +395,7 @@ async function main(): Promise<void> {
         summedPerStep.cachedInputTokens =
           (summedPerStep.cachedInputTokens ?? 0) + (perStep.cachedInputTokens ?? 0);
       }
-      const cumulative = extractCumulativeUsage(chunk.payload);
+      const cumulative = extractCumulativeUsage(chunk.payload, chunk.type);
       if (cumulative) {
         cumulativeUsage = mergeUsage(cumulativeUsage, cumulative);
       }
