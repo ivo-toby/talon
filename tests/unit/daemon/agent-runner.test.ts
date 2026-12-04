@@ -6782,6 +6782,7 @@ describe('AgentRunner stop requests', () => {
       destroyCreatedByRun: vi.fn().mockResolvedValue(1),
       forgetRun: vi.fn(),
     };
+    vi.mocked(ctx.repos.run.insert).mockReturnValue(ok({ created_at: 1_000 }) as any);
     (ctx.repos as any).queue = Object.assign((ctx.repos as any).queue ?? {}, {
       completeSteered: vi.fn().mockReturnValue(ok(true)),
       completeMessagesSentDuring: vi.fn().mockReturnValue(ok([])),
@@ -6883,15 +6884,12 @@ describe('AgentRunner stop requests', () => {
       expect((ctx.repos as any).queue.completeSteered).not.toHaveBeenCalled();
 
       const [run] = runRegistry.list();
-      runRegistry.abortRun(run!.runId, { kind: 'stopped', source: 'cli', requestedBy: 't', requestedAt: 5_000_000_000_000 });
+      runRegistry.abortRun(run!.runId, { kind: 'stopped', source: 'cli', requestedBy: 't', sweepUntil: 5_000 });
       await running;
       expect((ctx.repos as any).queue.completeSteered).toHaveBeenCalledWith('qi-002');
-      // /stop is a hard stop: every user message sent while the run worked is dropped too.
-      expect((ctx.repos as any).queue.completeMessagesSentDuring).toHaveBeenCalledWith(
-        'thread-001',
-        run!.startedAt,
-        5_000_000_000_000,
-      );
+      // /stop is a hard stop: every user message sent while the run worked is
+      // dropped too, bounded by the run row and the stop's cutoff (repository clock).
+      expect((ctx.repos as any).queue.completeMessagesSentDuring).toHaveBeenCalledWith('thread-001', 1_000, 5_000);
       // A stopped run takes no more messages.
       expect(runRegistry.offerSteering({ ...offer, messageId: 'msg-003' })).toBe(false);
     });
@@ -6950,7 +6948,7 @@ describe('AgentRunner stop requests', () => {
       expect((ctx.repos as any).queue.completeSteered).toHaveBeenCalledWith('qi-002');
     });
 
-    it('a run that fails completes nothing, so its steered messages run after the retry', async () => {
+    it('a run that fails before delivering anything completes nothing, so its steered messages run on their own', async () => {
       const provider = useResolvableSteeringProvider();
       const running = runner.run(makeQueueItem());
       const input = await provider.started;
@@ -6985,7 +6983,7 @@ describe('AgentRunner stop requests', () => {
       } as any;
     }
 
-    it('a failure after a delivered turn does not run its steered message again', async () => {
+    it('a failure after a delivered turn is not retried and does not replay its steered message', async () => {
       useScriptedSdkProvider(async function* (input) {
         input.steering!.attach(() => {});
         expect(runRegistry.offerSteering(offer)).toBe(true);
@@ -6995,9 +6993,77 @@ describe('AgentRunner stop requests', () => {
         throw new Error('turn 3 failed');
       });
       const result = await runner.run(makeQueueItem());
-      expect(result.isErr()).toBe(true);
+      // The user already got an answer: no retry (ok completes the item).
+      expect(result.isOk()).toBe(true);
+      expect(ctx.repos.run.updateStatus).toHaveBeenCalledWith(expect.any(String), 'failed', expect.anything());
       // B was answered in a delivered turn: completed, not replayed.
       expect((ctx.repos as any).queue.completeSteered).toHaveBeenCalledWith('qi-002');
+      // What the user saw is kept in the history.
+      expect(ctx.repos.message.insert).toHaveBeenCalledWith(
+        expect.objectContaining({ direction: 'outbound', content: JSON.stringify({ body: 'Changed it to 2.' }) }),
+      );
+    });
+
+    it('a failure before anything was delivered is retried as before', async () => {
+      useScriptedSdkProvider(async function* () {
+        throw new Error('provider crashed');
+        yield { type: 'turn_end' };
+      });
+      expect((await runner.run(makeQueueItem())).isErr()).toBe(true);
+      expect(ctx.repos.message.insert).not.toHaveBeenCalledWith(expect.objectContaining({ direction: 'outbound' }));
+    });
+
+    it('an error turn marks nothing answered and does not end stoppability', async () => {
+      let checked!: () => void;
+      const afterErrorTurn = new Promise<void>((r) => (checked = r));
+      useScriptedSdkProvider(async function* (input) {
+        input.steering!.attach(() => {});
+        runRegistry.offerSteering(offer);
+        input.steering!.consumed('msg-002');
+        // The provider closes its input on an error result.
+        input.steering!.close();
+        yield { type: 'turn_end', isError: true };
+        checked();
+        throw new Error('error result');
+      });
+      const running = runner.run(makeQueueItem());
+      await afterErrorTurn;
+      expect(runRegistry.list()).toHaveLength(1);
+      // Nothing was delivered and nothing answered: retried, steered message stays queued.
+      expect((await running).isErr()).toBe(true);
+      expect((ctx.repos as any).queue.completeSteered).not.toHaveBeenCalled();
+    });
+
+    it('a stop while a block is still being sent keeps that block in the history', async () => {
+      const connector = ctx.channelRegistry.get('test-channel')!;
+      let releaseSend!: () => void;
+      let sending!: () => void;
+      const sendingP = new Promise<void>((r) => (sending = r));
+      vi.mocked(connector.send).mockImplementation(async (_target, output) => {
+        if ((output as { body?: string }).body === 'Checking the list…') {
+          sending();
+          await new Promise<void>((r) => (releaseSend = r));
+        }
+        return ok(undefined);
+      });
+      useScriptedSdkProvider(async function* (input) {
+        input.steering!.attach(() => {});
+        yield { type: 'text', content: 'Checking the list…' };
+        yield { type: 'turn_end' };
+        await new Promise(() => {});
+      });
+      const running = runner.run(makeQueueItem());
+      await sendingP;
+      const [run] = runRegistry.list();
+      runRegistry.abortRun(run!.runId, { kind: 'stopped', source: 'chat', requestedBy: 'u1', sweepUntil: null });
+      const result = await running;
+      releaseSend();
+      expect(result.isOk()).toBe(true);
+      expect(ctx.repos.message.insert).toHaveBeenCalledWith(
+        expect.objectContaining({ direction: 'outbound', content: JSON.stringify({ body: 'Checking the list…' }) }),
+      );
+      // No cutoff (lookup failed): only steered messages are dropped, no sweep.
+      expect((ctx.repos as any).queue.completeMessagesSentDuring).not.toHaveBeenCalled();
     });
 
     it('a failure before the steered message was answered leaves it queued', async () => {

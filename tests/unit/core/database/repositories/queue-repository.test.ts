@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import Database from 'better-sqlite3';
 import { QueueRepository } from '../../../../../src/core/database/repositories/queue-repository.js';
 import { ThreadRepository } from '../../../../../src/core/database/repositories/thread-repository.js';
+import { MessageRepository } from '../../../../../src/core/database/repositories/message-repository.js';
 import { ChannelRepository } from '../../../../../src/core/database/repositories/channel-repository.js';
 import { createTestDb, uuid } from './helpers.js';
 
@@ -357,26 +358,41 @@ describe('QueueRepository', () => {
       expect(repo.defer(id, 1)._unsafeUnwrap()).toBe(false);
     });
 
-    it('completeMessagesSentDuring drops only user messages enqueued while the run worked', async () => {
-      const add = (payload: Record<string, unknown>, type: 'message' | 'collaboration' = 'message'): string => {
+    it('completeMessagesSentDuring drops by the time the message arrived, not when it was queued', () => {
+      const messages = new MessageRepository(db);
+      const arrive = (): { id: string; at: number } => {
+        const id = uuid();
+        const row = messages
+          .insert({ id, thread_id: threadId, direction: 'inbound', content: 'x', idempotency_key: id, provider_id: 'u', run_id: null })
+          ._unsafeUnwrap();
+        return { id, at: row.created_at };
+      };
+      const enqueue = (payload: Record<string, unknown>, type: 'message' | 'collaboration' = 'message'): string => {
         const id = uuid();
         repo.enqueue({ id, thread_id: threadId, message_id: null, type, payload: JSON.stringify(payload), max_attempts: 1 });
         return id;
       };
-      const before = add({ messageId: 'm-before' });
-      await new Promise((r) => setTimeout(r, 5));
-      const from = Date.now();
-      const during = add({ messageId: 'm-during' });
-      const notice = add({ kind: 'a2a_task_notification' });
-      const collab = add({ messageId: 'm-collab' }, 'collaboration');
-      const until = Date.now();
-      await new Promise((r) => setTimeout(r, 5));
-      const after = add({ messageId: 'm-after' });
 
-      const dropped = repo.completeMessagesSentDuring(threadId, from, until)._unsafeUnwrap();
-      expect(dropped).toEqual([during]);
-      expect(repo.findById(during)._unsafeUnwrap()).toMatchObject({ status: 'completed', error: 'stopped' });
-      for (const id of [before, notice, collab, after]) {
+      // A photo sent before the run whose processing finishes during it.
+      const photoBefore = arrive();
+      const runStart = arrive().at; // stands in for the run row's created_at
+      const during = arrive();
+      const reaction = arrive();
+      const cutoff = reaction.at; // newest inbound message when /stop came in
+      const after = arrive();
+
+      const photoItem = enqueue({ messageId: photoBefore.id });
+      const duringItem = enqueue({ messageId: during.id });
+      const reactionItem = enqueue({ messageId: reaction.id });
+      const notice = enqueue({ kind: 'a2a_task_notification' });
+      const collab = enqueue({ messageId: during.id }, 'collaboration');
+      const afterItem = enqueue({ messageId: after.id });
+
+      const dropped = repo.completeMessagesSentDuring(threadId, runStart, cutoff)._unsafeUnwrap();
+      expect(dropped.map((d) => d.id).sort()).toEqual([duringItem, reactionItem].sort());
+      expect(dropped.find((d) => d.id === duringItem)?.messageId).toBe(during.id);
+      expect(repo.findById(duringItem)._unsafeUnwrap()).toMatchObject({ status: 'completed', error: 'stopped' });
+      for (const id of [photoItem, notice, collab, afterItem]) {
         expect(repo.findById(id)._unsafeUnwrap()!.status).toBe('pending');
       }
     });

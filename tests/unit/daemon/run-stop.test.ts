@@ -112,6 +112,30 @@ describe('RunStopService', () => {
     expect(mapper.cancelTask).toHaveBeenCalledWith('t1', 'stopped via cli', { wakeCaller: true });
   });
 
+  it('passes the hard-stop cutoff (newest inbound message) with the stop', () => {
+    const latest = vi.fn().mockReturnValue(4_242);
+    const withCutoff = new RunStopService({
+      registry,
+      auditLogger: auditLogger as never,
+      logger: pino({ level: 'silent' }),
+      getA2ATaskMapper: () => null,
+      latestInboundMessageAt: latest,
+    });
+    const viaThread = registry.register(info());
+    withCutoff.stopThread('thread-1', { source: 'chat', requestedBy: 'u' });
+    expect(latest).toHaveBeenCalledWith('thread-1');
+    expect(viaThread.reason()).toMatchObject({ sweepUntil: 4_242 });
+
+    const viaRun = registry.register(info({ runId: 'run-9' }));
+    withCutoff.stopRun('run-9', { source: 'cli', requestedBy: 'talonctl' });
+    expect(viaRun.reason()).toMatchObject({ sweepUntil: 4_242 });
+
+    // Without a lookup the cutoff is null: only steered messages are dropped.
+    const plain = registry.register(info({ runId: 'run-10', threadId: 'thread-3' }));
+    service.stopThread('thread-3', { source: 'chat', requestedBy: 'u' });
+    expect(plain.reason()).toMatchObject({ sweepUntil: null });
+  });
+
   it('stopRun reports an unknown run', () => {
     expect(service.stopRun('nope', { source: 'cli', requestedBy: 'talonctl' })).toEqual({
       found: false,

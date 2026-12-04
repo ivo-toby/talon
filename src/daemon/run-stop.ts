@@ -2,9 +2,11 @@
  * Stopping in-flight runs: `/stop` (or `/cancel`) in a chat and
  * `talonctl run cancel` go through {@link RunStopService}.
  *
- * - A chat stop aborts the foreground runs of that conversation only. A2A
- *   runs delegated from it, background agents and messages queued behind the
- *   run are left alone: the queued messages run next in their normal order.
+ * - A chat stop aborts the foreground runs of that conversation only. It is
+ *   a hard stop: the runner also drops every message the user sent while the
+ *   run was working (up to the newest inbound message at the time of the
+ *   stop, read here as `sweepUntil`). Messages that waited before the run
+ *   started, A2A runs delegated from it and background agents are left alone.
  * - A CLI stop by run ID aborts that run. An A2A run is stopped by canceling
  *   its A2A task, so the task lifecycle (terminal state, caller wake-up)
  *   stays in one place.
@@ -52,6 +54,12 @@ export interface RunStopServiceDeps {
   logger: pino.Logger;
   /** Read at stop time; null when A2A is not available. */
   getA2ATaskMapper: () => A2ATaskMapper | null;
+  /**
+   * `created_at` of the thread's newest inbound message, read at stop time
+   * (the hard-stop cutoff). Null when unknown; then only messages steered
+   * into the run are dropped. Optional for tests.
+   */
+  latestInboundMessageAt?: (threadId: string) => number | null;
 }
 
 export class RunStopService {
@@ -75,6 +83,7 @@ export class RunStopService {
           kind: 'stopped',
           source: requester.source,
           requestedBy: requester.requestedBy,
+          sweepUntil: this.sweepUntil(run.threadId),
         })
       ) {
         stopped.push(run);
@@ -113,12 +122,25 @@ export class RunStopService {
         kind: 'stopped',
         source: requester.source,
         requestedBy: requester.requestedBy,
+        sweepUntil: this.sweepUntil(run.threadId),
       });
       if (!stopped) reason = 'run is already stopping';
     }
 
     this.audit(run.threadId, stopped ? [run] : [], requester, { runId, found: true });
     return { found: true, stopped, run, ...(reason !== undefined ? { reason } : {}) };
+  }
+
+  private sweepUntil(threadId: string): number | null {
+    try {
+      return this.deps.latestInboundMessageAt?.(threadId) ?? null;
+    } catch (cause) {
+      this.deps.logger.warn(
+        { threadId, err: cause instanceof Error ? cause.message : String(cause) },
+        'run-stop: could not read the hard-stop cutoff; only steered messages are dropped',
+      );
+      return null;
+    }
   }
 
   private audit(

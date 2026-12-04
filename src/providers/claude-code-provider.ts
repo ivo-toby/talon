@@ -362,8 +362,9 @@ export class ClaudeCodeProvider implements AgentProvider {
               // the message run from the queue.
               steeringGuard = setTimeout(finishInput, STEERING_FOLLOW_UP_TIMEOUT_MS);
             }
-            // Each turn's answer is delivered when the turn ends.
-            yield { type: 'turn_end' };
+            // Each turn's answer is delivered when the turn ends. An error turn
+            // answered nothing, which the runner must know.
+            yield result.is_error ? { type: 'turn_end', isError: true } : { type: 'turn_end' };
           }
           continue;
         }

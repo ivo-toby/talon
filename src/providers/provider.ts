@@ -107,7 +107,14 @@ export type AgentStreamEvent =
    * A query that answers several messages (steering) finished one of its
    * turns; the runner delivers that turn's text as its own block.
    */
-  | { type: 'turn_end' }
+  | {
+      type: 'turn_end';
+      /**
+       * The turn ended in an error result: it answered nothing, so the runner
+       * neither marks steered messages answered nor treats it as the end.
+       */
+      isError?: boolean;
+    }
   | { type: 'error'; message: string; diagnostic?: ProviderErrorDiagnostic };
 
 export interface SDKExecutionStrategy {

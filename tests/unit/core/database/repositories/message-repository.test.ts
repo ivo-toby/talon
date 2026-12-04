@@ -123,6 +123,16 @@ describe('MessageRepository', () => {
     });
   });
 
+  describe('latestInboundCreatedAt', () => {
+    it('returns the newest inbound message time and ignores outbound ones', () => {
+      expect(repo.latestInboundCreatedAt(threadId)._unsafeUnwrap()).toBeNull();
+      repo.insert(makeMsg({ direction: 'inbound' }));
+      const newest = repo.insert(makeMsg({ direction: 'inbound' }))._unsafeUnwrap();
+      repo.insert(makeMsg({ direction: 'outbound' }));
+      expect(repo.latestInboundCreatedAt(threadId)._unsafeUnwrap()).toBe(newest.created_at);
+    });
+  });
+
   describe('findById', () => {
     it('finds by primary key', () => {
       const input = makeMsg();

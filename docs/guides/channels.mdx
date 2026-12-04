@@ -87,7 +87,7 @@ Send `/stop` or `/cancel` in a conversation to abort the agent run that is worki
 - The message must be only the command. An email reply that quotes the previous mail is a normal message.
 - The provider is stopped (Claude SDK query aborted; Gemini, Codex and openai-compatible CLIs get SIGTERM, then SIGKILL after 5 s), in-flight host-tool calls stop waiting, and `autoDestroy` sandboxes the run created are destroyed.
 - The run is recorded as `cancelled`; its queue item is not retried and does not come back after a restart.
-- `/stop` is a hard stop: messages sent while the run was working are dropped too, steered or not. Messages that were waiting before the run started, and anything sent after `/stop`, run as usual. Delegated A2A tasks and background agents keep running.
+- `/stop` is a hard stop: messages sent while the run was working (by arrival time) are dropped too, steered or not, and audit-logged. Messages that were waiting before the run started, and anything sent after `/stop`, run as usual; a photo still being processed when you stop is answered afterwards. Delegated A2A tasks and background agents keep running.
 - Each request is audit-logged as `run.cancel`.
 
 From the host, use `talonctl run list` and `talonctl run cancel <run-id|thread-id>`.

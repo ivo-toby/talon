@@ -612,6 +612,24 @@ describe('ClaudeCodeProvider', () => {
       }
     });
 
+    it('flags a turn that ended in an error result', async () => {
+      const steer = steeringSpy();
+      const queryMock = vi.fn((args: { prompt: AsyncIterable<Streamed> }) =>
+        (async function* () {
+          await args.prompt[Symbol.asyncIterator]().next();
+          yield { type: 'result', result: 'boom', usage: {}, is_error: true };
+        })(),
+      );
+      vi.doMock('@anthropic-ai/claude-agent-sdk', () => ({ query: queryMock }));
+      try {
+        const events: AgentStreamEvent[] = [];
+        for await (const e of provider.createExecutionStrategy().run(runInput(steer))) events.push(e);
+        expect(events.find((e) => e.type === 'turn_end')).toEqual({ type: 'turn_end', isError: true });
+      } finally {
+        vi.doUnmock('@anthropic-ai/claude-agent-sdk');
+      }
+    });
+
     it('accepts the singular user_message_uuid when the list is missing', async () => {
       const steer = steeringSpy();
       const queryMock = vi.fn((args: { prompt: AsyncIterable<Streamed> }) =>

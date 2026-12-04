@@ -34,8 +34,14 @@ export type RunAbortReason =
       source: 'chat' | 'cli';
       /** Who asked: a channel sender ID, or `talonctl`. */
       requestedBy: string;
-      /** When the stop was requested (epoch ms); stamped by `abortRun` when absent. */
-      requestedAt?: number;
+      /**
+       * Hard-stop cutoff on the repository clock: the `created_at` of the
+       * newest inbound message of the thread when the stop was requested.
+       * Messages after it were sent after the stop and still run. Null when
+       * it could not be read; then only messages steered into the run are
+       * dropped.
+       */
+      sweepUntil?: number | null;
     };
 
 export interface ActiveRunInfo {
@@ -127,10 +133,7 @@ export class RunRegistry {
   abortRun(runId: string, reason: RunAbortReason): boolean {
     const entry = this.runs.get(runId);
     if (!entry || entry.reason !== null) return false;
-    entry.reason =
-      reason.kind === 'stopped' && reason.requestedAt === undefined
-        ? { ...reason, requestedAt: Date.now() }
-        : reason;
+    entry.reason = reason;
     entry.controller.abort(reason);
     return true;
   }
