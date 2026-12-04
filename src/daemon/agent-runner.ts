@@ -844,9 +844,10 @@ export class AgentRunner {
             // from the first replayed message onward. The cap is only a safety net
             // for threads whose token growth never reaches the rotation threshold.
             const ROTATION_GOVERNED_MESSAGE_CAP = 200;
-            const freshSessionRecentMessageCount = enabledContextManagement
+            const freshSessionRecentMessageCount = enabledContextManagement && !isVoiceTask
               ? Math.max(enabledContextManagement.recentMessageCount, ROTATION_GOVERNED_MESSAGE_CAP)
               : (contextManagement?.recentMessageCount ?? DEFAULT_FRESH_SESSION_RECENT_MESSAGES);
+            // Voice keeps its fixed window (see the live prompt note below).
             const getPreviousContext = async (imageReplay: {
               live: LiveImageDescriptorBlock;
               imageLookupExposed: boolean;
@@ -972,7 +973,9 @@ export class AgentRunner {
                 liveImages !== undefined && liveImages.text.length > 0
                   ? `${content}\n\n${liveImages.text}`
                   : content;
-              const livePrompt = `${livePromptBody}\n\n${timeContext}`;
+              // Voice requests pass the server-admitted text verbatim as the prompt, so
+              // they keep the time context in the system prompt instead.
+              const livePrompt = isVoiceTask ? livePromptBody : `${livePromptBody}\n\n${timeContext}`;
 
               const toolInstructionsBlock = resolveToolInstructions(
                 this.ctx.toolInstructions,
@@ -988,6 +991,7 @@ export class AgentRunner {
                 personaRuntimeContext.personaPrompt,
                 toolInstructionsBlock,
                 channelContext,
+                ...(isVoiceTask ? [timeContext] : []),
                 ...(isVoiceTask
                   ? [
                       [
