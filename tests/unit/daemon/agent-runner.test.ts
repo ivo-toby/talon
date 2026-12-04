@@ -691,12 +691,12 @@ describe('AgentRunner', () => {
       );
     });
 
-    it('uses the selected provider recentMessageCount when assembling fresh-session context', async () => {
+    it('replays everything since the last rotation when rotation is enabled', async () => {
       await runner.run(makeQueueItem());
 
       expect(ctx.contextAssembler.assemble).toHaveBeenCalledWith(
         'thread-001',
-        10,
+        200,
         expect.any(Object),
       );
     });
@@ -4649,10 +4649,28 @@ describe('AgentRunner image-aware context (ADR-0002)', () => {
     expect(result.isOk()).toBe(true);
     const { prompt } = mockQuery.mock.calls[0]![0] as { prompt: string };
     expect(prompt).toMatch(/^Hello agent\n\nCurrent time: between \d{2}:\d{2} and /);
-    expect(ctx.contextAssembler.assemble).toHaveBeenCalledWith(
-      'thread-001',
-      expect.any(Number),
-      { excludeMessageId: 'msg-001' },
-    );
+    // Rotation is enabled in the default test provider: it bounds the history,
+    // so the replay cap is the safety net (200), not recentMessageCount (10).
+    expect(ctx.contextAssembler.assemble).toHaveBeenCalledWith('thread-001', 200, {
+      excludeMessageId: 'msg-001',
+    });
+  });
+
+  it('keeps the recentMessageCount window when rotation is disabled', async () => {
+    ctx.providerRegistry = new ProviderRegistry(
+      {
+        'claude-code': makeAgentRunnerProviderConfig({
+          contextManagement: makeContextManagement({ enabled: false, recentMessageCount: 7 }),
+        }) as any,
+      },
+      { 'claude-code': (config) => new ClaudeCodeProvider(config) },
+    ) as any;
+    const plainRunner = new AgentRunner(ctx);
+
+    await plainRunner.run(makeQueueItem({ messageId: 'msg-001' }));
+
+    expect(ctx.contextAssembler.assemble).toHaveBeenCalledWith('thread-001', 7, {
+      excludeMessageId: 'msg-001',
+    });
   });
 });

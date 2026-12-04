@@ -30,7 +30,7 @@ Fields:
 - `enabled`: turns automatic summarize-and-rotate on or off for that provider
 - `triggerMetric`: the metric used to decide when to rotate
 - `thresholdRatio`: fraction of `contextWindowTokens` that triggers rotation
-- `recentMessageCount`: recent verbatim messages injected into a fresh session
+- `recentMessageCount`: recent verbatim messages injected into a fresh session. When `enabled` is true, rotation bounds the history instead: a fresh session gets every message since the last rotation (safety cap 200), so the replayed block only changes when rotation runs and prompt prefix caches stay valid. The value only applies when rotation is off.
 - `summarizer`: subagent name used to summarize the transcript
 
 ## Strategies
