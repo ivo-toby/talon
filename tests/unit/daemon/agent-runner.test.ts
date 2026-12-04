@@ -4478,6 +4478,41 @@ describe('AgentRunner', () => {
       });
     });
 
+    it('keeps the system prompt identical between turns and grows only the end of the prompt', async () => {
+      const turn1History = '## Prior-conversation state (read-only)\n\n### Recent Messages\n\n[previous turn, user]: q0\n[previous turn, agent]: a0';
+      const turn2History = `${turn1History}\n[previous turn, user]: q1\n[previous turn, agent]: a1`;
+      const assemble = vi.mocked(ctx.contextAssembler.assemble);
+      const assembled = (text: string) => ({
+        text,
+        summaryFound: false,
+        recentMessageCount: 2,
+        charCount: text.length,
+      });
+
+      assemble.mockReturnValueOnce(assembled(turn1History));
+      await runner.run(makeQueueItem());
+      assemble.mockReturnValueOnce(assembled(turn2History));
+      await runner.run(makeQueueItem());
+
+      const [first, second] = mockQuery.mock.calls.map(
+        (call) => call[0] as { prompt: string; options: { systemPrompt: string } },
+      );
+
+      // Nothing that changes per turn lives in the system prompt.
+      expect(second!.options.systemPrompt).toBe(first!.options.systemPrompt);
+      expect(first!.options.systemPrompt).not.toContain('[previous turn');
+      expect(first!.options.systemPrompt).not.toContain('Current time:');
+
+      // The history block opens the live prompt, and turn N+1 extends turn N
+      // as a pure append: the whole of turn N's history is a prefix of turn N+1's.
+      expect(first!.prompt.startsWith(turn1History)).toBe(true);
+      expect(second!.prompt.startsWith(turn1History)).toBe(true);
+      expect(second!.prompt.startsWith(turn2History)).toBe(true);
+
+      // The new user message and the time context come last.
+      expect(second!.prompt).toMatch(/## New user message\n\nHello agent\n\nCurrent time: between /);
+    });
+
     it('keeps the time context out of the system prompt so the prefix cache stays valid', async () => {
       await runner.run(makeQueueItem());
 

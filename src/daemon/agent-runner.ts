@@ -973,9 +973,6 @@ export class AgentRunner {
                 liveImages !== undefined && liveImages.text.length > 0
                   ? `${content}\n\n${liveImages.text}`
                   : content;
-              // Voice requests pass the server-admitted text verbatim as the prompt, so
-              // they keep the time context in the system prompt instead.
-              const livePrompt = isVoiceTask ? livePromptBody : `${livePromptBody}\n\n${timeContext}`;
 
               const toolInstructionsBlock = resolveToolInstructions(
                 this.ctx.toolInstructions,
@@ -1004,6 +1001,7 @@ export class AgentRunner {
               // A2A delegations are isolated: they receive only the delegated
               // message (plus the persona's own prompt), never the source
               // thread's summary, recent messages or image inventory/Findings.
+              let historyBlock = '';
               if (!resumeSessionId && !isScheduleTask && !isA2ATask) {
                 // Fresh-session image replay is independent of the current
                 // message's live association: foreground messages without a
@@ -1018,9 +1016,32 @@ export class AgentRunner {
                   imageLookupExposed,
                 });
                 if (previous.text) {
-                  systemPromptParts.push(previous.text);
+                  if (isVoiceTask) {
+                    systemPromptParts.push(previous.text);
+                  } else {
+                    historyBlock = previous.text;
+                  }
                 }
               }
+
+              // Prefix-cache layout: everything that is stable between turns (persona,
+              // tool instructions, channel context) stays in the system prompt, and
+              // everything that grows or changes per turn goes at the END of the live
+              // prompt. Servers that render tools after the system text (llama.cpp
+              // chat templates) otherwise see the grown history in the middle of the
+              // prompt and re-process all content behind it on every turn.
+              // Voice requests pass the server-admitted text verbatim as the prompt, so
+              // they keep the history and the time context in the system prompt.
+              const livePrompt = isVoiceTask
+                ? livePromptBody
+                : [
+                    historyBlock,
+                    historyBlock ? '## New user message' : '',
+                    livePromptBody,
+                    timeContext,
+                  ]
+                    .filter(Boolean)
+                    .join('\n\n');
 
               const systemPrompt = systemPromptParts.filter(Boolean).join('\n\n');
 

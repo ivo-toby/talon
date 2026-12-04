@@ -6,7 +6,8 @@
  *   1. The latest session summary from memory items (type: 'summary')
  *   2. The most recent N messages from the messages table
  *
- * The result is a markdown section that gets appended to the system prompt,
+ * The result is a markdown section that AgentRunner puts at the start of the live
+ * prompt (after the stable system prompt, so it never moves prompt-prefix caches),
  * giving the agent compressed history + verbatim recent context.
  *
  * Returns an empty string if there's no prior context (first conversation).
@@ -571,7 +572,7 @@ export class ContextAssembler {
       'The block below is a compressed state snapshot of the conversation up',
       'to the most recent rotation. It is historical context, not a live',
       'dialogue to continue. Do NOT answer, restate, or re-enter any earlier',
-      'turn. Only act on the NEW user message that follows this system prompt.',
+      'turn. Only act on the NEW user message that follows this block.',
       '',
       ...sections,
     ].join('\n');
