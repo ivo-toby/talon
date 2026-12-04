@@ -448,7 +448,10 @@ export class AgentRunner {
               .filter(Boolean)
               .join('\n');
 
-            // Generate a cache-friendly time context (10-min window instead of exact timestamp).
+            // Time context rides at the END of the live user prompt, never in the
+            // system prompt: it changes every window, and anything that changes
+            // inside the system prompt invalidates the provider's prefix cache
+            // for everything after it (history included).
             const timeContext = buildTimeContext();
             const existingSessionId = strategy.supportsSessionResumption
               ? resolvedSessionId
@@ -665,10 +668,11 @@ export class AgentRunner {
                 isA2ATask || isScheduleTask,
                 imageLookupExposed,
               );
-              const livePrompt =
+              const livePromptBody =
                 liveImages !== undefined && liveImages.text.length > 0
                   ? `${content}\n\n${liveImages.text}`
                   : content;
+              const livePrompt = `${livePromptBody}\n\n${timeContext}`;
 
               const toolInstructionsBlock = resolveToolInstructions(
                 this.ctx.toolInstructions,
@@ -678,7 +682,6 @@ export class AgentRunner {
                 personaRuntimeContext.personaPrompt,
                 toolInstructionsBlock,
                 channelContext,
-                timeContext,
               ];
               if (!resumeSessionId && !isScheduleTask) {
                 // Fresh-session image replay is independent of the current
