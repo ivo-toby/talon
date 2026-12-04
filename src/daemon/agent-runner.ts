@@ -837,8 +837,15 @@ export class AgentRunner {
             // need recent messages for multi-turn continuity even when automatic
             // context management (rotation) is disabled.
             const DEFAULT_FRESH_SESSION_RECENT_MESSAGES = 10;
+            // With rotation enabled, the rotation itself bounds the history: the
+            // block holds every message since the last rotation boundary and only
+            // moves when rotation compresses the thread. A fixed N-message window
+            // would slide on every turn and invalidate the provider's prefix cache
+            // from the first replayed message onward. The cap is only a safety net
+            // for threads whose token growth never reaches the rotation threshold.
+            const ROTATION_GOVERNED_MESSAGE_CAP = 200;
             const freshSessionRecentMessageCount = enabledContextManagement
-              ? enabledContextManagement.recentMessageCount
+              ? Math.max(enabledContextManagement.recentMessageCount, ROTATION_GOVERNED_MESSAGE_CAP)
               : (contextManagement?.recentMessageCount ?? DEFAULT_FRESH_SESSION_RECENT_MESSAGES);
             const getPreviousContext = async (imageReplay: {
               live: LiveImageDescriptorBlock;
