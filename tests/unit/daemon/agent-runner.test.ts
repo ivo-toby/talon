@@ -4478,6 +4478,18 @@ describe('AgentRunner', () => {
       });
     });
 
+    it('keeps the time context out of the system prompt so the prefix cache stays valid', async () => {
+      await runner.run(makeQueueItem());
+
+      const queryCall = mockQuery.mock.calls[0]![0] as {
+        prompt: string;
+        options: { systemPrompt: string };
+      };
+
+      expect(queryCall.options.systemPrompt).not.toContain('Current time:');
+      expect(queryCall.prompt).toContain('Current time: between');
+    });
+
     it('includes personalityContent between system prompt and channel context', async () => {
       // Override personaLoader to return a persona with personalityContent.
       (runner as any).ctx.personaLoader.getByName.mockReturnValue(
@@ -5940,7 +5952,7 @@ describe('AgentRunner image-aware context (ADR-0002)', () => {
     expect(imageSource.listThreadFindings).not.toHaveBeenCalled();
     expect(ctx.contextAssembler.assemble).not.toHaveBeenCalled();
     const { prompt } = mockQuery.mock.calls[0]![0] as { prompt: string };
-    expect(prompt).toBe('Hello agent');
+    expect(prompt).toMatch(/^Hello agent\n\nCurrent time: between \d{2}:\d{2} and /);
   });
 
   it('injects live descriptors but no inventory on a resumed first-image turn', async () => {
@@ -6003,7 +6015,7 @@ describe('AgentRunner image-aware context (ADR-0002)', () => {
     expect(imageSource.listThreadFindings).not.toHaveBeenCalled();
     expect(ctx.contextAssembler.assemble).not.toHaveBeenCalled();
     const { prompt } = mockQuery.mock.calls[0]![0] as { prompt: string };
-    expect(prompt).toBe('Hello agent');
+    expect(prompt).toMatch(/^Hello agent\n\nCurrent time: between \d{2}:\d{2} and /);
   });
 
   it('replays inventory and Findings on a fresh session for a message without a messageId', async () => {
@@ -6035,7 +6047,7 @@ describe('AgentRunner image-aware context (ADR-0002)', () => {
     );
     // No live block is injected into the prompt for an image-less message.
     const { prompt } = mockQuery.mock.calls[0]![0] as { prompt: string };
-    expect(prompt).toBe('Hello agent');
+    expect(prompt).toMatch(/^Hello agent\n\nCurrent time: between \d{2}:\d{2} and /);
   });
 
   it('derives image_lookup exposure from the actual filtered tool set', async () => {
@@ -6068,7 +6080,7 @@ describe('AgentRunner image-aware context (ADR-0002)', () => {
 
     expect(result.isOk()).toBe(true);
     const { prompt } = mockQuery.mock.calls[0]![0] as { prompt: string };
-    expect(prompt).toBe('Hello agent');
+    expect(prompt).toMatch(/^Hello agent\n\nCurrent time: between \d{2}:\d{2} and /);
     expect(ctx.logger.warn).toHaveBeenCalledWith(
       expect.objectContaining({ threadId: 'thread-001', messageId: 'msg-001' }),
       expect.stringContaining('live image descriptor resolution failed'),
@@ -6133,7 +6145,7 @@ describe('AgentRunner image-aware context (ADR-0002)', () => {
 
     expect(result.isOk()).toBe(true);
     const { prompt } = mockQuery.mock.calls[0]![0] as { prompt: string };
-    expect(prompt).toBe('Hello agent');
+    expect(prompt).toMatch(/^Hello agent\n\nCurrent time: between \d{2}:\d{2} and /);
     expect(ctx.contextAssembler.assemble).toHaveBeenCalledWith(
       'thread-001',
       expect.any(Number),
