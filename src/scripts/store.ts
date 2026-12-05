@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { compileInputSchema, matchesInputSchema } from './run-input.js';
+import { describeIssue } from './validation-detail.js';
 import {
   chmodSync,
   lstatSync,
@@ -144,27 +145,44 @@ function parseJson(text: string): { ok: true; value: unknown } | { ok: false } {
 
 function parseManifest(text: string): Result<AuthoredManifest, ScriptError> {
   const json = parseJson(text);
-  if (!json.ok || typeof json.value !== 'object' || json.value === null) {
-    return err(fail('INVALID_ARGUMENT', 'manifest.json is not valid'));
+  if (!json.ok) return err(fail('INVALID_ARGUMENT', 'manifest.json is not valid: not JSON'));
+  if (typeof json.value !== 'object' || json.value === null || Array.isArray(json.value)) {
+    return err(fail('INVALID_ARGUMENT', 'manifest.json is not valid: not an object'));
   }
   // `z.unknown()` makes the key optional; the manifest must carry it.
   if (!Object.prototype.hasOwnProperty.call(json.value, 'dryRunInput')) {
-    return err(fail('INVALID_ARGUMENT', 'manifest.json is not valid'));
+    return err(fail('INVALID_ARGUMENT', 'manifest.json is not valid: dryRunInput is required'));
   }
   const parsed = manifestSchema.safeParse(json.value);
   if (!parsed.success) {
-    return err(fail('INVALID_ARGUMENT', 'manifest.json is not valid'));
+    return err(
+      fail('INVALID_ARGUMENT', `manifest.json is not valid: ${describeIssue(parsed.error)}`),
+    );
   }
   const { inputSchema } = parsed.data;
   if (inputSchema !== undefined) {
     const check = compileInputSchema(inputSchema);
     const hasLive = Object.prototype.hasOwnProperty.call(json.value, 'liveInput');
-    if (
-      check === undefined ||
-      !matchesInputSchema(check, parsed.data.dryRunInput) ||
-      (hasLive && !matchesInputSchema(check, parsed.data.liveInput))
-    ) {
-      return err(fail('INVALID_ARGUMENT', 'manifest.json is not valid'));
+    if (check === undefined) {
+      return err(
+        fail('INVALID_ARGUMENT', 'manifest.json is not valid: inputSchema cannot be used'),
+      );
+    }
+    if (!matchesInputSchema(check, parsed.data.dryRunInput)) {
+      return err(
+        fail(
+          'INVALID_ARGUMENT',
+          'manifest.json is not valid: dryRunInput does not match inputSchema',
+        ),
+      );
+    }
+    if (hasLive && !matchesInputSchema(check, parsed.data.liveInput)) {
+      return err(
+        fail(
+          'INVALID_ARGUMENT',
+          'manifest.json is not valid: liveInput does not match inputSchema',
+        ),
+      );
     }
   }
   return ok(parsed.data);
@@ -176,20 +194,26 @@ function parseTests(
   code: 'INVALID_ARGUMENT' | 'SCRIPT_FAILED',
 ): Result<UnitCase[], ScriptError> {
   const json = parseJson(text);
-  const parsed = json.ok ? testsSchema.safeParse(json.value) : undefined;
-  // `z.unknown()` makes `input` optional; every case must carry the key.
-  const rawCases =
-    json.ok && typeof json.value === 'object' && json.value !== null
-      ? (json.value as { cases?: unknown }).cases
-      : undefined;
-  const allHaveInput =
-    Array.isArray(rawCases) &&
-    rawCases.every(
-      (c) =>
-        typeof c === 'object' && c !== null && Object.prototype.hasOwnProperty.call(c, 'input'),
+  if (!json.ok) return err(fail(code, 'tests.json is not valid: not JSON'));
+  const parsed = testsSchema.safeParse(json.value);
+  if (!parsed.success) {
+    const duplicate = parsed.error.issues.every((issue) => issue.code === 'custom');
+    return err(
+      fail(
+        code,
+        duplicate
+          ? 'tests.json is not valid: case names must be unique'
+          : `tests.json is not valid: ${describeIssue(parsed.error)}`,
+      ),
     );
-  if (!parsed?.success || !allHaveInput) {
-    return err(fail(code, 'tests.json is not valid'));
+  }
+  // `z.unknown()` makes `input` optional; every case must carry the key.
+  const rawCases = (json.value as { cases: unknown[] }).cases;
+  const missing = rawCases.findIndex(
+    (c) => typeof c !== 'object' || c === null || !Object.prototype.hasOwnProperty.call(c, 'input'),
+  );
+  if (missing >= 0) {
+    return err(fail(code, `tests.json is not valid: cases[${missing}].input is required`));
   }
   const known = new Set(tools);
   for (const testCase of parsed.data.cases) {

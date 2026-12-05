@@ -102,6 +102,57 @@ describe('ScriptStore', () => {
     expect(readdirSync(root)).toEqual([]);
   }
 
+  describe('the place of a validation problem', () => {
+    const messageOf = (files: ScriptFile[]): string => save(files)._unsafeUnwrapErr().message;
+    const tc = (over: object): string =>
+      JSON.stringify({ cases: [{ ...tests.cases[0], ...over }] });
+
+    it('names the field of tests.json that is wrong', () => {
+      expect(
+        messageOf(
+          goodFiles({
+            'tests.json': tc({ expect: { writes: [{ name: 'talon.channel_send' }] } }),
+          }),
+        ),
+      ).toContain('tests.json is not valid: cases[0].expect.writes[0].input is required');
+      expect(messageOf(goodFiles({ 'tests.json': tc({ extra: 1 }) }))).toContain(
+        'cases[0] has an unknown field: extra',
+      );
+      const { input: _input, ...noInput } = tests.cases[0];
+      expect(
+        messageOf(goodFiles({ 'tests.json': JSON.stringify({ cases: [noInput] }) })),
+      ).toContain('cases[0].input is required');
+      expect(
+        messageOf(
+          goodFiles({ 'tests.json': JSON.stringify({ cases: [tests.cases[0], tests.cases[0]] }) }),
+        ),
+      ).toContain('case names must be unique');
+      expect(messageOf(goodFiles({ 'tests.json': '{' }))).toContain(
+        'tests.json is not valid: not JSON',
+      );
+    });
+
+    it('names the field of manifest.json that is wrong', () => {
+      const m = (over: object): string => JSON.stringify({ ...manifest, ...over });
+      expect(messageOf(goodFiles({ 'manifest.json': m({ name: 'important_email' }) }))).toContain(
+        'manifest.json is not valid: name has the wrong format',
+      );
+      const { dryRunInput: _d, ...noDry } = manifest;
+      expect(messageOf(goodFiles({ 'manifest.json': JSON.stringify(noDry) }))).toContain(
+        'dryRunInput is required',
+      );
+      expect(
+        messageOf(
+          goodFiles({
+            'manifest.json': m({
+              inputSchema: { type: 'object', properties: { limit: { type: 'string' } } },
+            }),
+          }),
+        ),
+      ).toContain('dryRunInput does not match inputSchema');
+    });
+  });
+
   describe('save', () => {
     it('writes the files and records a draft version', () => {
       const v = save(goodFiles())._unsafeUnwrap();
