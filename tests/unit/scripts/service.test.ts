@@ -208,6 +208,7 @@ function setup(over: Partial<ScriptServiceDeps> = {}) {
     createProvider,
     send,
     resolveChat,
+    channelTypeOf: () => 'telegram',
     audit: (e) => audits.push(e),
     capabilities: () => ({ allow: ['script.run:*'], requireApproval: [] }),
     applyScheduleChange,
@@ -543,6 +544,21 @@ describe('approval message with a spec', () => {
     expect(body).toContain('Unchanged:');
   });
 
+  it('diffs against the approved version, not against a draft in between', async () => {
+    const s = setup();
+    await s.toApproved();
+    const SPEC_DRAFT = SPEC.replace('elke ochtend om 8:00', 'elke ochtend om 7:00');
+    s.service
+      .save({ personaId: 'p1', threadId: 'th1', files: files({ extra: 'v2', spec: SPEC_DRAFT }) })
+      ._unsafeUnwrap();
+    s.sent.length = 0;
+    await s.toAwaiting(files({ extra: 'v3', spec: SPEC_V2 }));
+    const body = s.sent.map((m) => m.body).join('\n');
+    expect(body).toContain('- │ elke ochtend om 8:00');
+    expect(body).toContain('+ │ elke ochtend om 9:00');
+    expect(body).not.toContain('7:00');
+  });
+
   it('skips an earlier version without files when nothing is approved', async () => {
     const s = setup();
     s.service.save({ personaId: 'p1', threadId: 'th1', files: files() })._unsafeUnwrap();
@@ -583,6 +599,7 @@ describe('approval message with a spec', () => {
     const r = await s.service.requestApproval({ personaId: 'p1', versionId: v.versionId });
     expect(r.isErr()).toBe(true);
     expect(s.stateOf(v.versionId)).toBe('tested');
+    expect(bodies.slice(0, 2).join('\n')).not.toContain('/approve');
     expect(bodies.at(-1)).toBe('The approval request failed. Ask the agent to try again.');
     expect(bodies).toHaveLength(3);
   });

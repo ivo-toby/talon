@@ -57,8 +57,10 @@ const RULES: Record<string, ChannelTextRules> = {
   telegram: TELEGRAM,
   discord: { maxChars: 1900, codeBlock: markdownCodeBlock },
   slack: { maxChars: 2900, codeBlock: markdownCodeBlock },
-  'whatsapp-business': WHATSAPP,
-  'whatsapp-baileys': WHATSAPP,
+  // The connector `type` strings, as the channel registry reports them.
+  whatsapp: WHATSAPP,
+  whatsappBusiness: WHATSAPP,
+  whatsappBaileys: WHATSAPP,
   email: PLAIN,
   terminal: PLAIN,
 };

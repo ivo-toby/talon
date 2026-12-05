@@ -76,7 +76,7 @@ export interface ScriptServiceDeps {
   /** The chat that a thread belongs to, or `undefined`. Synchronous. */
   resolveChat(threadId: string): { channelName: string; externalThreadId: string } | undefined;
   /** The channel type (`telegram`, `discord`, ...) of a channel by name, or `undefined`. */
-  channelTypeOf?(channelName: string): string | undefined;
+  channelTypeOf(channelName: string): string | undefined;
   audit(entry: {
     action: string;
     personaId: string;
@@ -876,7 +876,7 @@ export function createScriptService(deps: ScriptServiceDeps): ScriptService {
     const baselineSpec = baseline === undefined ? undefined : specOf(baseline);
     let channelType: string | undefined;
     try {
-      channelType = deps.channelTypeOf?.(chat.channelName);
+      channelType = deps.channelTypeOf(chat.channelName);
     } catch {
       channelType = undefined;
     }

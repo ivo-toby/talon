@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { ChannelConfigSchema } from '../../../src/core/config/config-schema.js';
 import { chunkBlocks, rulesFor } from '../../../src/scripts/chat-format.js';
 import { markdownToTelegram } from '../../../src/channels/connectors/telegram/telegram-format.js';
 
@@ -7,14 +8,21 @@ describe('rulesFor', () => {
     ['telegram', 3900],
     ['discord', 1900],
     ['slack', 2900],
-    ['whatsapp-business', 3900],
-    ['whatsapp-baileys', 3900],
+    ['whatsappBusiness', 3900],
+    ['whatsappBaileys', 3900],
     ['email', 100000],
     ['terminal', 100000],
     ['carrier-pigeon', 1900],
   ])('%s has maxChars %i', (type, max) => {
     expect(rulesFor(type).maxChars).toBe(max);
   });
+
+  it.each(ChannelConfigSchema.shape.type.options)(
+    'config channel type %s has its own rules, not the unknown fallback',
+    (type) => {
+      expect(rulesFor(type)).not.toBe(rulesFor('carrier-pigeon'));
+    },
+  );
 
   it('uses the small limit for an unknown channel type', () => {
     expect(rulesFor(undefined).maxChars).toBe(1900);
@@ -43,7 +51,7 @@ describe('rulesFor', () => {
   });
 
   it.each([3, 4, 5, 6, 7, 8])('leaves no triple backtick in a run of %i backticks', (n) => {
-    for (const channel of ['discord', 'slack', 'whatsapp-baileys']) {
+    for (const channel of ['discord', 'slack', 'whatsappBaileys']) {
       const block = rulesFor(channel).codeBlock('s.ts', `a${'`'.repeat(n)}b`);
       const inner = block.slice('```\n'.length, -'\n```'.length);
       expect(inner).not.toContain('```');

@@ -125,6 +125,19 @@ export async function reapScriptContainers(
   }
 }
 
+/** The connector type of a channel by name, or `undefined`. Never throws. */
+export function createChannelTypeResolver(
+  registry: Pick<ChannelRegistry, 'get'>,
+): (channelName: string) => string | undefined {
+  return (channelName) => {
+    try {
+      return registry.get(channelName)?.type;
+    } catch {
+      return undefined;
+    }
+  };
+}
+
 /** The chat of a thread: its channel name and recipient. Never throws. */
 export function createChatResolver(
   threadRepo: Pick<ThreadRepository, 'findById'>,
@@ -224,13 +237,7 @@ export function buildScriptRuntime(deps: ScriptRuntimeDeps): Result<ScriptServic
     createProvider: createDaemonProviderFactory({ ...deps.provider, logger }),
     send,
     resolveChat: createChatResolver(deps.threadRepo, deps.channelRepo),
-    channelTypeOf: (channelName) => {
-      try {
-        return deps.channelRegistry.get(channelName)?.type;
-      } catch {
-        return undefined;
-      }
-    },
+    channelTypeOf: createChannelTypeResolver(deps.channelRegistry),
     capabilities: createCapabilityResolver(deps.personaRepo, deps.provider.personaLoader),
     applyScheduleChange(input) {
       try {
