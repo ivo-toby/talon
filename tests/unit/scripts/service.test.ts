@@ -63,6 +63,7 @@ function files(
     inputSchema?: object;
     liveInput?: unknown;
     network?: boolean;
+    spec?: string;
   } = {},
 ): ScriptFile[] {
   return [
@@ -80,7 +81,7 @@ function files(
         ...(opts.network !== undefined ? { network: opts.network } : {}),
       }),
     },
-    { path: 'spec.md', content: SPEC },
+    { path: 'spec.md', content: opts.spec ?? SPEC },
     {
       path: 'tests.json',
       content: JSON.stringify({
@@ -482,6 +483,108 @@ describe('test outcomes', () => {
     const r = await s.service.test({ personaId: 'p1', versionId: v.versionId });
     expect(r._unsafeUnwrapErr().scriptCode).toBe('RESULT_TOO_LARGE');
     expect(s.stateOf(v.versionId)).toBe('draft');
+  });
+});
+
+describe('approval message with a spec', () => {
+  const SPEC_V2 = SPEC.replace('elke ochtend om 8:00', 'elke ochtend om 9:00');
+  const bigDryRun = (backend: InMemoryContainerBackend): void => {
+    const big = Object.fromEntries(['a', 'b', 'c', 'd', 'e'].map((k) => [k, 'x'.repeat(100)]));
+    let phase = 0;
+    backend.setExecStreamHandler((c) => {
+      const unit = phase++ === 0;
+      let next = 0;
+      c.onStdin(() => {
+        if (unit && next < SCRIPT_CALLS.length) {
+          c.emitStdout(line({ t: 'call', id: ++next, ...SCRIPT_CALLS[next - 1] }));
+        } else if (!unit && next < 10) {
+          c.emitStdout(line({ t: 'call', id: ++next, name: 'mail.send', input: big }));
+        } else {
+          c.emitStdout(line({ t: 'done', ok: true, result: { sent: 1 } }));
+        }
+      });
+      return new Promise(() => {});
+    });
+  };
+
+  it('shows only the changed spec lines against the approved version', async () => {
+    const s = setup();
+    await s.toApproved();
+    s.sent.length = 0;
+    await s.toAwaiting(files({ extra: 'v2', spec: SPEC_V2 }));
+    const body = s.sent.map((m) => m.body).join('\n');
+    expect(body).toContain("Agent's description:");
+    expect(body).toContain('+ │ elke ochtend om 9:00');
+    expect(body).toContain('- │ elke ochtend om 8:00');
+    expect(body).toContain('Unchanged:');
+    expect(body).not.toContain('Haal de mails van de laatste 24 uur op');
+  });
+
+  it('shows the whole spec when there is no earlier version', async () => {
+    const s = setup();
+    await s.toAwaiting();
+    const body = s.sent.map((m) => m.body).join('\n');
+    expect(body).toContain('│ 1. Haal de mails van de laatste 24 uur op');
+    expect(body).not.toContain('Unchanged:');
+  });
+
+  it('uses the approved version as baseline when the version between has no files', async () => {
+    const s = setup();
+    await s.toApproved();
+    const v2 = s.service
+      .save({ personaId: 'p1', threadId: 'th1', files: files({ extra: 'v2' }) })
+      ._unsafeUnwrap();
+    s.db.prepare(`UPDATE script_versions SET state = 'retired' WHERE id = ?`).run(v2.versionId);
+    rmSync(s.store.load(v2.versionId)._unsafeUnwrap().dir, { recursive: true, force: true });
+    s.sent.length = 0;
+    await s.toAwaiting(files({ extra: 'v3', spec: SPEC_V2 }));
+    const body = s.sent.map((m) => m.body).join('\n');
+    expect(body).toContain('+ │ elke ochtend om 9:00');
+    expect(body).toContain('Unchanged:');
+  });
+
+  it('skips an earlier version without files when nothing is approved', async () => {
+    const s = setup();
+    s.service.save({ personaId: 'p1', threadId: 'th1', files: files() })._unsafeUnwrap();
+    const v2 = s.service
+      .save({ personaId: 'p1', threadId: 'th1', files: files({ extra: 'v2' }) })
+      ._unsafeUnwrap();
+    rmSync(s.store.load(v2.versionId)._unsafeUnwrap().dir, { recursive: true, force: true });
+    await s.toAwaiting(files({ extra: 'v3', spec: SPEC_V2 }));
+    const body = s.sent.map((m) => m.body).join('\n');
+    expect(body).toContain('+ │ elke ochtend om 9:00');
+  });
+
+  it('splits a large approval into messages of at most 1,900 characters on discord', async () => {
+    const s = setup({ channelTypeOf: () => 'discord' });
+    bigDryRun(s.backend);
+    const v = s.service.save({ personaId: 'p1', threadId: 'th1', files: files() })._unsafeUnwrap();
+    await s.service.test({ personaId: 'p1', versionId: v.versionId });
+    const r = await s.service.requestApproval({ personaId: 'p1', versionId: v.versionId });
+    expect(r.isOk()).toBe(true);
+    expect(s.send.mock.calls.length).toBeGreaterThan(1);
+    for (const m of s.sent) expect(m.body.length).toBeLessThanOrEqual(1900);
+  });
+
+  it('sends a short failure notice after a part was sent and a later send failed', async () => {
+    const bodies: string[] = [];
+    const s = setup({
+      channelTypeOf: () => 'discord',
+      send: (_c, _t, b) => {
+        bodies.push(b);
+        return Promise.resolve(
+          bodies.length === 2 ? err(new ScriptError('TOOL_FAILED', 'x')) : ok(undefined),
+        );
+      },
+    });
+    bigDryRun(s.backend);
+    const v = s.service.save({ personaId: 'p1', threadId: 'th1', files: files() })._unsafeUnwrap();
+    await s.service.test({ personaId: 'p1', versionId: v.versionId });
+    const r = await s.service.requestApproval({ personaId: 'p1', versionId: v.versionId });
+    expect(r.isErr()).toBe(true);
+    expect(s.stateOf(v.versionId)).toBe('tested');
+    expect(bodies.at(-1)).toBe('The approval request failed. Ask the agent to try again.');
+    expect(bodies).toHaveLength(3);
   });
 });
 

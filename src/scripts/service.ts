@@ -33,6 +33,7 @@ import {
 import { scriptRunAccess } from './run-policy.js';
 import type { ScriptStore, ScriptFile, StoredVersion } from './store.js';
 import { resolveRunInput } from './run-input.js';
+import { rulesFor } from './chat-format.js';
 import { buildApprovalSummary, clean } from './summary.js';
 import {
   runDryRun,
@@ -74,6 +75,8 @@ export interface ScriptServiceDeps {
   ): Promise<Result<void, ScriptError>>;
   /** The chat that a thread belongs to, or `undefined`. Synchronous. */
   resolveChat(threadId: string): { channelName: string; externalThreadId: string } | undefined;
+  /** The channel type (`telegram`, `discord`, ...) of a channel by name, or `undefined`. */
+  channelTypeOf?(channelName: string): string | undefined;
   audit(entry: {
     action: string;
     personaId: string;
@@ -782,6 +785,53 @@ export function createScriptService(deps: ScriptServiceDeps): ScriptService {
     }
   }
 
+  /** The text of `spec.md` of a version, or `undefined` when it is missing or unreadable. */
+  function specOf(version: StoredVersion): string | undefined {
+    try {
+      const files = store.readFiles(version);
+      if (files.isErr()) return undefined;
+      return files.value.find((f) => f.path === 'spec.md')?.content;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * The version to diff against: the latest approved version if it is older,
+   * else the newest earlier version whose files load. A version whose files
+   * fail to load is skipped.
+   */
+  function baselineVersion(scriptId: string, beforeVersion: number): StoredVersion | undefined {
+    const loadable = (versionId: string): StoredVersion | undefined => {
+      try {
+        const stored = store.load(versionId);
+        if (stored.isErr()) return undefined;
+        return store.readFiles(stored.value).isOk() ? stored.value : undefined;
+      } catch {
+        return undefined;
+      }
+    };
+    try {
+      const approved = repo.latestApproved(scriptId);
+      if (approved.isOk() && approved.value && approved.value.version < beforeVersion) {
+        const found = loadable(approved.value.id);
+        if (found) return found;
+      }
+      const all = repo.listVersions(scriptId);
+      if (all.isErr()) return undefined;
+      const earlier = all.value
+        .filter((v) => v.version < beforeVersion)
+        .sort((a, b) => b.version - a.version);
+      for (const row of earlier) {
+        const found = loadable(row.id);
+        if (found) return found;
+      }
+    } catch {
+      return undefined;
+    }
+    return undefined;
+  }
+
   async function requestApprovalImpl(input: {
     personaId: string;
     versionId: string;
@@ -820,6 +870,17 @@ export function createScriptService(deps: ScriptServiceDeps): ScriptService {
 
     const classes = await describeTools(input.personaId, version);
     if (classes.isErr()) return err(classes.error);
+    const spec = specOf(version);
+    const baseline =
+      spec === undefined ? undefined : baselineVersion(version.scriptId, version.version);
+    const baselineSpec = baseline === undefined ? undefined : specOf(baseline);
+    let channelType: string | undefined;
+    try {
+      channelType = deps.channelTypeOf?.(chat.channelName);
+    } catch {
+      channelType = undefined;
+    }
+    const maxChars = rulesFor(channelType).maxChars;
     const summaryOf = (code: string): Result<string[], ScriptError> =>
       buildApprovalSummary({
         name: version.manifest.name,
@@ -830,14 +891,17 @@ export function createScriptService(deps: ScriptServiceDeps): ScriptService {
         report,
         code,
         ttlMinutes: config.approvalTtlMinutes,
-        maxChars: 3500,
+        maxChars,
+        ...(spec === undefined ? {} : { spec }),
+        ...(baselineSpec === undefined ? {} : { baselineSpec }),
       });
     // A code always has 8 characters, so a probe with 8 characters has the final length.
-    if (summaryOf('0'.repeat(CODE_CHARS)).isErr()) {
+    const probe = summaryOf('0'.repeat(CODE_CHARS));
+    if (probe.isErr()) {
       return err(
         new ScriptError(
           'RESULT_TOO_LARGE',
-          'the dry-run writes do not fit in the approval message',
+          `the approval message cannot be built: ${probe.error.message}`,
         ),
       );
     }
@@ -851,12 +915,14 @@ export function createScriptService(deps: ScriptServiceDeps): ScriptService {
 
     const summary = summaryOf(requested.value.code);
     let sent: Result<void, ScriptError>;
+    let partsSent = 0;
     try {
       sent = summary.isErr() ? err(summary.error) : ok(undefined);
       if (summary.isOk()) {
         for (const message of summary.value) {
           sent = await deps.send(chat.channelName, chat.externalThreadId, message);
           if (sent.isErr()) break;
+          partsSent++;
         }
       }
     } catch {
@@ -870,6 +936,18 @@ export function createScriptService(deps: ScriptServiceDeps): ScriptService {
           { versionId: version.versionId },
           'could not roll back a failed approval request',
         );
+      }
+      if (partsSent > 0) {
+        // The chat saw part of a message whose code is dead now. Say so; the result does not matter.
+        try {
+          await deps.send(
+            chat.channelName,
+            chat.externalThreadId,
+            'The approval request failed. Ask the agent to try again.',
+          );
+        } catch {
+          // ignored
+        }
       }
       return err(new ScriptError('TOOL_FAILED', 'the approval message could not be sent'));
     }

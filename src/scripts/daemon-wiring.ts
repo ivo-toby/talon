@@ -224,6 +224,13 @@ export function buildScriptRuntime(deps: ScriptRuntimeDeps): Result<ScriptServic
     createProvider: createDaemonProviderFactory({ ...deps.provider, logger }),
     send,
     resolveChat: createChatResolver(deps.threadRepo, deps.channelRepo),
+    channelTypeOf: (channelName) => {
+      try {
+        return deps.channelRegistry.get(channelName)?.type;
+      } catch {
+        return undefined;
+      }
+    },
     capabilities: createCapabilityResolver(deps.personaRepo, deps.provider.personaLoader),
     applyScheduleChange(input) {
       try {
