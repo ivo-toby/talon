@@ -528,7 +528,8 @@ export class ScheduleManageHandler {
   /** True if the call belongs to the script path: it names a script or an input, or changes a script schedule. */
   private isScriptRequest(args: ScheduleManageArgs, context: ToolExecutionContext): boolean {
     const hasScript = args.script !== undefined;
-    const hasInput = args.input !== undefined;
+    // null means no input: some providers send null for each optional field.
+    const hasInput = args.input !== undefined && args.input !== null;
     if (args.action === 'create') return hasScript || hasInput;
     if (args.action !== 'update') return false;
     if (hasScript || hasInput) return true;
@@ -607,7 +608,8 @@ export class ScheduleManageHandler {
       'schedule.manage: executing a script schedule',
     );
     const isUpdate = args.action === 'update';
-    const hasInput = args.input !== undefined;
+    // null means no input: some providers send null for each optional field.
+    const hasInput = args.input !== undefined && args.input !== null;
 
     let existing: ScheduleRow | undefined;
     if (isUpdate) {

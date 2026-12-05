@@ -26,6 +26,7 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprot
 
 import { MCP_TO_INTERNAL } from './tool-filter.js';
 import { getHostToolRequestTimeoutMs } from './tool-timeouts.js';
+import { dropNullOptionalArgs } from './drop-null-args.js';
 import { TALOND_BRIDGE_SECRET_ENV } from './host-tools-bridge-auth.js';
 import { NO_REPLY_SENTINEL } from '../channels/no-reply.js';
 import {
@@ -325,7 +326,7 @@ const TOOLS = [
         script: {
           type: 'string' as const,
           description:
-            'Name of an approved script to run instead of a prompt. Excludes prompt and promptFile.',
+            'Name of an approved script to run instead of a prompt. It runs without a model. Leave out prompt and promptFile.',
         },
         input: {
           description:
@@ -1002,7 +1003,12 @@ async function main(): Promise<void> {
   });
 
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
-    const { name, arguments: args } = request.params;
+    const { name, arguments: rawArgs } = request.params;
+    // Some providers send null for every optional field they leave out.
+    const args = dropNullOptionalArgs(
+      filteredTools.find((tool) => tool.name === name)?.inputSchema,
+      rawArgs,
+    );
 
     // Enforce tool restrictions. Only an exact MCP name in the allowed set may
     // dispatch; unknown names and internal dot-notation names are refused here

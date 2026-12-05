@@ -13,15 +13,15 @@ Call `script_manage` with these actions.
 2. Write the files below.
 3. `save` with `files`: a list of `{ path, content }`. It returns a `versionId`.
 4. `test` with `versionId`. If a unit case fails, read its `reason`, `error`, `failedCalls`, `expected` and `actual`, fix the files and save again.
-5. If the dry run was not good, fix the files and save again. A version becomes tested only after a good dry run that skipped a write or used `model.judge`.
+5. If the dry run failed, each executed read call shows `resultShape`: the types and keys of its result. Fix the script to that shape and save again.
 6. `request_approval` with `versionId`. Then stop and wait. The user approves in the chat.
-7. Call `list`. If the script has an `approvedVersion`, an approved version exists. A newer draft does not hide it.
-8. After approval, start the script one time with `script_run` (`name`, optional `input`). Or attach it to a schedule with `schedule_manage`: `action: "create"`, `cronExpr`, `label`, `script: "<name>"` and optional `input`. A schedule with `script` has no `prompt`.
+7. `list` shows `approvedVersion` if an approved version exists. A newer draft does not hide it.
+8. After approval, start one run now with `script_run` (`name`, optional `input`). To repeat it, call `schedule_manage` with `action: "create"`, `cronExpr`, `label`, `script: "<name>"` and optional `input`. Leave out `prompt` and `promptFile`. A script schedule runs without a model. Never schedule a prompt that calls `script_run`. A cron expression repeats, so do not use a schedule for one run.
 `show` with `name` shows the files of a script.
 
 ## Files
-Use 3 to 20 files. Three are required: `script.ts`, `manifest.json` and `tests.json`. At most 262144 bytes in total. Text only.
-- `script.ts`: required. Export a default async function. It gets the input and returns a JSON value.
+Use 3 to 20 text files, at most 262144 bytes in total.
+- `script.ts`: required. Export a default async function. It gets the input and returns JSON.
 - `manifest.json`: required. Fields:
   - `name`: 2 to 49 characters. Lowercase letters, digits and `-`. Starts with a letter.
   - `description`: 1 to 500 characters. The user reads it.
@@ -36,7 +36,7 @@ Use 3 to 20 files. Three are required: `script.ts`, `manifest.json` and `tests.j
 - `prompts/<name>.md`: the system prompt for `model.judge`. At most 65536 bytes.
 - `fixtures/<name>.json`: sample data. No SDK function reads it.
 
-Names in `prompts` and `fixtures` use only lowercase letters, digits and `-`.
+Names in `prompts` and `fixtures`: lowercase letters, digits and `-`.
 If `dryRunInput` or `liveInput` does not match `inputSchema`, save fails.
 
 ## SDK

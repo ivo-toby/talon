@@ -309,7 +309,7 @@ If yes, help the user decide which to add or remove:
 - For agents that need database access: `npx talonctl set-capabilities --persona <name> --add "db.query:own"`
 - For agents that must run commands or edit files on this machine (coding, home automation): set `nativeTools: true` on the persona in `talond.yaml` (or create it with `npx talonctl add-persona --native-tools`). It is off by default because those tools have the daemon's full host access; only enable it for personas that only trusted people talk to. `codex-cli` personas always need it
 - For agents that delegate to other personas: `npx talonctl set-capabilities --persona <name> --add "persona.send:<target-persona>"` (one label per allowed target, so the persona can only delegate to those; `persona.send:*` allows any persona). The same label also grants `persona_list`, `persona_task_status` and `persona_task_cancel`. An unknown target name only logs a warning at startup
-- For agents that write scripts for routines (needs `scripts.enabled: true` and an image): `npx talonctl set-capabilities --persona <name> --add "script.manage:own"`. To run approved scripts, also add `script.run:*` or `script.run:<script-name>`. If the user must approve each run that the agent starts, put the `script.run` label in `requireApproval` in `talond.yaml` and not in `allow`
+- For agents that write scripts for routines (needs the `scripts` section, see **Scripts** below): `npx talonctl set-capabilities --persona <name> --add "script.manage:own"`. To run approved scripts, also add `script.run:*` or `script.run:<script-name>`. If the user must approve each run that the agent starts, put the `script.run` label in `requireApproval` in `talond.yaml` and not in `allow`. Do not give these labels to a persona with `nativeTools: true`: that agent can change the database and the script files, so the approval is not a security boundary for it. Talon logs a warning at startup for this combination
 - For agents that run background tasks: `npx talonctl set-capabilities --persona <name> --add "subagent.background"`
 - For agents that invoke sub-agents: `npx talonctl set-capabilities --persona <name> --add "subagent.invoke"`
 - For agents that should discuss uploaded images: `npx talonctl set-capabilities --persona <name> --add "subagent.invoke:*"` — plus `vision` in that persona's `subagents` list; see **Image handling** below
@@ -368,11 +368,35 @@ setup, mention that:
   already arrived with the message — so only the shared 60-second normalization
   deadline applies there.
 
+### Scripts
+
+A script is a small TypeScript program that an agent writes and the user approves in the chat. A schedule then runs it in a Docker container with no model step between the tool calls, so a run costs no model tokens. Use it for a routine with fixed steps, such as a morning agenda or a mail intake.
+
+Ask: **"Do you want agents to write scripts for fixed routines?"** If yes:
+
+1. Make sure that Docker runs on this host and that the daemon user can reach `/var/run/docker.sock`.
+2. Pull a Node.js 22.18+ image and copy its digest:
+   ```bash
+   docker pull node:22-slim
+   docker image inspect --format '{{index .RepoDigests 0}}' node:22-slim
+   ```
+3. Add to `talond.yaml`:
+   ```yaml
+   scripts:
+     enabled: true
+     root: data/scripts
+     image: node@sha256:<64 hex>
+   ```
+4. Give the persona `script.manage:own` and `script.run:*` (see the capabilities above), and keep `nativeTools: false` for it.
+5. Restart the daemon. The `scripts` section is fixed for the life of the process.
+
+The agent then writes a script with `script_manage`, Talon tests it and sends an approval message with a code, and the user answers `/approve <code>` in the chat. Tell the user to read the planned writes in that message: they come from a dry run on real data, and they show whether the script read the tool results correctly.
+
 ### Step 6: Scheduled tasks
 
 Ask: **"Do you want to set up scheduled tasks?"**
 
-Explain what they are: the agent runs a task prompt on a cron schedule and sends results to a channel. This makes the agent proactive instead of reactive.
+Explain what they are: the agent runs a task prompt on a cron schedule and sends results to a channel. This makes the agent proactive instead of reactive. If a task has the same steps on each run (for example: read the agenda, send an overview), suggest a script instead of a prompt: ask the agent in the chat to write and schedule a script for it. A scheduled script costs no model tokens. Keep a prompt for work that needs judgment on each run.
 
 Recommend starting with memory grooming (required for long-term health):
 

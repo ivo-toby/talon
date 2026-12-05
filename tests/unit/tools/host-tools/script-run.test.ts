@@ -197,11 +197,12 @@ describe('ScriptRunHandler', () => {
     expect(JSON.stringify(r)).not.toContain('/host/secret');
   });
 
-  it('passes a null input on as a real input', async () => {
+  it('treats a null input as no input, as some providers send null for each optional field', async () => {
     const service = makeService();
     const { handler } = makeHandler(service);
     await handler.execute({ name: 'mail-intake', input: null }, context);
-    expect(service.runByAgent).toHaveBeenCalledWith(expect.objectContaining({ input: null }));
+    const call = (service.runByAgent as ReturnType<typeof vi.fn>).mock.calls[0]![0] as object;
+    expect(Object.prototype.hasOwnProperty.call(call, 'input')).toBe(false);
   });
 
   it('passes input through unchanged when given', async () => {

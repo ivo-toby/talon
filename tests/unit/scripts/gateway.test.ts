@@ -213,6 +213,20 @@ describe('rules', () => {
     }
   });
 
+  it('records the shape of a read result in a dry run only', async () => {
+    for (const mode of ['dry-run', 'live'] as const) {
+      const provider = fakeProvider(CLASSES);
+      const gw = make(mode, provider);
+      await gw.handleCall(call(1, 'r', 5));
+      const record = gw.records()[0]!;
+      if (mode === 'dry-run') {
+        expect(record.resultShape).toBe('{echo: number}');
+      } else {
+        expect(record.resultShape).toBeUndefined();
+      }
+    }
+  });
+
   it('rule 6: at most 8 provider calls open out of 20', async () => {
     const provider = fakeProvider(CLASSES, async () => {
       await new Promise((r) => setTimeout(r, 5));

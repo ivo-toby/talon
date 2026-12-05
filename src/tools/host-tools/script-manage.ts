@@ -181,6 +181,8 @@ export class ScriptManageHandler {
                       outcome: call.outcome,
                       // Only the input of a skipped write: the approver sees what it would do.
                       ...(call.outcome === 'skipped-dry-run' ? { input: call.input } : {}),
+                      // The form of a read result, without its values.
+                      ...(call.resultShape !== undefined ? { resultShape: call.resultShape } : {}),
                     })),
                   },
                 }),

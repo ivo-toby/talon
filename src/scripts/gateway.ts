@@ -8,6 +8,7 @@ import {
   type ScriptErrorCode,
   type ToolClass,
 } from './types.js';
+import { describeShape } from './value-shape.js';
 
 export interface ScriptGateway {
   /** Never rejects. The returned message is the reply for the script. */
@@ -239,6 +240,10 @@ function buildGateway(options: GatewayOptions): Result<ScriptGateway, ScriptErro
         return fail(id, entry, checked.code);
       }
       finish(entry, 'executed');
+      if (mode === 'dry-run') {
+        // Types and keys only: a dry run never shows read results to the agent.
+        entry.record.resultShape = describeShape(checked.value);
+      }
       return success(id, checked.value);
     } finally {
       release();

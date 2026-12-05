@@ -71,13 +71,16 @@ export class ScriptRunHandler {
     if (access === 'denied') return fail(`this persona cannot run script ${name}`);
 
     try {
-      const hasInput = Object.prototype.hasOwnProperty.call(args, 'input');
+      // null means no input: some providers send null for each optional field,
+      // and a run without input gets the liveInput of the manifest (or null).
+      const givenInput = (args as { input?: unknown }).input;
+      const hasInput = givenInput !== undefined && givenInput !== null;
       const outcome = await service.runByAgent({
         personaId: context.personaId,
         threadId: context.threadId,
         scriptName: name,
         access,
-        ...(hasInput ? { input: (args as { input?: unknown }).input } : {}),
+        ...(hasInput ? { input: givenInput } : {}),
       });
       if (outcome.isErr()) {
         return fail(outcome.error.message, {

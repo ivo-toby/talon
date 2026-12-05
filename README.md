@@ -3462,6 +3462,10 @@ A failed unit case in the result of `test` gives its `reason`. It can also give 
 
 In a script, `tools.<server>.<tool>(input)`, `tools["<server>.<tool>"](input)` and `call("<server>.<tool>", input)` do the same. In a unit case, each tool call needs a stub, also a write tool such as `talon.channel_send`.
 
+If a dry run fails, each executed read call in the result of `test` has a `resultShape`: the types and keys of the result, never its values. Example: `{result: string}` for an MCP tool that returns structured content. The agent can fix the script to that shape.
+
+A host tool argument that is `null` counts as not given, if the argument is optional and its schema does not allow `null`. Some providers send `null` for each optional field that they leave out. For `script_run` and `schedule_manage`, an `input` of `null` also counts as no input.
+
 The agent never gets an approval code. A tool result contains no code and no output of a read call of the dry run.
 
 ### Run input
@@ -3544,7 +3548,7 @@ A schedule payload with a `script` field runs the approved version of that scrip
 
 The `input` field is optional. The agent makes such a schedule with `schedule_manage` (`action: "create"`, `cronExpr`, `label`, `script` and optional `input`). You make one with `talonctl add-schedule --script <name>`. The persona needs a `script.run` label for the script, or the run does not start.
 
-A payload cannot contain `script` together with `prompt` or `promptFile`. One run per script is active at a time: if a run is still active at the next tick, Talon skips that tick. If a run fails after a success, Talon sends one message to the chat of the schedule. Talon does not send a second message until the script succeeds again. After a restart of Talon, one more message can come for the same failure. A run that cannot start counts as a failure too, and the message gives the cause. The causes are: no approved version, files that changed after the approval, no `script.run` label for the script, and a schedule input that does not match the script.
+A payload cannot contain `script` together with `prompt` or `promptFile`. Do not schedule a prompt that tells the agent to call `script_run`: that run uses the model, and a script schedule does not. A cron expression repeats, so start one run now with `script_run` and not with a schedule. One run per script is active at a time: if a run is still active at the next tick, Talon skips that tick. If a run fails after a success, Talon sends one message to the chat of the schedule. Talon does not send a second message until the script succeeds again. After a restart of Talon, one more message can come for the same failure. A run that cannot start counts as a failure too, and the message gives the cause. The causes are: no approved version, files that changed after the approval, no `script.run` label for the script, and a schedule input that does not match the script.
 
 Each run, each executed write and each approval decision gets a row in `audit_log`. The audit rows do not contain tool input.
 

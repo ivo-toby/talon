@@ -1211,18 +1211,25 @@ describe('ScheduleManageHandler — script schedules', () => {
     expect(service!.requestScheduleChange).not.toHaveBeenCalled();
   });
 
-  it('stores an input, also null, and checks it before it writes', async () => {
+  it('treats a null input as no input, as some providers send null for each optional field', async () => {
     const { handler, scheduleRepository, service } = setupScript(allowScript);
     await handler.execute(createArgs({ input: null }), makeContext());
+    expect(insertedPayload(scheduleRepository)).toEqual({ label: 'Mail', script: 'mail-intake' });
+    expect(service!.checkScheduleInput).not.toHaveBeenCalled();
+  });
+
+  it('stores an input and checks it before it writes', async () => {
+    const { handler, scheduleRepository, service } = setupScript(allowScript);
+    await handler.execute(createArgs({ input: { quiet: true } }), makeContext());
     expect(insertedPayload(scheduleRepository)).toEqual({
       label: 'Mail',
       script: 'mail-intake',
-      input: null,
+      input: { quiet: true },
     });
     expect(service!.checkScheduleInput).toHaveBeenCalledWith({
       personaId: 'persona-001',
       scriptName: 'mail-intake',
-      input: null,
+      input: { quiet: true },
     });
   });
 

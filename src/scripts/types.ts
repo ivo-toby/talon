@@ -69,6 +69,8 @@ export interface CallRecord {
   input: unknown;
   outcome: CallOutcome;
   errorCode?: ScriptErrorCode;
+  /** Dry run only: the shape of an executed call's result, types and keys without values. */
+  resultShape?: string;
 }
 
 export interface ScriptRunReport {
