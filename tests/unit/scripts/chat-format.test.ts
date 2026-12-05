@@ -1,0 +1,78 @@
+import { describe, expect, it } from 'vitest';
+import { chunkBlocks, rulesFor } from '../../../src/scripts/chat-format.js';
+import { markdownToTelegram } from '../../../src/channels/connectors/telegram/telegram-format.js';
+
+describe('rulesFor', () => {
+  it.each([
+    ['telegram', 3900],
+    ['discord', 1900],
+    ['slack', 2900],
+    ['whatsapp-business', 3900],
+    ['whatsapp-baileys', 3900],
+    ['email', 100000],
+    ['terminal', 100000],
+    ['carrier-pigeon', 1900],
+  ])('%s has maxChars %i', (type, max) => {
+    expect(rulesFor(type).maxChars).toBe(max);
+  });
+
+  it('uses the small limit for an unknown channel type', () => {
+    expect(rulesFor(undefined).maxChars).toBe(1900);
+  });
+
+  it('escapes backticks and backslashes in a Telegram code block', () => {
+    const block = rulesFor('telegram').codeBlock('script.ts', 'const a = `x\\y`;\n```\nend');
+    expect(block).toContain('\\`x\\\\y\\`');
+    expect(block.match(/^```/gm)).toHaveLength(2);
+  });
+
+  it('passes the Telegram code block through the connector formatter unchanged', () => {
+    const block = rulesFor('telegram').codeBlock('script.ts', 'a = `x\\y`;\n```\nend');
+    expect(markdownToTelegram(block)).toBe(block);
+  });
+
+  it('breaks a triple backtick at line start in a Markdown fence', () => {
+    const block = rulesFor('discord').codeBlock('s.ts', 'a\n```\nb');
+    expect(block.match(/^```(?!\u200b)/gm)).toHaveLength(2);
+    expect(block).toContain('a\n```​\nb');
+  });
+
+  it('indents email and terminal code under the file name', () => {
+    expect(rulesFor('email').codeBlock('s.ts', 'a\nb')).toBe('s.ts\n    a\n    b');
+    expect(rulesFor('terminal').codeBlock('s.ts', 'a')).toBe('s.ts\n    a');
+  });
+});
+
+describe('chunkBlocks', () => {
+  it('never splits inside a line and numbers the messages', () => {
+    const lines = Array.from({ length: 50 }, (_, i) => `line ${i} ${'x'.repeat(60)}`).join('\n');
+    const r = chunkBlocks([`script.ts\n${lines}`], 1000, 12);
+    expect(r.messages.length).toBeGreaterThan(1);
+    expect(r.messages[0]).toMatch(/\(1\/\d+\)/);
+    for (const m of r.messages) expect(m.length).toBeLessThanOrEqual(1000);
+    expect(r.messages.join('\n')).toContain('line 49');
+    expect(r.truncated).toBe(false);
+    for (const m of r.messages) expect(m).toContain('script.ts');
+  });
+
+  it('stops at maxMessages and reports truncated', () => {
+    const r = chunkBlocks(
+      Array.from({ length: 40 }, () => 'y'.repeat(900)),
+      1000,
+      12,
+    );
+    expect(r.messages).toHaveLength(12);
+    expect(r.truncated).toBe(true);
+    for (const m of r.messages) expect(m.length).toBeLessThanOrEqual(1000);
+  });
+
+  it('packs small blocks into one unnumbered message', () => {
+    const r = chunkBlocks(['a', 'b', 'c'], 1000, 12);
+    expect(r.messages).toEqual(['a\n\nb\n\nc']);
+    expect(r.truncated).toBe(false);
+  });
+
+  it('returns no messages for no blocks', () => {
+    expect(chunkBlocks([], 1000, 12)).toEqual({ messages: [], truncated: false });
+  });
+});
