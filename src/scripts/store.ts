@@ -61,7 +61,7 @@ export interface ScriptStore {
   hashFiles(files: ScriptFile[]): string;
 }
 
-const MIN_FILES = 2;
+const MIN_FILES = 3;
 const MAX_FILES = 20;
 const MAX_TOTAL_BYTES = 262_144;
 const PATH_PATTERN =
@@ -359,7 +359,12 @@ export function createScriptStore(options: {
 
     save({ personaId, threadId, files }) {
       if (files.length < MIN_FILES || files.length > MAX_FILES) {
-        return err(fail('INVALID_ARGUMENT', 'a script needs 2 to 20 files'));
+        return err(
+          fail(
+            'INVALID_ARGUMENT',
+            `a script needs 3 to 20 files. A save is a full new version: send every file again, at least script.ts, manifest.json and tests.json`,
+          ),
+        );
       }
       const byPath = new Map<string, string>();
       let total = 0;
@@ -381,7 +386,10 @@ export function createScriptStore(options: {
       }
       if (REQUIRED_FILES.some((p) => !byPath.has(p))) {
         return err(
-          fail('INVALID_ARGUMENT', 'script.ts, manifest.json and tests.json are required'),
+          fail(
+            'INVALID_ARGUMENT',
+            `script.ts, manifest.json and tests.json are required. A save is a full new version: send every file again, at least script.ts, manifest.json and tests.json`,
+          ),
         );
       }
       const manifest = parseManifest(byPath.get('manifest.json')!);
