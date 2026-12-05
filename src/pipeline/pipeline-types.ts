@@ -59,7 +59,12 @@ export interface NormalizedMessage {
  * - `'error'`      — an unexpected error occurred (details in the Err wrapper).
  */
 export type PipelineResult =
-  'enqueued' | 'duplicate' | 'no_persona' | 'ignored' | 'command' | 'error';
+  | 'enqueued'
+  | 'duplicate'
+  | 'no_persona'
+  | 'ignored'
+  | 'command'
+  | 'error';
 
 // ---------------------------------------------------------------------------
 // Inbound commands

@@ -130,15 +130,16 @@ function setup(over: Partial<ScriptServiceDeps> = {}) {
       if (r.isErr()) throw new Error(r.error.message);
       return r.value;
     })();
+  const codes: string[] = [];
   /** Saves and opens a version approval in the chat of the thread. */
   const open = (f: ScriptFile[], threadId = 'th1', personaId = 'p1') => {
     const v = save(f, threadId, personaId);
     repo.setVersionState(v.versionId, ['draft'], 'tested')._unsafeUnwrap();
     const chat = chats[threadId];
-    approval.request({ versionId: v.versionId, ...chat })._unsafeUnwrap();
+    codes.push(approval.request({ versionId: v.versionId, ...chat })._unsafeUnwrap().code);
     return v;
   };
-  return { service, repo, store, audits, event, save, open };
+  return { service, repo, store, db, approval, codes, audits, event, save, open };
 }
 
 const run = async (s: ReturnType<typeof setup>, text: string, thread = 'chat-1') => {
@@ -220,6 +221,22 @@ describe('/code', () => {
     const all = (await run(s, '/code')).replies.join('\n');
     expect(all).toContain('script.ts');
     expect(all).not.toContain('--- a/');
+    expect(all).not.toContain('fixtures/');
+    expect(all).not.toContain('SECRET-FIXTURE');
+    expect(all).toContain('Full code: /code mail-triage full');
+  });
+
+  it('with a baseline from another chat shows the full view without fixtures or its content', async () => {
+    const s = setup();
+    s.save(files({ extra: 'elsewhere-one', fixture: '{"x":"OTHER-FIXTURE"}' }), 'th2');
+    s.open(files({ extra: 'two' }));
+    const all = (await run(s, '/code')).replies.join('\n');
+    expect(all).not.toContain('--- a/');
+    expect(all).toContain('// two');
+    expect(all).not.toContain('elsewhere-one');
+    expect(all).not.toContain('OTHER-FIXTURE');
+    expect(all).not.toContain('fixtures/');
+    expect(all).toContain('Full code: /code mail-triage full');
   });
 
   it('full: spec.md first, fixtures last, groups sorted by path', async () => {
@@ -287,12 +304,20 @@ describe('/code', () => {
 
   it('picks the newest across personas in the same chat', async () => {
     const s = setup();
-    s.save(files({ extra: 'persona-one' }), 'th1', 'p1');
-    s.save(files({ extra: 'persona-one-newer' }), 'th1', 'p1');
-    s.save(files({ extra: 'persona-two' }), 'th1b', 'p2');
+    const old = s.save(files({ extra: 'persona-one' }), 'th1', 'p1');
+    const newer = s.save(files({ extra: 'persona-one-newer' }), 'th1', 'p1');
+    const other = s.save(files({ extra: 'persona-two' }), 'th1b', 'p2');
+    // Version numbers are per script: the newest created_at decides.
+    for (const [v, at] of [
+      [old, 1000],
+      [other, 2000],
+      [newer, 500],
+    ] as const) {
+      s.db.prepare('UPDATE script_versions SET created_at = ? WHERE id = ?').run(at, v.versionId);
+    }
     const all = (await run(s, '/code mail-triage full')).replies.join('\n');
-    expect(all).toContain('persona-one-newer');
-    expect(all).not.toContain('persona-two');
+    expect(all).toContain('persona-two');
+    expect(all).not.toContain('persona-one');
   });
 
   it('skips a newest version whose files fail to load', async () => {
@@ -328,10 +353,35 @@ describe('/code', () => {
     expect(JSON.stringify(entry)).not.toContain('SECRET-FIXTURE');
   });
 
-  it('never reveals or takes an approval code', async () => {
+  it('a lowercased open code typed after /code cancels the approval and is never recorded', async () => {
     const s = setup();
-    s.open(files());
-    const all = JSON.stringify(await run(s, '/code mail-triage full'));
-    expect(all).not.toMatch(/\/approve [A-Z0-9]{8}/);
+    const v = s.open(files());
+    const code = s.codes.at(-1)!;
+    const out = await run(s, `/code ${code.toLowerCase()}`);
+    expect(JSON.stringify(out).toLowerCase()).not.toContain(code.toLowerCase());
+    expect(out.reply).toBeDefined();
+    expect(JSON.stringify(s.audits).toLowerCase()).not.toContain(code.toLowerCase());
+    expect(s.repo.getVersion(v.versionId)._unsafeUnwrap()?.state).toBe('tested');
+    const approve = await run(s, `/approve ${code}`);
+    expect(approve.reply ?? '').not.toMatch(/^Approved/);
+  });
+
+  it('an unresolved name is not audited', async () => {
+    const s = setup();
+    await run(s, '/code some-typed-name');
+    const entry = s.audits.find((a) => a.action === 'script.code_view')!;
+    expect(entry.details).toMatchObject({ script: null, found: false });
+    expect(JSON.stringify(s.audits)).not.toContain('some-typed-name');
+  });
+
+  it('does not change approval state: /approve still works after /code', async () => {
+    const s = setup();
+    const v = s.open(files());
+    const code = s.codes.at(-1)!;
+    await run(s, '/code');
+    await run(s, '/code mail-triage full');
+    const out = await run(s, `/approve ${code}`);
+    expect(out.reply).toMatch(/^Approved/);
+    expect(s.repo.getVersion(v.versionId)._unsafeUnwrap()?.state).toBe('approved');
   });
 });

@@ -1322,11 +1322,7 @@ export function createScriptService(deps: ScriptServiceDeps): ScriptService {
         .sort((a, b) => b.version - a.version);
       const row = mine.find((v) => loadFiles(v.id) !== undefined);
       if (!row) continue;
-      if (
-        !best ||
-        row.version > best.row.version ||
-        (row.version === best.row.version && row.created_at > best.row.created_at)
-      ) {
+      if (!best || row.created_at >= best.row.created_at) {
         best = { script, row };
       }
     }
@@ -1368,9 +1364,11 @@ export function createScriptService(deps: ScriptServiceDeps): ScriptService {
       threadId: target?.row.thread_id ?? '',
       runId: randomUUID(),
       details: {
-        script: target?.script.name ?? parsed.name ?? null,
+        // A typed name that did not resolve may be anything, even a code: never record it.
+        script: target?.script.name ?? null,
         version: target?.row.version ?? null,
         full: parsed.full,
+        found: target !== undefined && loaded !== undefined,
       },
     });
     if (!target || !loaded) return { reply: reply ?? CODE_NO_SCRIPT };
@@ -1395,7 +1393,10 @@ export function createScriptService(deps: ScriptServiceDeps): ScriptService {
     const blocks: string[] = [];
     let leadIn: string | undefined;
     if (baseline === undefined) {
-      for (const f of orderedFiles(loaded.files)) blocks.push(`${f.path}\n${f.content}`);
+      // Fixtures can hold real tool data: only `full` shows them.
+      for (const f of orderedFiles(loaded.files)) {
+        if (parsed.full || !f.path.startsWith('fixtures/')) blocks.push(`${f.path}\n${f.content}`);
+      }
     } else {
       const before = new Map(baseline.files.map((f) => [f.path, f.content]));
       const after = new Map(loaded.files.map((f) => [f.path, f.content]));
@@ -1423,7 +1424,7 @@ export function createScriptService(deps: ScriptServiceDeps): ScriptService {
     replies.push(...chunked.messages.slice(0, CODE_MAX_MESSAGES - 1));
     if (chunked.truncated) {
       replies.push(CODE_TOO_LARGE);
-    } else if (baseline !== undefined) {
+    } else if (!parsed.full) {
       replies.push(`Full code: /code ${name} full`);
     }
     return { replies: replies.slice(0, CODE_MAX_MESSAGES) };
@@ -1433,7 +1434,18 @@ export function createScriptService(deps: ScriptServiceDeps): ScriptService {
     event: InboundEvent,
   ): { reply?: string; replies?: string[] } | undefined {
     const code = codeCommandOf(event);
-    if (code !== undefined) return codeCommand(event, code);
+    if (code !== undefined) {
+      // A `/code` message that holds an open code of this chat is a leak, whatever its case.
+      if (approval.classify(event) === 'leak') {
+        return cancelReply(
+          event,
+          approval.cancelLeaked(event),
+          'leak',
+          'The code was not in a valid command, so I cancelled it. Ask for a new approval.',
+        );
+      }
+      return codeCommand(event, code);
+    }
     switch (approval.classify(event)) {
       case 'command':
         return decideCommand(event);
