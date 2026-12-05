@@ -14,9 +14,9 @@ export interface ChannelTextRules {
 
 const ZERO_WIDTH_SPACE = '​';
 
-/** Put a zero-width space inside every run of three backticks, so the text cannot close a fence anywhere. */
+/** Put a zero-width space after every backtick pair that another backtick follows, so no run of any length keeps three in a row. */
 function breakFences(text: string): string {
-  return text.replace(/```/g, '``' + ZERO_WIDTH_SPACE + '`');
+  return text.replace(/``(?=`)/g, '``' + ZERO_WIDTH_SPACE);
 }
 
 /**
@@ -102,7 +102,7 @@ function splitBlock(block: string, limit: number, format: Format): string[] {
     current = [];
   };
   for (const line of rest) {
-    for (const piece of hardSplit(line, room)) {
+    for (const piece of format(header, line).length <= limit ? [line] : hardSplit(line, room)) {
       if (current.length > 0 && format(header, [...current, piece].join('\n')).length > limit)
         flush();
       current.push(piece);

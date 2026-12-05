@@ -42,6 +42,14 @@ describe('rulesFor', () => {
     expect(block.match(/```/g)).toHaveLength(2);
   });
 
+  it.each([3, 4, 5, 6, 7, 8])('leaves no triple backtick in a run of %i backticks', (n) => {
+    for (const channel of ['discord', 'slack', 'whatsapp-baileys']) {
+      const block = rulesFor(channel).codeBlock('s.ts', `a${'`'.repeat(n)}b`);
+      const inner = block.slice('```\n'.length, -'\n```'.length);
+      expect(inner).not.toContain('```');
+    }
+  });
+
   it('indents email and terminal code under the file name', () => {
     expect(rulesFor('email').codeBlock('s.ts', 'a\nb')).toBe('s.ts\n    a\n    b');
     expect(rulesFor('terminal').codeBlock('s.ts', 'a')).toBe('s.ts\n    a');
@@ -95,6 +103,12 @@ describe('chunkBlocks', () => {
       expect(m.match(/^```$/gm)).toHaveLength(2);
       expect(m).toContain('script.ts');
     }
+  });
+
+  it('keeps a long line whole when the formatted part fits', () => {
+    const line = 'z'.repeat(300);
+    const r = chunkBlocks([`h\n${line}\n${line}\n${line}`], 400, 10, (h, b) => `${h}\n${b}`);
+    expect(r.messages.every((m) => m.includes(line))).toBe(true);
   });
 
   it('terminates for a tiny limit', () => {
