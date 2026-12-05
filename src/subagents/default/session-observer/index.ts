@@ -60,7 +60,16 @@ const TASK_COMPLETE_GUIDANCE =
  * escaped so a user cannot deliberately break out of the fence by typing
  * "</transcript>" in a message.
  */
-function buildObserverUserPrompt(transcript: string): string {
+function formatLocalNow(now: Date): string {
+  const pad = (n: number): string => String(n).padStart(2, '0');
+  const tz =
+    Intl.DateTimeFormat('en', { timeZoneName: 'short' })
+      .formatToParts(now)
+      .find((p) => p.type === 'timeZoneName')?.value ?? 'UTC';
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())} (${tz})`;
+}
+
+export function buildObserverUserPrompt(transcript: string, now: Date = new Date()): string {
   const safeTranscript = transcript.replaceAll('</transcript>', '</transcript-escaped>');
   return [
     'You are extracting structured observations from a captured conversation.',
@@ -72,6 +81,11 @@ function buildObserverUserPrompt(transcript: string): string {
     JSON_FORMAT_SPEC,
     '',
     TASK_COMPLETE_GUIDANCE,
+    '',
+    `The current local date and time is ${formatLocalNow(now)}. Each transcript turn ends its`,
+    'tag with the local date and time of that message (turn N, role, YYYY-MM-DD HH:MM).',
+    'Copy "date" and "time" for every observation from the turn it comes from. Never',
+    'invent a date, time or year, and prefix memoryUpdates values with the real date.',
     '',
     '<transcript>',
     safeTranscript,

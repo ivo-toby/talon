@@ -352,7 +352,7 @@ describe('ContextRoller', () => {
     const callArgs = mockSummarizerRun.mock.calls[0][2];
     // Transcript uses bracketed turn-number format so downstream LLMs do
     // not mistake transcript lines for live prompt turns.
-    expect(callArgs.transcript).toContain('user]: plain text message');
+    expect(callArgs.transcript).toMatch(/user, \d{4}-\d{2}-\d{2} \d{2}:\d{2}\]: plain text message/);
   });
 
   // ---------------------------------------------------------------------------
@@ -1132,7 +1132,9 @@ describe('ContextRoller', () => {
       );
 
       const transcript = observerRun.mock.calls[0][2].transcript as string;
-      expect(transcript).toBe('[turn 1, user]: work on X\n[turn 2, assistant]: done');
+      expect(transcript).toMatch(
+        /^\[turn 1, user, \d{4}-\d{2}-\d{2} \d{2}:\d{2}\]: work on X\n\[turn 2, assistant, \d{4}-\d{2}-\d{2} \d{2}:\d{2}\]: done$/,
+      );
     });
 
     it('excludes conversation-thread messages older than 48h', async () => {
@@ -1243,7 +1245,9 @@ describe('ContextRoller', () => {
       );
 
       const transcript = observerRun.mock.calls[0][2].transcript as string;
-      expect(transcript).toBe('[turn 1, user]: work on X\n[turn 2, assistant]: done');
+      expect(transcript).toMatch(
+        /^\[turn 1, user, \d{4}-\d{2}-\d{2} \d{2}:\d{2}\]: work on X\n\[turn 2, assistant, \d{4}-\d{2}-\d{2} \d{2}:\d{2}\]: done$/,
+      );
       expect((deps.threadRepo as any).findByExternalId).not.toHaveBeenCalled();
     });
 
@@ -1279,7 +1283,9 @@ describe('ContextRoller', () => {
       );
 
       const transcript = observerRun.mock.calls[0][2].transcript as string;
-      expect(transcript).toBe('[turn 1, user]: work on X\n[turn 2, assistant]: done');
+      expect(transcript).toMatch(
+        /^\[turn 1, user, \d{4}-\d{2}-\d{2} \d{2}:\d{2}\]: work on X\n\[turn 2, assistant, \d{4}-\d{2}-\d{2} \d{2}:\d{2}\]: done$/,
+      );
     });
 
     it('returns hasOpenThreads=false when observer flags taskComplete=true', async () => {
@@ -2242,7 +2248,7 @@ describe('ContextRoller image context (ADR-0002)', () => {
     // (rendered first in the allowance) gives way.
     expect(transcript).toContain('Image inventory:');
     expect(transcript).toContain('img img-sat-2 state=available');
-    expect(transcript.startsWith('[turn 1, user]: xxxx')).toBe(true);
+    expect(transcript).toMatch(/^\[turn 1, user, \d{4}-\d{2}-\d{2} \d{2}:\d{2}\]: xxxx/);
     const sectionStart = transcript.indexOf('\n\nImages (historical data');
     expect(sectionStart).toBeGreaterThan(-1);
     expect(transcript.length - sectionStart).toBeLessThan(2_500);
@@ -2297,6 +2303,6 @@ describe('ContextRoller image context (ADR-0002)', () => {
     expect(transcript.length).toBeLessThanOrEqual(100_000);
     expect(transcript).toContain('Image inventory:');
     expect(transcript).toContain('img img-om-sat state=available');
-    expect(transcript.startsWith('[turn 1, user]: xxxx')).toBe(true);
+    expect(transcript).toMatch(/^\[turn 1, user, \d{4}-\d{2}-\d{2} \d{2}:\d{2}\]: xxxx/);
   });
 });

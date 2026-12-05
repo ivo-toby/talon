@@ -1081,13 +1081,23 @@ export class ContextRoller {
    * capped at `maxChars` characters. Takes the newest messages first
    * so recent context is always preserved.
    */
+  /**
+   * Local `YYYY-MM-DD HH:MM` of a message. The observer must copy dates and
+   * times from the transcript; without them it invents a date and time.
+   */
+  private formatTurnTime(createdAt: number): string {
+    const d = new Date(createdAt);
+    const pad = (n: number): string => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
   private buildTranscript(messages: MessageRow[], maxChars: number): string {
     // Build lines from newest to oldest, stop when budget is exhausted.
     // Lines are numbered and role-tagged in brackets rather than "User:" /
     // "Assistant:" so downstream LLMs (observer/summarizer/reflector) do not
     // mistake transcript entries for live prompt turns and respond to the
     // most recent "User:" line instead of producing the structured output.
-    const entries: { n: number; role: string; body: string }[] = [];
+    const entries: { n: number; role: string; at: string; body: string }[] = [];
     let totalChars = 0;
 
     let turnNumber = messages.length;
@@ -1101,12 +1111,13 @@ export class ContextRoller {
       } catch {
         body = msg.content;
       }
-      const projected = `[turn ${turnNumber}, ${role}]: ${body}`;
+      const at = this.formatTurnTime(msg.created_at);
+      const projected = `[turn ${turnNumber}, ${role}, ${at}]: ${body}`;
 
       if (totalChars + projected.length > maxChars && entries.length > 0) {
         break;
       }
-      entries.push({ n: turnNumber, role, body });
+      entries.push({ n: turnNumber, role, at, body });
       totalChars += projected.length + 1; // +1 for newline
       turnNumber--;
     }
@@ -1116,7 +1127,7 @@ export class ContextRoller {
     // documented cap still holds: the assembled text is hard-capped.
     const transcript = entries
       .reverse()
-      .map((e) => `[turn ${e.n}, ${e.role}]: ${e.body}`)
+      .map((e) => `[turn ${e.n}, ${e.role}, ${e.at}]: ${e.body}`)
       .join('\n');
     return transcript.length > maxChars ? transcript.slice(0, maxChars) : transcript;
   }

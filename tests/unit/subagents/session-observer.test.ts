@@ -4,7 +4,7 @@ vi.mock('ai', () => ({
   generateText: vi.fn(),
 }));
 
-import { run } from '../../../src/subagents/default/session-observer/index.js';
+import { run, buildObserverUserPrompt } from '../../../src/subagents/default/session-observer/index.js';
 import { generateText } from 'ai';
 
 const makeCtx = (): any => ({
@@ -38,6 +38,19 @@ const baseObservation = {
 describe('session-observer', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it('tells the observer the current local date and to copy dates from the turns', () => {
+    const prompt = buildObserverUserPrompt(
+      '[turn 1, user, 2026-12-04 21:18]: hallo',
+      new Date(2026, 11, 5, 13, 47),
+    );
+
+    expect(prompt).toContain('The current local date and time is 2026-12-05 13:47');
+    expect(prompt).toContain('Never');
+    expect(prompt).toContain('invent a date, time or year');
+    // The instruction sits before the transcript fence.
+    expect(prompt.indexOf('invent a date')).toBeLessThan(prompt.indexOf('<transcript>\n'));
   });
 
   it('wraps the transcript in delimiters and repeats the meta-task after it', async () => {
