@@ -60,7 +60,10 @@ describe('createDecideProvider', () => {
     expect(p.describe('model.decide')).toEqual({ toolClass: 'model' });
     expect(p.describe('model.judge')).toBeUndefined();
     expect(p.list().map((t) => t.name)).toEqual(['model.decide']);
-    expect(p.inputSchema!('model.decide')).toBeTypeOf('object');
+    const schema = p.inputSchema!('model.decide') as { description: string };
+    expect(schema.description).toContain('partitionMeaning(items, question, threshold?) -> {yes');
+    expect(schema.description).toContain('-> the first matching item only, or null');
+    expect(p.list()[0]!.description!.length).toBeLessThanOrEqual(200);
   });
 
   it('passes the configured key, URL and model to each jevais call', async () => {

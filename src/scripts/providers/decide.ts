@@ -103,6 +103,18 @@ const callSchema = z.discriminatedUnion('op', [
 
 type DecideCall = z.infer<typeof callSchema>;
 
+/** What each op returns. In the input schema, because the tool list cuts descriptions. */
+const RETURNS =
+  'Pick the op by what you need back. ' +
+  'partitionMeaning(items, question, threshold?) -> {yes: item[], no: item[], uncertain: item[]}: use this to sort a list. ' +
+  'ifjev(question, state, threshold?) -> boolean. ' +
+  'askNoul(question, state) -> number, P(yes) 0..1. ' +
+  'findMeaning(items, question, threshold?) -> the first matching item only, or null if none. ' +
+  'rankMeaning(items, levels) -> item[], highest level first. ' +
+  'changedMeaning(before, after, question, threshold?) -> boolean. ' +
+  'askScore(question, levels, state) -> {score, confidence, legend, probabilities}. ' +
+  'Items come back unchanged. Stub these exact shapes in tests.json. Questions in literal English.';
+
 async function dispatch(
   client: DecisionClient,
   call: DecideCall,
@@ -171,7 +183,7 @@ export function createDecideProvider(options: {
           name: DECIDE_NAME,
           toolClass: 'model',
           description:
-            'Typed yes/no and score judgments over data from a decision model (jevais): ifjev, findMeaning, partitionMeaning, rankMeaning, changedMeaning, askNoul, askScore.',
+            'Typed judgments from a decision model: yes/no, sort a list, rank. Ask with name "model.decide" for the input schema and what each op returns.',
         },
       ];
     },
@@ -179,7 +191,7 @@ export function createDecideProvider(options: {
     inputSchema(name): unknown {
       if (name !== DECIDE_NAME) return undefined;
       try {
-        return z.toJSONSchema(callSchema);
+        return { ...z.toJSONSchema(callSchema), description: RETURNS };
       } catch {
         return undefined;
       }
