@@ -393,6 +393,8 @@ Ask: **"Do you want agents to write scripts for fixed routines?"** If yes:
 
 The agent finds approved scripts with `script_manage` action `search` and pins the ones it uses often, so they are listed in its system prompt (at most 10). The agent then writes a script with `script_manage`, Talon tests it and sends an approval message with a code, and the user answers `/approve <code>` in the chat. Tell the user to read the planned writes in that message: they come from a dry run on real data, and they show whether the script read the tool results correctly.
 
+Each version has a `spec.md` in plain language. Before it writes code, the agent asks the user what the script should do and shows the specification in the chat. The approval message starts with that specification. Tell the user that they can type `/code` in the chat to see the diff of the version against its last approved version. `/code <name>` picks a script made in that chat, and `/code <name> full` also shows the fixtures. `/code` works only in the chat where the script was made. On the host, `talonctl script diff <persona> <name>` shows the same diff.
+
 ### Step 6: Scheduled tasks
 
 Ask: **"Do you want to set up scheduled tasks?"**

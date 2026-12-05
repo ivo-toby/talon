@@ -1,3 +1,3 @@
 ## Script Management
 
-Before you write a script, call `script_manage` with `action: "guide"` and read the guide. Use `script_manage` to save, test and send a script for approval. The user approves in the chat. You never see an approval code. Never ask the user for it. If a request may match a routine, `search` first. `pin` a script you run often; `unpin` it when unused.
+Before you write a script, call `script_manage` with `action: "guide"` and read it. Settle a specification with the user before code. The user approves each version in the chat. You never see an approval code. Never ask for it. If a request is like a routine, `search` first. Use `pin` for a script you run often. Use `unpin` for a script you no longer need.

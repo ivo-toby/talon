@@ -4,9 +4,10 @@
  *   talonctl script list [--persona <name>]
  *   talonctl script show <persona> <name> [--version <n>] [--code]
  *   talonctl script runs <persona> <name> [--limit <n>]
+ *   talonctl script diff <persona> <name> [--from <n>] [--to <n>]
  *
  * The pure functions (`listScripts`, `showScript`, `listScriptRuns`,
- * `readVersionFiles`) read the database and the script store directly and
+ * `readVersionFiles`, `diffScript`) read the database and the script store directly and
  * return neverthrow `Result`s. They do not need a running daemon. The
  * `*Command()` wrappers handle config loading, DB lifecycle, console output
  * and process.exit.
@@ -23,6 +24,9 @@ import type {
   ScriptRunRow,
   ScriptVersionRow,
 } from '../../core/database/repositories/script-repository.js';
+import { fileRank } from '../../scripts/service.js';
+import { unifiedDiff } from '../../scripts/line-diff.js';
+import { createScriptStore, type ScriptStore } from '../../scripts/store.js';
 import type { VersionState } from '../../scripts/types.js';
 import { CliError } from '../cli-types.js';
 
@@ -83,6 +87,20 @@ export interface ScriptCodeResult {
   files: ScriptFileText[];
   /** True when the version holds more regular files than were read. */
   truncated: boolean;
+}
+
+export interface ScriptDiffResult {
+  persona: string;
+  name: string;
+  /** The version the diff starts from. Null when there is no baseline. */
+  from: number | null;
+  to: number;
+  /** Files that exist only in the newer version, in display order. */
+  added: string[];
+  /** Files that exist only in the older version, in display order. */
+  removed: string[];
+  /** Unified diff per changed file, in display order. Escaped for a terminal. */
+  diff: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -307,7 +325,12 @@ export function readVersionFiles(options: {
 
   try {
     if (!lstatSync(versionDir).isDirectory()) return err(unreadable());
-    const paths = collectFiles(versionDir, '').sort();
+    // spec.md goes first, so that it is shown even when the file limit cuts the rest.
+    const sorted = collectFiles(versionDir, '').sort();
+    const paths = [
+      ...sorted.filter((p) => p === 'spec.md'),
+      ...sorted.filter((p) => p !== 'spec.md'),
+    ];
     const files: ScriptFileText[] = [];
     for (const path of paths.slice(0, MAX_CODE_FILES)) {
       files.push({
@@ -319,6 +342,122 @@ export function readVersionFiles(options: {
   } catch {
     return err(unreadable());
   }
+}
+
+/**
+ * Diffs the newest version (or `to`) against `from`. Without `from` the baseline
+ * is the last approved version older than the target, else the newest earlier
+ * version whose files load, else none. The same rule as the approval message.
+ * Fixtures are included: the operator runs this on the host.
+ */
+export function diffScript(options: {
+  db: Database.Database;
+  root: string;
+  persona: string;
+  name: string;
+  from?: number;
+  to?: number;
+}): Result<ScriptDiffResult, CliError> {
+  const { db, root, persona, name, from, to } = options;
+  const found = findScriptRow(db, persona, name);
+  if (found.isErr()) return err(found.error);
+  const rows = listVersionsOf(db, found.value.scriptId);
+  if (rows.isErr()) return err(rows.error);
+  if (rows.value.length === 0) return err(new CliError(`The script "${name}" has no versions`));
+  // The rows are newest first.
+  const target = to === undefined ? rows.value[0] : rows.value.find((r) => r.version === to);
+  if (target === undefined) {
+    return err(new CliError(`Unknown version ${to} of script "${name}"`));
+  }
+
+  const repo = new ScriptRepository(db);
+  const store = createScriptStore({ root, repo });
+  let before = new Map<string, string>();
+  let fromVersion: number | null = null;
+  if (from !== undefined) {
+    const row = rows.value.find((r) => r.version === from);
+    if (row === undefined) return err(new CliError(`Unknown version ${from} of script "${name}"`));
+    const loaded = loadVersionFiles(store, row);
+    if (loaded.isErr()) return err(loaded.error);
+    before = loaded.value;
+    fromVersion = row.version;
+  } else {
+    const baseline = baselineOf(store, repo, rows.value, target);
+    if (baseline !== undefined) {
+      before = baseline.files;
+      fromVersion = baseline.version;
+    }
+  }
+  const after = loadVersionFiles(store, target);
+  if (after.isErr()) return err(after.error);
+
+  const paths = [...new Set([...before.keys(), ...after.value.keys()])].sort(
+    (a, b) => fileRank(a) - fileRank(b) || (a < b ? -1 : a > b ? 1 : 0),
+  );
+  const added = paths.filter((p) => !before.has(p) && after.value.has(p));
+  const removed = paths.filter((p) => before.has(p) && !after.value.has(p));
+  const chunks = paths
+    .map((p) => unifiedDiff(p, before.get(p), after.value.get(p)))
+    .filter((chunk) => chunk !== '');
+
+  return ok({
+    persona,
+    name,
+    from: fromVersion,
+    to: target.version,
+    added: added.map(escapeForTerminal),
+    removed: removed.map(escapeForTerminal),
+    diff: escapeForTerminal(chunks.join('\n')),
+  });
+}
+
+/** The files of a stored version as text. The store verifies the hash first. */
+function loadVersionFiles(
+  store: ScriptStore,
+  row: ScriptVersionRow,
+): Result<Map<string, string>, CliError> {
+  const unreadable = (detail: string): CliError =>
+    new CliError(`Version ${row.version} cannot be read: ${detail}`);
+  try {
+    const loaded = store.load(row.id);
+    if (loaded.isErr()) return err(unreadable(loaded.error.message));
+    const files = store.readFiles(loaded.value);
+    if (files.isErr()) return err(unreadable(files.error.message));
+    return ok(new Map(files.value.map((f) => [f.path, f.content])));
+  } catch {
+    return err(unreadable('the files could not be read'));
+  }
+}
+
+/**
+ * The baseline of `target`, with its files: the last approved version older
+ * than it, else the newest earlier version whose files load.
+ */
+function baselineOf(
+  store: ScriptStore,
+  repo: ScriptRepository,
+  rows: ScriptVersionRow[],
+  target: ScriptVersionRow,
+): { version: number; files: Map<string, string> } | undefined {
+  const usable = (
+    row: ScriptVersionRow,
+  ): { version: number; files: Map<string, string> } | undefined => {
+    const loaded = loadVersionFiles(store, row);
+    return loaded.isOk() ? { version: row.version, files: loaded.value } : undefined;
+  };
+  const approved = repo.latestApproved(target.script_id);
+  if (approved.isOk() && approved.value && approved.value.version < target.version) {
+    const found = usable(approved.value);
+    if (found) return found;
+  }
+  // The rows are newest first, so the first usable earlier version is the newest one.
+  for (const row of rows) {
+    if (row.version < target.version) {
+      const found = usable(row);
+      if (found) return found;
+    }
+  }
+  return undefined;
 }
 
 /** Relative paths of the regular files under `dir`. Never follows symbolic links. */
@@ -488,6 +627,37 @@ export async function scriptRunsCommand(options: {
         r.startedAt,
       ]),
     );
+  } finally {
+    db.close();
+  }
+}
+
+/** CLI entrypoint for `talonctl script diff`. */
+export async function scriptDiffCommand(options: {
+  configPath: string;
+  persona: string;
+  name: string;
+  from?: number;
+  to?: number;
+}): Promise<void> {
+  const { db, scriptsRoot } = await openDatabase(options.configPath);
+  try {
+    const result = diffScript({
+      db,
+      root: scriptsRoot,
+      persona: options.persona,
+      name: options.name,
+      ...(options.from !== undefined ? { from: options.from } : {}),
+      ...(options.to !== undefined ? { to: options.to } : {}),
+    });
+    if (result.isErr()) fail(result.error.message);
+    const diff = result.value;
+
+    const baseline = diff.from === null ? 'no baseline' : `v${diff.from}`;
+    console.log(`Diff: ${diff.persona}/${diff.name} v${diff.to} against ${baseline}`);
+    if (diff.added.length > 0) console.log(`Added: ${diff.added.join(', ')}`);
+    if (diff.removed.length > 0) console.log(`Removed: ${diff.removed.join(', ')}`);
+    console.log(diff.diff === '' ? 'No changes in the file text.' : `\n${diff.diff}`);
   } finally {
     db.close();
   }
