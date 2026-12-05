@@ -1496,6 +1496,7 @@ subagents:
 | `provider`        | Provider slot: `anthropic`, `openai`, `google`, `ollama`, `claude-code`, or `codex-sandbox` (required)                    |
 | `name`            | Model name as the provider expects it (required)                                                                         |
 | `maxTokens`       | Max output tokens; falls back to the manifest value. Advisory for subscription-backed adapters                          |
+| `contextWindowTokens` | Context window of this model. On `session-observer` and `session-reflector` models it sets the observer transcript cap and the reflector input check (see [Context budget](docs/context-management.md#context-budget)) |
 | `timeoutMs`       | Per-model wall-clock timeout. On expiry the runner aborts the in-flight AI SDK call and fails over to the next model     |
 | `providerOptions` | Free-form record forwarded to the AI SDK call. Use this for vendor-specific knobs (see `providerOptions` below)         |
 
@@ -1920,6 +1921,8 @@ contextManagement:
   recentMessageCount: 10
   summarizer: session-observer # enables observational memory
   reflectionThresholdChars: 40000 # observation-log size that triggers session-reflector (default 40000)
+  # Rotation bounds the replayed history. Talon derives the observer transcript cap and the
+  # observation replay budget from these values: see docs/context-management.md#context-budget
 
 # 2. Add the observer and reflector to the persona's subagents list
 personas:
@@ -3454,6 +3457,10 @@ The `script_manage` tool has these actions.
 | `show` | The files of one version |
 
 The `script_run` tool starts the approved version of a script by name. The result contains the return value of the script as text, cut at 8,000 characters. If the script is under `requireApproval`, the result is `awaiting-approval` and you decide in the chat. Talon then sends `Script <name> finished.` or a failure message to that chat.
+
+A failed unit case in the result of `test` gives its `reason`. It can also give `error`, the message of the error that the script threw, `failedCalls`, the tool calls that failed with their error code, and `expected` and `actual`, the compared values cut at 1,000 characters. Only a unit case gives these details, because a unit case sees only the stubs of `tests.json`. A dry run gives no error text, because it can hold real data.
+
+In a script, `tools.<server>.<tool>(input)`, `tools["<server>.<tool>"](input)` and `call("<server>.<tool>", input)` do the same. In a unit case, each tool call needs a stub, also a write tool such as `talon.channel_send`.
 
 The agent never gets an approval code. A tool result contains no code and no output of a read call of the dry run.
 

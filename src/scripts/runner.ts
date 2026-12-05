@@ -234,7 +234,12 @@ async function run(
     if (final.message.ok) {
       return ok({ ok: true, result: final.message.result, calls });
     }
-    return ok({ ok: false, errorCode: 'SCRIPT_FAILED', calls });
+    return ok({
+      ok: false,
+      errorCode: 'SCRIPT_FAILED',
+      ...(request.mode === 'unit' ? { errorMessage: final.message.message } : {}),
+      calls,
+    });
   }
   return ok({ ok: false, errorCode: final.code, calls });
 }

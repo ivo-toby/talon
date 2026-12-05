@@ -352,7 +352,7 @@ describe('ContextRoller', () => {
     const callArgs = mockSummarizerRun.mock.calls[0][2];
     // Transcript uses bracketed turn-number format so downstream LLMs do
     // not mistake transcript lines for live prompt turns.
-    expect(callArgs.transcript).toContain('user]: plain text message');
+    expect(callArgs.transcript).toMatch(/user, \d{4}-\d{2}-\d{2} \d{2}:\d{2}\]: plain text message/);
   });
 
   // ---------------------------------------------------------------------------
@@ -1132,7 +1132,9 @@ describe('ContextRoller', () => {
       );
 
       const transcript = observerRun.mock.calls[0][2].transcript as string;
-      expect(transcript).toBe('[turn 1, user]: work on X\n[turn 2, assistant]: done');
+      expect(transcript).toMatch(
+        /^\[turn 1, user, \d{4}-\d{2}-\d{2} \d{2}:\d{2}\]: work on X\n\[turn 2, assistant, \d{4}-\d{2}-\d{2} \d{2}:\d{2}\]: done$/,
+      );
     });
 
     it('excludes conversation-thread messages older than 48h', async () => {
@@ -1243,7 +1245,9 @@ describe('ContextRoller', () => {
       );
 
       const transcript = observerRun.mock.calls[0][2].transcript as string;
-      expect(transcript).toBe('[turn 1, user]: work on X\n[turn 2, assistant]: done');
+      expect(transcript).toMatch(
+        /^\[turn 1, user, \d{4}-\d{2}-\d{2} \d{2}:\d{2}\]: work on X\n\[turn 2, assistant, \d{4}-\d{2}-\d{2} \d{2}:\d{2}\]: done$/,
+      );
       expect((deps.threadRepo as any).findByExternalId).not.toHaveBeenCalled();
     });
 
@@ -1279,7 +1283,9 @@ describe('ContextRoller', () => {
       );
 
       const transcript = observerRun.mock.calls[0][2].transcript as string;
-      expect(transcript).toBe('[turn 1, user]: work on X\n[turn 2, assistant]: done');
+      expect(transcript).toMatch(
+        /^\[turn 1, user, \d{4}-\d{2}-\d{2} \d{2}:\d{2}\]: work on X\n\[turn 2, assistant, \d{4}-\d{2}-\d{2} \d{2}:\d{2}\]: done$/,
+      );
     });
 
     it('returns hasOpenThreads=false when observer flags taskComplete=true', async () => {
@@ -1447,6 +1453,134 @@ describe('ContextRoller', () => {
       const insertCall = (deps.memoryRepo.insert as any).mock.calls[0][0];
       const meta = JSON.parse(insertCall.metadata);
       expect(meta.taskComplete).toBe(false);
+    });
+
+    describe('context budget', () => {
+      const usage = { ratio: 0.9, inputTokens: 90_000, rawMetric: 90_000, rawMetricName: 'input_tokens' as const };
+      const observerOk = () => vi.fn().mockResolvedValue(ok({
+        summary: 'ok',
+        data: {
+          observations: [{ date: '2026-12-05', time: '10:00', priority: 'low', text: 'seen' }],
+          taskComplete: true,
+          memoryUpdates: [],
+        },
+      }));
+
+      it('observes the oldest messages that fit and moves the boundary to the last one included', async () => {
+        const body = 'y'.repeat(400);
+        const messages = [1, 2, 3, 4, 5].map((i) => ({
+          direction: i % 2 ? 'inbound' : 'outbound',
+          content: JSON.stringify({ body: `${i}${body}` }),
+          created_at: i * 1000,
+        }));
+        const observerRun = observerOk();
+        const inserted: Array<{ type: string; metadata: string }> = [];
+        const deps = makeOmDeps(observerRun, {
+          messageRepo: {
+            findLatestByThread: vi.fn().mockReturnValue(ok(messages)),
+            findLatestByThreadSince: vi.fn().mockReturnValue(ok([])),
+          } as any,
+          // Room for two transcript lines (~430 chars each), not three.
+          transcriptMaxCharsFor: vi.fn().mockReturnValue(1_000),
+        });
+        (deps.memoryRepo.insert as any).mockImplementation((row: any) => {
+          inserted.push({ type: row.type, metadata: row.metadata });
+          return ok(row);
+        });
+        const roller = new ContextRoller(deps);
+
+        const result = await roller.checkAndRotateOM('thread-1', 'persona-1', usage);
+
+        expect(result.rotated).toBe(true);
+        expect(deps.transcriptMaxCharsFor).toHaveBeenCalledWith('session-observer');
+        const { transcript } = observerRun.mock.calls[0]![2] as { transcript: string };
+        expect(transcript).toContain(`1${body}`);
+        expect(transcript).toContain(`2${body}`);
+        expect(transcript).not.toContain(`3${body}`);
+        const observation = inserted.find((row) => row.type === 'observation')!;
+        // Boundary is the last observed message, so messages 3-5 stay in the
+        // replayed history and go into the next rotation.
+        expect(JSON.parse(observation.metadata).rotatedThroughTs).toBe(2000);
+      });
+
+      it('keeps at least one message when a single message exceeds the budget', async () => {
+        const messages = [
+          { direction: 'inbound', content: JSON.stringify({ body: 'z'.repeat(5_000) }), created_at: 1000 },
+          { direction: 'outbound', content: JSON.stringify({ body: 'ok' }), created_at: 2000 },
+        ];
+        const observerRun = observerOk();
+        const deps = makeOmDeps(observerRun, {
+          messageRepo: {
+            findLatestByThread: vi.fn().mockReturnValue(ok(messages)),
+            findLatestByThreadSince: vi.fn().mockReturnValue(ok([])),
+          } as any,
+          transcriptMaxCharsFor: vi.fn().mockReturnValue(1_000),
+        });
+        const roller = new ContextRoller(deps);
+
+        const result = await roller.checkAndRotateOM('thread-1', 'persona-1', usage);
+
+        expect(result.rotated).toBe(true);
+        expect(observerRun).toHaveBeenCalledOnce();
+      });
+
+      const reflectionScenario = (reflectorData: Record<string, unknown>) => {
+        const fat = 'x'.repeat(25_000);
+        const observations = [
+          { id: 'obs-new', type: 'observation', content: fat, created_at: 9000, metadata: JSON.stringify({ rotatedThroughTs: 8500 }) },
+          { id: 'obs-old', type: 'observation', content: fat, created_at: 5000, metadata: JSON.stringify({ rotatedThroughTs: 4500 }) },
+        ];
+        const reflectorRun = vi.fn().mockResolvedValue(ok({ summary: 'r', data: reflectorData }));
+        const observerRun = observerOk();
+        const messages = [{ direction: 'inbound', content: JSON.stringify({ body: 'hi' }), created_at: 9_600 }];
+        const deps = makeOmDeps(observerRun, {
+          messageRepo: {
+            findLatestByThread: vi.fn().mockReturnValue(ok(messages)),
+            findLatestByThreadSince: vi.fn().mockReturnValue(ok(messages)),
+          } as any,
+          resolveSummarizerRun: vi.fn().mockImplementation((name: string) => {
+            if (name === 'session-observer') return observerRun;
+            if (name === 'session-reflector') return reflectorRun;
+            return null;
+          }),
+        });
+        (deps.memoryRepo.findByThread as any).mockImplementation((_tid: string, type?: string) =>
+          type === 'observation' ? ok(observations) : ok([]),
+        );
+        return { deps, reflectorRun };
+      };
+
+      it('keeps the observations when the reflector output hit the token limit', async () => {
+        const { deps, reflectorRun } = reflectionScenario({
+          consolidatedLog: 'Date: 2026-12-05\n- 🟢 10:00 cut off mid',
+          finishReason: 'length',
+        });
+        await new ContextRoller(deps).checkAndRotateOM('thread-1', 'persona-1', usage);
+
+        expect(reflectorRun).toHaveBeenCalledOnce();
+        expect(deps.memoryRepo.delete).not.toHaveBeenCalled();
+      });
+
+      it('keeps the observations when the reflector output is not an observation log', async () => {
+        const { deps, reflectorRun } = reflectionScenario({
+          consolidatedLog: 'Here is the consolidated log you asked for:\nDate: 2026-12-05',
+          finishReason: 'stop',
+        });
+        await new ContextRoller(deps).checkAndRotateOM('thread-1', 'persona-1', usage);
+
+        expect(reflectorRun).toHaveBeenCalledOnce();
+        expect(deps.memoryRepo.delete).not.toHaveBeenCalled();
+      });
+
+      it('replaces the observations with valid reflector output', async () => {
+        const { deps } = reflectionScenario({
+          consolidatedLog: '  Date: 2026-12-05\n- 🔴 10:00 consolidated',
+          finishReason: 'stop',
+        });
+        await new ContextRoller(deps).checkAndRotateOM('thread-1', 'persona-1', usage);
+
+        expect(deps.memoryRepo.delete).toHaveBeenCalledTimes(2);
+      });
     });
 
     it('reflector carries forward taskComplete onto the consolidated observation', async () => {
@@ -2242,7 +2376,7 @@ describe('ContextRoller image context (ADR-0002)', () => {
     // (rendered first in the allowance) gives way.
     expect(transcript).toContain('Image inventory:');
     expect(transcript).toContain('img img-sat-2 state=available');
-    expect(transcript.startsWith('[turn 1, user]: xxxx')).toBe(true);
+    expect(transcript).toMatch(/^\[turn 1, user, \d{4}-\d{2}-\d{2} \d{2}:\d{2}\]: xxxx/);
     const sectionStart = transcript.indexOf('\n\nImages (historical data');
     expect(sectionStart).toBeGreaterThan(-1);
     expect(transcript.length - sectionStart).toBeLessThan(2_500);
@@ -2297,6 +2431,6 @@ describe('ContextRoller image context (ADR-0002)', () => {
     expect(transcript.length).toBeLessThanOrEqual(100_000);
     expect(transcript).toContain('Image inventory:');
     expect(transcript).toContain('img img-om-sat state=available');
-    expect(transcript.startsWith('[turn 1, user]: xxxx')).toBe(true);
+    expect(transcript).toMatch(/^\[turn 1, user, \d{4}-\d{2}-\d{2} \d{2}:\d{2}\]: xxxx/);
   });
 });

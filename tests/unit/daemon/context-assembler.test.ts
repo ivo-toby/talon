@@ -214,6 +214,12 @@ describe('ContextAssembler', () => {
     expect(result.text).toContain('newest-obs-marker');
     // Budget exhausted after one more — oldest is excluded.
     expect(result.text).not.toContain('oldest-marker');
+
+    // A replay budget at the reflection threshold (40K) keeps the whole log.
+    const full = assembler.assemble('thread-1', 10, { observationReplayBudgetChars: 50_000 });
+    expect(full.text).toContain('newest-obs-marker');
+    expect(full.text).toContain('consolidated-marker');
+    expect(full.text).toContain('oldest-marker');
   });
 
   it('still surfaces consolidated history alongside newest rotation when they fit', () => {

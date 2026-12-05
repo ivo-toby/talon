@@ -24,7 +24,32 @@ export interface UnitOutcome {
   name: string;
   passed: boolean;
   reason?: string;
+  /** The message of the error that the script threw. */
+  error?: string;
+  /** Tool calls that failed or were denied, with their error code. */
+  failedCalls?: { name: string; errorCode: string }[];
+  /** For `result differs` and `writes differ`: the expected value, as cut JSON text. */
+  expected?: string;
+  /** For `result differs` and `writes differ`: the actual value, as cut JSON text. */
+  actual?: string;
 }
+
+/** Bound on each detail text of a unit outcome. Unit runs see only stub data. */
+const MAX_DETAIL_CHARS = 1_000;
+
+function cutText(text: string): string {
+  return text.length <= MAX_DETAIL_CHARS ? text : `${text.slice(0, MAX_DETAIL_CHARS)}…`;
+}
+
+function jsonText(value: unknown): string {
+  try {
+    return cutText(JSON.stringify(value) ?? 'undefined');
+  } catch {
+    return 'not JSON';
+  }
+}
+
+type UnitDetail = Omit<UnitOutcome, 'name' | 'passed'>;
 
 export interface DryRunOutcome {
   report: ScriptRunReport;
@@ -53,16 +78,34 @@ function sameJson(a: unknown, b: unknown): boolean {
   }
 }
 
-function compare(testCase: UnitCase, report: ScriptRunReport): string | undefined {
+function failedCalls(report: ScriptRunReport): UnitDetail {
+  const failed = report.calls
+    .filter((call) => call.outcome === 'failed' || call.outcome === 'denied')
+    .map((call) => ({ name: call.name, errorCode: call.errorCode ?? 'TOOL_FAILED' }));
+  return failed.length === 0 ? {} : { failedCalls: failed };
+}
+
+function compare(testCase: UnitCase, report: ScriptRunReport): UnitDetail | undefined {
   const expect = testCase.expect;
   if (expect.ok === false) {
-    return report.ok ? 'expected a failure' : undefined;
+    return report.ok
+      ? { reason: 'expected a failure', actual: jsonText(report.result) }
+      : undefined;
   }
   if (!report.ok) {
-    return `run failed: ${report.errorCode ?? 'SCRIPT_FAILED'}`;
+    return {
+      reason: `run failed: ${report.errorCode ?? 'SCRIPT_FAILED'}`,
+      ...(report.errorMessage !== undefined ? { error: cutText(report.errorMessage) } : {}),
+      ...failedCalls(report),
+    };
   }
   if (Object.hasOwn(expect, 'result') && !sameJson(expect.result, report.result)) {
-    return 'result differs';
+    return {
+      reason: 'result differs',
+      expected: jsonText(expect.result),
+      actual: jsonText(report.result),
+      ...failedCalls(report),
+    };
   }
   if (Object.hasOwn(expect, 'writes')) {
     const writes = report.calls
@@ -70,7 +113,12 @@ function compare(testCase: UnitCase, report: ScriptRunReport): string | undefine
       .sort((a, b) => a.seq - b.seq)
       .map((call) => ({ name: call.name, input: call.input }));
     if (!sameJson(expect.writes, writes)) {
-      return 'writes differ';
+      return {
+        reason: 'writes differ',
+        expected: jsonText(expect.writes),
+        actual: jsonText(writes),
+        ...failedCalls(report),
+      };
     }
   }
   return undefined;
@@ -106,11 +154,11 @@ export async function runUnitCases(
     if (run.isErr()) {
       return err(run.error);
     }
-    const reason = compare(testCase, run.value);
+    const detail = compare(testCase, run.value);
     outcomes.push(
-      reason === undefined
+      detail === undefined
         ? { name: testCase.name, passed: true }
-        : { name: testCase.name, passed: false, reason },
+        : { name: testCase.name, passed: false, ...detail },
     );
   }
   return ok(outcomes);
