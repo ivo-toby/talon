@@ -697,7 +697,8 @@ export function createScriptService(deps: ScriptServiceDeps): ScriptService {
     }
     const script = repo.findScript(personaId, scriptName);
     if (script.isErr()) return err(sandbox(script.error));
-    if (!script.value) return err(new ScriptError('INVALID_ARGUMENT', 'no approved script with this name'));
+    if (!script.value)
+      return err(new ScriptError('INVALID_ARGUMENT', 'no approved script with this name'));
     const saved = repo.setPinned(script.value.id, pinned ? now() : null);
     if (saved.isErr()) return err(sandbox(saved.error));
     return ok({ pinned, pinnedCount: pinned ? count + 1 : count - 1 });
@@ -819,7 +820,7 @@ export function createScriptService(deps: ScriptServiceDeps): ScriptService {
 
     const classes = await describeTools(input.personaId, version);
     if (classes.isErr()) return err(classes.error);
-    const summaryOf = (code: string): Result<string, ScriptError> =>
+    const summaryOf = (code: string): Result<string[], ScriptError> =>
       buildApprovalSummary({
         name: version.manifest.name,
         version: version.version,
@@ -829,6 +830,7 @@ export function createScriptService(deps: ScriptServiceDeps): ScriptService {
         report,
         code,
         ttlMinutes: config.approvalTtlMinutes,
+        maxChars: 3500,
       });
     // A code always has 8 characters, so a probe with 8 characters has the final length.
     if (summaryOf('0'.repeat(CODE_CHARS)).isErr()) {
@@ -850,9 +852,13 @@ export function createScriptService(deps: ScriptServiceDeps): ScriptService {
     const summary = summaryOf(requested.value.code);
     let sent: Result<void, ScriptError>;
     try {
-      sent = summary.isErr()
-        ? err(summary.error)
-        : await deps.send(chat.channelName, chat.externalThreadId, summary.value);
+      sent = summary.isErr() ? err(summary.error) : ok(undefined);
+      if (summary.isOk()) {
+        for (const message of summary.value) {
+          sent = await deps.send(chat.channelName, chat.externalThreadId, message);
+          if (sent.isErr()) break;
+        }
+      }
     } catch {
       sent = err(new ScriptError('TOOL_FAILED', 'send threw'));
     }
@@ -1778,7 +1784,11 @@ export function createScriptService(deps: ScriptServiceDeps): ScriptService {
       }
     },
 
-    setPinned(personaId, scriptName, pinned): Result<{ pinned: boolean; pinnedCount: number }, ScriptError> {
+    setPinned(
+      personaId,
+      scriptName,
+      pinned,
+    ): Result<{ pinned: boolean; pinnedCount: number }, ScriptError> {
       try {
         return setPinnedImpl(personaId, scriptName, pinned);
       } catch (error) {

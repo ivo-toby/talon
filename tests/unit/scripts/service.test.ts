@@ -18,6 +18,7 @@ import type { ScriptFile } from '../../../src/scripts/store.js';
 import { ScriptError } from '../../../src/scripts/types.js';
 import type { RunProvider, ToolClass } from '../../../src/scripts/types.js';
 import { createTestDb } from '../core/database/repositories/helpers.js';
+import { SPEC } from './fixtures/spec.js';
 
 const TEST_APPROVAL_KEY = Buffer.alloc(32, 7);
 
@@ -53,18 +54,6 @@ function play(
     return new Promise(() => {});
   });
 }
-
-const SPEC = [
-  'Wat: meldt mails die actie van mij vragen (antwoorden, betalen, beslissen, bevestigen).',
-  'Waar: Gmail en ivo@toby.nu (inbox). Melding in deze chat.',
-  'Wanneer: elke ochtend om 8:00, en als ik erom vraag.',
-  'Wat niet: geen spam, geen kpnmail, markeert niets als gelezen, beantwoordt niets.',
-  'Stappen:',
-  '1. Haal de mails van de laatste 24 uur op.',
-  '2. Laat het beslismodel per mail oordelen: vraagt dit actie?',
-  '3. Toon twijfelgevallen apart.',
-  '4. Niets gevonden? Dan stuur ik niets.',
-].join('\n');
 
 function files(
   opts: {
@@ -534,9 +523,9 @@ describe('approval', () => {
     expect(s.providers.at(-1)!.close).toHaveBeenCalledTimes(1);
   });
 
-  it('refuses a dry run whose writes do not fit, keeps tested and sends nothing', async () => {
+  it('sends a dry run whose writes do not fit in one message as several messages, in order', async () => {
     const s = setup();
-    // Each line fits (about 550 characters), but ten of them do not fit in one message.
+    // Each line fits (about 550 characters), but ten of them do not fit in one message of 3500.
     const big = Object.fromEntries(['a', 'b', 'c', 'd', 'e'].map((k) => [k, 'x'.repeat(100)]));
     let phase = 0;
     s.backend.setExecStreamHandler((c) => {
@@ -561,11 +550,17 @@ describe('approval', () => {
       personaId: 'p1',
       versionId: v.versionId,
     });
-    expect(r._unsafeUnwrapErr().scriptCode).toBe('RESULT_TOO_LARGE');
-    expect(r._unsafeUnwrapErr().message).toContain('do not fit in the approval message');
-    expect(s.stateOf(v.versionId)).toBe('tested');
-    expect(s.sent).toHaveLength(0);
-    expect(s.db.prepare(`SELECT COUNT(*) AS n FROM script_approvals`).get()).toEqual({ n: 0 });
+    expect(r.isOk()).toBe(true);
+    expect(s.sent.length).toBeGreaterThan(1);
+    expect(s.sent.filter((m) => m.body.includes('/approve ')).map((m) => m.body)).toHaveLength(1);
+    expect(s.sent[s.sent.length - 1]!.body).toContain('/approve ');
+    expect(
+      s.sent
+        .map((m) => m.body)
+        .join('\n')
+        .match(/mail\.send/g)?.length,
+    ).toBeGreaterThanOrEqual(10);
+    expect(s.stateOf(v.versionId)).toBe('awaiting-approval');
   });
 
   it('cancels a valid code sent as a command in a chat with no open approval', async () => {
@@ -1801,9 +1796,12 @@ describe('search and pins', () => {
     expect(all).toEqual([
       { name: 'mail-intake', description: 'Reads mail and sends a reply.', pinned: false },
     ]);
-    expect(s.service.search('p1', 'reply')._unsafeUnwrap().map((x) => x.name)).toEqual([
-      'mail-intake',
-    ]);
+    expect(
+      s.service
+        .search('p1', 'reply')
+        ._unsafeUnwrap()
+        .map((x) => x.name),
+    ).toEqual(['mail-intake']);
     expect(s.service.search('p1', 'agenda')._unsafeUnwrap()).toEqual([]);
     expect(s.service.search('p2')._unsafeUnwrap()).toEqual([]);
   });
@@ -1844,7 +1842,9 @@ describe('search and pins', () => {
     for (let i = 0; i < 10; i++) {
       const name = `other-${i}`;
       s.db
-        .prepare(`INSERT INTO scripts (id, persona_id, name, created_at, pinned_at) VALUES (?, 'p1', ?, 0, 1)`)
+        .prepare(
+          `INSERT INTO scripts (id, persona_id, name, created_at, pinned_at) VALUES (?, 'p1', ?, 0, 1)`,
+        )
         .run(`sid-${i}`, name);
       s.db
         .prepare(
