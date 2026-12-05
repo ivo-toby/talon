@@ -15,11 +15,17 @@ import type { InboundEvent } from '../channels/channel-types.js';
 import type { ScriptsConfig } from '../core/config/config-schema.js';
 import type {
   ScriptRepository,
+  ScriptRow,
   ScriptVersionRow,
 } from '../core/database/repositories/script-repository.js';
 import { createLogger } from '../core/logging/index.js';
 import { ExecutionBrokerError, type ExecutionBroker } from '../execution-broker/index.js';
-import type { ApprovalService, CancelOutcome, Decision } from './approval.js';
+import {
+  parseCodeCommand,
+  type ApprovalService,
+  type CancelOutcome,
+  type Decision,
+} from './approval.js';
 import { SCRIPT_NETWORK_PROFILE, SCRIPT_PROFILE, SCRIPT_WORKSPACE } from './config.js';
 import type { ResolvedCapabilities } from '../personas/persona-types.js';
 import { runScript } from './runner.js';
@@ -33,7 +39,8 @@ import {
 import { scriptRunAccess } from './run-policy.js';
 import type { ScriptStore, ScriptFile, StoredVersion } from './store.js';
 import { resolveRunInput } from './run-input.js';
-import { rulesFor } from './chat-format.js';
+import { chunkBlocks, rulesFor } from './chat-format.js';
+import { unifiedDiff } from './line-diff.js';
 import { buildApprovalSummary, clean } from './summary.js';
 import {
   runDryRun,
@@ -121,8 +128,8 @@ export interface ScriptService {
    * never throws.
    */
   matchesInbound(event: InboundEvent): boolean;
-  /** An object means the event is consumed. Never rejects. */
-  handleInbound(event: InboundEvent): Promise<{ reply?: string } | undefined>;
+  /** An object means the event is consumed. `replies` are sent in order, after `reply`. Never rejects. */
+  handleInbound(event: InboundEvent): Promise<{ reply?: string; replies?: string[] } | undefined>;
   runScheduled(input: {
     personaId: string;
     threadId: string;
@@ -1232,7 +1239,201 @@ export function createScriptService(deps: ScriptServiceDeps): ScriptService {
     return isBlocked ? {} : { reply };
   }
 
-  function handleInboundImpl(event: InboundEvent): { reply?: string } | undefined {
+  /** The text of a `/code` command, or `undefined` when the event is none. */
+  function codeCommandOf(event: InboundEvent): ReturnType<typeof parseCodeCommand> {
+    return typeof event.content === 'string' ? parseCodeCommand(event.content) : undefined;
+  }
+
+  function inChat(event: InboundEvent, threadId: string | null): boolean {
+    if (threadId === null) return false;
+    try {
+      const chat = deps.resolveChat(threadId);
+      return (
+        chat !== undefined &&
+        chat.channelName === event.channelName &&
+        chat.externalThreadId === event.externalThreadId
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  function loadFiles(
+    versionId: string,
+  ): { stored: StoredVersion; files: ScriptFile[] } | undefined {
+    try {
+      const stored = store.load(versionId);
+      if (stored.isErr()) return undefined;
+      const files = store.readFiles(stored.value);
+      return files.isOk() ? { stored: stored.value, files: files.value } : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  function fileRank(path: string): number {
+    const fixed = ['spec.md', 'manifest.json', 'script.ts', 'tests.json'].indexOf(path);
+    if (fixed >= 0) return fixed;
+    return path.startsWith('prompts/') ? 4 : 5;
+  }
+
+  function orderedFiles(files: ScriptFile[]): ScriptFile[] {
+    return [...files].sort(
+      (a, b) =>
+        fileRank(a.path) - fileRank(b.path) || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0),
+    );
+  }
+
+  /** The version that `/code` without a name means: the only open version approval of the chat. */
+  function onlyOpenVersion(event: InboundEvent): ScriptVersionRow | undefined {
+    const listed = repo.listOpenApprovals(now());
+    if (listed.isErr()) return undefined;
+    const ids = new Set(
+      listed.value
+        .filter(
+          (a) =>
+            a.purpose === 'version' &&
+            a.channel_name === event.channelName &&
+            a.external_thread_id === event.externalThreadId,
+        )
+        .map((a) => a.version_id),
+    );
+    if (ids.size !== 1) return undefined;
+    const row = repo.getVersion([...ids][0]);
+    return row.isOk() && row.value ? row.value : undefined;
+  }
+
+  /**
+   * The newest loadable version of a script with this name that was made in
+   * this chat. Versions of other chats are never shown, also not of the same script.
+   */
+  function newestInChat(
+    event: InboundEvent,
+    name: string,
+  ): { script: ScriptRow; row: ScriptVersionRow } | undefined {
+    const scripts = repo.findScriptsByName(name);
+    if (scripts.isErr()) return undefined;
+    let best: { script: ScriptRow; row: ScriptVersionRow } | undefined;
+    for (const script of scripts.value) {
+      const versions = repo.listVersions(script.id);
+      if (versions.isErr()) continue;
+      const mine = versions.value
+        .filter((v) => inChat(event, v.thread_id))
+        .sort((a, b) => b.version - a.version);
+      const row = mine.find((v) => loadFiles(v.id) !== undefined);
+      if (!row) continue;
+      if (
+        !best ||
+        row.version > best.row.version ||
+        (row.version === best.row.version && row.created_at > best.row.created_at)
+      ) {
+        best = { script, row };
+      }
+    }
+    return best;
+  }
+
+  const CODE_NO_SCRIPT = 'No script with this name was made in this chat.';
+  const CODE_NAME_NEEDED = 'Name the script: /code <name>';
+  const CODE_TOO_LARGE = 'Too large for the chat: use talonctl script show';
+  /** One message is kept for the footer or the truncation line. */
+  const CODE_MAX_MESSAGES = 12;
+
+  function codeCommand(
+    event: InboundEvent,
+    parsed: { name?: string; full: boolean; invalid?: true },
+  ): { reply?: string; replies?: string[] } {
+    let target: { script: ScriptRow; row: ScriptVersionRow } | undefined;
+    let reply: string | undefined;
+    if (parsed.invalid) {
+      reply = CODE_NO_SCRIPT;
+    } else if (parsed.name === undefined) {
+      const row = onlyOpenVersion(event);
+      const script = row ? repo.getScript(row.script_id) : undefined;
+      if (row && script && script.isOk() && script.value) {
+        target = { script: script.value, row };
+      } else {
+        reply = CODE_NAME_NEEDED;
+      }
+    } else {
+      target = newestInChat(event, parsed.name);
+      if (!target) reply = CODE_NO_SCRIPT;
+    }
+    const loaded = target ? loadFiles(target.row.id) : undefined;
+    if (target && !loaded) reply = CODE_NO_SCRIPT;
+
+    audit({
+      action: 'script.code_view',
+      personaId: target?.script.persona_id ?? '',
+      threadId: target?.row.thread_id ?? '',
+      runId: randomUUID(),
+      details: {
+        script: target?.script.name ?? parsed.name ?? null,
+        version: target?.row.version ?? null,
+        full: parsed.full,
+      },
+    });
+    if (!target || !loaded) return { reply: reply ?? CODE_NO_SCRIPT };
+
+    const name = target.script.name;
+    let channelType: string | undefined;
+    try {
+      channelType = deps.channelTypeOf(event.channelName);
+    } catch {
+      channelType = undefined;
+    }
+    const rules = rulesFor(channelType);
+    const fence = (header: string, body: string): string => rules.codeBlock(header, body);
+
+    let baseline: { stored: StoredVersion; files: ScriptFile[] } | undefined;
+    if (!parsed.full) {
+      const found = baselineVersion(target.row.script_id, target.row.version);
+      // A baseline made in another chat is not shown, not even as removed lines.
+      if (found && inChat(event, found.threadId)) baseline = loadFiles(found.versionId);
+    }
+
+    const blocks: string[] = [];
+    let leadIn: string | undefined;
+    if (baseline === undefined) {
+      for (const f of orderedFiles(loaded.files)) blocks.push(`${f.path}\n${f.content}`);
+    } else {
+      const before = new Map(baseline.files.map((f) => [f.path, f.content]));
+      const after = new Map(loaded.files.map((f) => [f.path, f.content]));
+      const paths = orderedFiles(
+        [...new Set([...before.keys(), ...after.keys()])].map((path) => ({ path, content: '' })),
+      )
+        .map((f) => f.path)
+        .filter((path) => !path.startsWith('fixtures/'));
+      const listing: string[] = [];
+      for (const path of paths) {
+        if (!before.has(path)) listing.push(`new file: ${path}`);
+        if (!after.has(path)) listing.push(`removed file: ${path}`);
+      }
+      if (listing.length > 0) blocks.push(`changes\n${listing.join('\n')}`);
+      for (const path of paths) {
+        const diff = unifiedDiff(path, before.get(path), after.get(path));
+        if (diff !== '') blocks.push(`${path}\n${diff}`);
+      }
+      if (blocks.length === 0) leadIn = `No changes against v${baseline.stored.version}.`;
+    }
+
+    const chunked = chunkBlocks(blocks, rules.maxChars, CODE_MAX_MESSAGES - 1, fence);
+    const replies: string[] = [];
+    if (leadIn !== undefined) replies.push(leadIn);
+    replies.push(...chunked.messages.slice(0, CODE_MAX_MESSAGES - 1));
+    if (chunked.truncated) {
+      replies.push(CODE_TOO_LARGE);
+    } else if (baseline !== undefined) {
+      replies.push(`Full code: /code ${name} full`);
+    }
+    return { replies: replies.slice(0, CODE_MAX_MESSAGES) };
+  }
+
+  function handleInboundImpl(
+    event: InboundEvent,
+  ): { reply?: string; replies?: string[] } | undefined {
+    const code = codeCommandOf(event);
+    if (code !== undefined) return codeCommand(event, code);
     switch (approval.classify(event)) {
       case 'command':
         return decideCommand(event);
@@ -1772,13 +1973,13 @@ export function createScriptService(deps: ScriptServiceDeps): ScriptService {
 
     matchesInbound(event): boolean {
       try {
-        return approval.classify(event) !== 'none';
+        return codeCommandOf(event) !== undefined || approval.classify(event) !== 'none';
       } catch {
         return false;
       }
     },
 
-    handleInbound(event): Promise<{ reply?: string } | undefined> {
+    handleInbound(event): Promise<{ reply?: string; replies?: string[] } | undefined> {
       try {
         return Promise.resolve(handleInboundImpl(event));
       } catch (error) {

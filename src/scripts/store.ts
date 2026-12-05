@@ -70,8 +70,11 @@ const PATH_PATTERN =
 const REQUIRED_FILES = ['script.ts', 'manifest.json', 'tests.json', 'spec.md'] as const;
 const ID_PATTERN = /^[A-Za-z0-9-]{1,64}$/;
 
+/** The name rule of a manifest. */
+export const SCRIPT_NAME_PATTERN = /^[a-z][a-z0-9-]{1,48}$/;
+
 const manifestSchema = z.strictObject({
-  name: z.string().regex(/^[a-z][a-z0-9-]{1,48}$/),
+  name: z.string().regex(SCRIPT_NAME_PATTERN),
   description: z.string().min(1).max(500),
   tools: z
     .array(

@@ -12,6 +12,7 @@ import type { ScriptRepository } from '../core/database/repositories/script-repo
 import type { Logger } from 'pino';
 import { createLogger } from '../core/logging/index.js';
 import { ScriptError } from './types.js';
+import { SCRIPT_NAME_PATTERN } from './store.js';
 
 /** What an approval decides: one script version, one run or one schedule change. */
 export type ApprovalPurpose = 'version' | 'run' | 'schedule';
@@ -129,6 +130,36 @@ interface OpenCode {
   versionId: string;
   purpose: ApprovalPurpose;
   expiresAt: number;
+}
+
+const CODE_START_RE = /^\/code(?=$|[\s@])/i;
+const CODE_HEAD_RE = /^\/code(?:@[A-Za-z0-9_]{1,64})?(?=$|\s)/i;
+
+/**
+ * Parses `/code`, `/code@bot`, `/code <name>` and `/code <name> full`.
+ * `undefined`: not a `/code` command (`/codex` and `/code123` are not).
+ * `invalid`: it starts as a `/code` command but is malformed or has a bad
+ * name. Such a message is still claimed, so it never reaches the agent.
+ * It never takes an approval code.
+ */
+export function parseCodeCommand(
+  text: string,
+): { name?: string; full: boolean; invalid?: true } | undefined {
+  const trimmed = text.trim();
+  if (!CODE_START_RE.test(trimmed)) return undefined;
+  const head = CODE_HEAD_RE.exec(trimmed);
+  if (!head) return { full: false, invalid: true };
+  const words = trimmed
+    .slice(head[0].length)
+    .split(/\s+/)
+    .filter((w) => w !== '');
+  if (words.length === 0) return { full: false };
+  if (words.length > 2 || !SCRIPT_NAME_PATTERN.test(words[0]))
+    return { full: false, invalid: true };
+  if (words.length === 2) {
+    return words[1] === 'full' ? { name: words[0], full: true } : { full: false, invalid: true };
+  }
+  return { name: words[0], full: false };
 }
 
 /** A letter or digit of ASCII. */
