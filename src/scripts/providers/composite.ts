@@ -7,6 +7,7 @@ type Part = ToolProvider & Partial<ToolLister>;
 const HOST_PREFIX = 'talon.';
 const MODEL_PREFIX = 'model.';
 const JUDGE_NAME = 'model.judge';
+const DECIDE_NAME = 'model.decide';
 
 function toError(value: unknown): Error {
   return value instanceof Error ? value : new Error('non-error value thrown');
@@ -15,12 +16,14 @@ function toError(value: unknown): Error {
 /**
  * Routes a script tool name to one provider. Names come from untrusted code,
  * so routing is by exact prefix and name:
- * `talon.*` -> host, `model.judge` -> judge, other `model.*` -> nobody,
+ * `talon.*` -> host, `model.judge` -> judge, `model.decide` -> decide,
+ * other `model.*` -> nobody,
  * everything else -> mcp.
  */
 export function createCompositeProvider(parts: {
   host: Part;
   judge?: Part;
+  decide?: Part;
   mcp?: RunProvider;
 }): RunProvider {
   let closed = false;
@@ -29,6 +32,7 @@ export function createCompositeProvider(parts: {
   const route = (name: string): Part | undefined => {
     if (name.startsWith(HOST_PREFIX)) return parts.host;
     if (name === JUDGE_NAME) return parts.judge;
+    if (name === DECIDE_NAME) return parts.decide;
     if (name.startsWith(MODEL_PREFIX)) return undefined;
     return parts.mcp;
   };
@@ -45,7 +49,7 @@ export function createCompositeProvider(parts: {
   const list = (): ScriptToolInfo[] => {
     if (closed) return [];
     const out: ScriptToolInfo[] = [];
-    for (const part of [parts.host, parts.judge, parts.mcp]) {
+    for (const part of [parts.host, parts.judge, parts.decide, parts.mcp]) {
       try {
         out.push(...(part?.list?.() ?? []));
       } catch {

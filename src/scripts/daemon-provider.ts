@@ -4,7 +4,9 @@
  * A run gets only what its approved manifest names (`allServers` is for tool
  * listing only, which calls nothing): the host tools always, the
  * MCP servers whose tools the manifest lists, and `model.judge` if the manifest
- * lists it and the persona runs on an `openai-compatible` provider. A server
+ * lists it and the persona runs on an `openai-compatible` provider, and
+ * `model.decide` if the manifest lists it and the decision model is configured
+ * (`TYPESAFE_API_KEY` and `TYPESAFE_BASE_URL`). A server
  * that the manifest does not name is never connected, so a run cannot start a
  * server process or refresh a login token that the user did not approve.
  */
@@ -27,6 +29,12 @@ import {
   createOpenAiCompatibleJudgeModel,
   type JudgeModel,
 } from './providers/judge.js';
+import {
+  createDecideProvider,
+  decisionModelFromEnv,
+  DECIDE_NAME,
+  type DecisionModelConfig,
+} from './providers/decide.js';
 import { createMcpProvider } from './providers/mcp.js';
 import {
   ScriptError,
@@ -56,6 +64,9 @@ export interface DaemonProviderDeps {
   /** Test seams. */
   createMcp?: typeof createMcpProvider;
   createJudgeModel?: typeof createOpenAiCompatibleJudgeModel;
+  /** Read at each run. Default: the `TYPESAFE_*` environment variables. */
+  decisionModel?: () => DecisionModelConfig | undefined;
+  createDecide?: typeof createDecideProvider;
 }
 
 export type ProviderFactory = (
@@ -131,6 +142,9 @@ function judgeModelFor(
 export function createDaemonProviderFactory(deps: DaemonProviderDeps): ProviderFactory {
   const createMcp = deps.createMcp ?? createMcpProvider;
   const createJudgeModel = deps.createJudgeModel ?? createOpenAiCompatibleJudgeModel;
+  const decisionModel =
+    deps.decisionModel ?? ((): DecisionModelConfig | undefined => decisionModelFromEnv());
+  const createDecide = deps.createDecide ?? createDecideProvider;
   const failed = (detail: string, cause?: unknown): ScriptError =>
     new ScriptError('TOOL_FAILED', detail, cause instanceof Error ? cause : undefined);
 
@@ -151,6 +165,17 @@ export function createDaemonProviderFactory(deps: DaemonProviderDeps): ProviderF
           judge = createJudgeProvider({
             model,
             context,
+            timeoutMs: config.scripts.judgeTimeoutMs,
+          });
+        }
+      }
+
+      let decide: (ToolProvider & ToolLister) | undefined;
+      if (allServers || manifest.tools.includes(DECIDE_NAME)) {
+        const decisionConfig = decisionModel();
+        if (decisionConfig) {
+          decide = createDecide({
+            config: decisionConfig,
             timeoutMs: config.scripts.judgeTimeoutMs,
           });
         }
@@ -191,7 +216,7 @@ export function createDaemonProviderFactory(deps: DaemonProviderDeps): ProviderF
         }
       }
 
-      return ok(createCompositeProvider({ host, judge, mcp }));
+      return ok(createCompositeProvider({ host, judge, decide, mcp }));
     } catch (cause) {
       // The cause can name a server or a login problem. It travels in `cause` only.
       deps.logger.error(

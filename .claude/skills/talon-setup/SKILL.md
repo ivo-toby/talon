@@ -388,7 +388,8 @@ Ask: **"Do you want agents to write scripts for fixed routines?"** If yes:
      image: node@sha256:<64 hex>
    ```
 4. Give the persona `script.manage:own` and `script.run:*` (see the capabilities above), and keep `nativeTools: false` for it.
-5. Restart the daemon. The `scripts` section is fixed for the life of the process.
+5. Optional: ask **"Do you want scripts to use a decision model for yes/no and ranking judgments?"** If yes, add `TYPESAFE_API_KEY` and `TYPESAFE_BASE_URL` (`https://api.typesafe.ai`, or the URL of an Ollaya server) to `.env`, and optionally `TYPESAFE_MODEL`. Without both variables, the `model.decide` script tool is off. Tell the user that with the hosted API the script data goes to TypeSafe.
+6. Restart the daemon. The `scripts` section is fixed for the life of the process.
 
 The agent finds approved scripts with `script_manage` action `search` and pins the ones it uses often, so they are listed in its system prompt (at most 10). The agent then writes a script with `script_manage`, Talon tests it and sends an approval message with a code, and the user answers `/approve <code>` in the chat. Tell the user to read the planned writes in that message: they come from a dry run on real data, and they show whether the script read the tool results correctly.
 

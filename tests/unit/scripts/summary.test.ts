@@ -257,15 +257,16 @@ describe('buildApprovalSummary', () => {
   it('lists the write tools of the manifest, and an unknown tool counts as write', () => {
     const text = build(report([]), {
       manifest: {
-        tools: ['mail.read', 'mail.send', 'odd.tool', 'model.judge'],
+        tools: ['mail.read', 'mail.send', 'odd.tool', 'model.judge', 'model.decide'],
         channels: [],
         dryRunInput: null,
       },
-      toolClass: (name) => (name === 'model.judge' ? 'model' : CLASSES[name]),
+      toolClass: (name) => (name.startsWith('model.') ? 'model' : CLASSES[name]),
     });
     const lines = text.split('\n');
     expect(lines[2]).toBe('May write with: mail.send, odd.tool');
     expect(lines).toContain('May use the model: yes');
+    expect(lines).toContain('May send data to the decision model: yes');
     expect(text.indexOf('May write with:')).toBeLessThan(text.indexOf('Dry run on real data:'));
     expect(text.indexOf('About:')).toBeLessThan(text.indexOf('May write with:'));
   });
@@ -284,6 +285,7 @@ describe('buildApprovalSummary', () => {
     });
     expect(text).toContain('May write with: nothing');
     expect(text).not.toContain('May use the model');
+    expect(text).not.toContain('decision model');
     expect(text).not.toContain('Channels:');
   });
 

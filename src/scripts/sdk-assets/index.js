@@ -197,6 +197,32 @@ export const model = Object.freeze({
 });
 
 /**
+ * Typed judgments from the decision model (jevais). List `model.decide` in the
+ * manifest tools. Questions are literal English; keep dates, counts and math in code.
+ */
+export const decide = Object.freeze({
+  /** @returns {Promise<boolean>} true when P(yes) >= threshold (default 0.85). */
+  ifjev: (question, state, threshold) =>
+    call('model.decide', { op: 'ifjev', question, state, threshold }),
+  /** @returns {Promise<unknown>} the first matching item, or null. */
+  findMeaning: (items, question, threshold) =>
+    call('model.decide', { op: 'findMeaning', items, question, threshold }),
+  /** @returns {Promise<{ yes: unknown[], no: unknown[], uncertain: unknown[] }>} */
+  partitionMeaning: (items, question, threshold) =>
+    call('model.decide', { op: 'partitionMeaning', items, question, threshold }),
+  /** @returns {Promise<unknown[]>} the items, highest level first. */
+  rankMeaning: (items, levels) => call('model.decide', { op: 'rankMeaning', items, levels }),
+  /** @returns {Promise<boolean>} */
+  changedMeaning: (before, after, question, threshold) =>
+    call('model.decide', { op: 'changedMeaning', before, after, question, threshold }),
+  /** @returns {Promise<number>} P(yes) in [0, 1]. */
+  askNoul: (question, state) => call('model.decide', { op: 'askNoul', question, state }),
+  /** @returns {Promise<{ score: number, confidence: number, probabilities: Record<string, number> }>} */
+  askScore: (question, levels, state) =>
+    call('model.decide', { op: 'askScore', question, levels, state }),
+});
+
+/**
  * Internal, used by run.js only. Not part of the public API.
  * @returns {Promise<{ input: unknown }>}
  */

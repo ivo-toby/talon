@@ -23,6 +23,7 @@ const BLANK_RUN = new RegExp(
 );
 const CHANNEL_SEND = 'talon.channel_send';
 const JUDGE = 'model.judge';
+const DECIDE = 'model.decide';
 
 /*
  * Nothing that the user approves is hidden or cut so that it changes meaning.
@@ -277,6 +278,9 @@ export function buildApprovalSummary(input: ApprovalSummaryInput): Result<string
   ];
   if (manifest.tools.includes(JUDGE)) {
     head.push('May use the model: yes');
+  }
+  if (manifest.tools.includes(DECIDE)) {
+    head.push('May send data to the decision model: yes');
   }
   if (manifest.network === true) {
     head.push('Internet access: yes (live runs only; the dry run had none)');

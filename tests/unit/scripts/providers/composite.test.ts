@@ -46,6 +46,19 @@ describe('createCompositeProvider routing', () => {
     expect(host.call).not.toHaveBeenCalled();
   });
 
+  it('routes the exact name model.decide to decide only', async () => {
+    const judge = fakePart(['model.decide']);
+    const decide = fakePart(['model.decide']);
+    const mcp = fakeMcp(['model.decide']);
+    const p = createCompositeProvider({ host: fakePart([]), judge, decide, mcp });
+    expect((await p.call('model.decide', {}, live)).isOk()).toBe(true);
+    expect(decide.call).toHaveBeenCalledTimes(1);
+    expect(judge.call).not.toHaveBeenCalled();
+    expect(mcp.call).not.toHaveBeenCalled();
+    const none = createCompositeProvider({ host: fakePart([]), judge, mcp });
+    expect(none.describe('model.decide')).toBeUndefined();
+  });
+
   it('never falls other model.* names through to mcp', async () => {
     const mcp = fakeMcp(['model.other']);
     const judge = fakePart(['model.other']);

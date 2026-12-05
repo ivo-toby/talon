@@ -27,6 +27,7 @@ function setup(
     servers?: Array<{ name: string; config: Record<string, unknown> }>;
     persona?: boolean;
     model?: string;
+    decision?: { apiKey: string; baseUrl: string; model: string };
   } = {},
 ) {
   const mcpProvider: RunProvider = {
@@ -87,6 +88,7 @@ function setup(
     logger: pino({ level: 'silent' }),
     createMcp,
     createJudgeModel,
+    decisionModel: () => over.decision,
   } as unknown as DaemonProviderDeps;
   return {
     factory: createDaemonProviderFactory(deps),
@@ -98,6 +100,32 @@ function setup(
 }
 
 describe('createDaemonProviderFactory', () => {
+  const decision = { apiKey: 'tk', baseUrl: 'https://jev.test', model: 'jev-latest' };
+
+  it('offers model.decide when the manifest lists it and the decision model is configured', async () => {
+    const { factory } = setup({ decision });
+    const provider = (await factory(context, manifest(['model.decide'])))._unsafeUnwrap();
+    expect(provider.describe('model.decide')).toEqual({ toolClass: 'model' });
+  });
+
+  it('does not offer model.decide without a configured decision model', async () => {
+    const { factory } = setup();
+    const provider = (await factory(context, manifest(['model.decide'])))._unsafeUnwrap();
+    expect(provider.describe('model.decide')).toBeUndefined();
+    const call = await provider.call(
+      'model.decide',
+      { op: 'askNoul' },
+      new AbortController().signal,
+    );
+    expect(call._unsafeUnwrapErr().scriptCode).toBe('UNKNOWN_TOOL');
+  });
+
+  it('does not offer model.decide when the manifest does not list it', async () => {
+    const { factory } = setup({ decision });
+    const provider = (await factory(context, manifest(['talon.memory_read'])))._unsafeUnwrap();
+    expect(provider.describe('model.decide')).toBeUndefined();
+  });
+
   it('fails with a fixed message when the persona is not loaded', async () => {
     const { factory } = setup({ persona: false });
     const result = await factory(context, manifest(['talon.memory_read']));

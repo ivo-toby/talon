@@ -3509,9 +3509,24 @@ The manifest lists the tools of the script. A tool that is not in the approved m
 | `talon.channel_list` | read | |
 | `talon.channel_send` | write | The channel must be in `channels` of the manifest |
 | `model.judge` | model | One model request with no tools. Only for a persona on an `openai-compatible` provider |
+| `model.decide` | model | Typed judgments from a decision model through [jevais](https://www.npmjs.com/package/jevais). Only when `TYPESAFE_API_KEY` and `TYPESAFE_BASE_URL` are set |
 | `<server>.<tool>` | read or write | A tool of an MCP server of the persona |
 
 The memory tools use the memory of the thread that saved the script, in the dry run and in each scheduled run.
+
+#### Decision model
+
+`model.decide` gives a script typed judgments: a yes/no probability, a split of items into yes, no and uncertain, or a ranking on 2 to 10 levels. Talon calls a System One decision model, such as TypeSafe Jev or an [Ollaya](https://ollaya.dev/) server, with the `jevais` library. The daemon makes the request, so the script needs no network and never sees the API key.
+
+The tool exists only when both environment variables are set, for example in `.env`:
+
+```bash
+TYPESAFE_API_KEY=<key>
+TYPESAFE_BASE_URL=https://api.typesafe.ai   # or the URL of an Ollaya server
+TYPESAFE_MODEL=jev-latest                   # optional, default jev-latest
+```
+
+If one of the two is missing, `model.decide` is not offered: `script_manage tools` does not list it, and a script that calls it fails with `UNKNOWN_TOOL`. The script SDK exposes it as `decide.ifjev`, `decide.findMeaning`, `decide.partitionMeaning`, `decide.rankMeaning`, `decide.changedMeaning`, `decide.askNoul` and `decide.askScore`. A call takes at most 100 items and 50,000 characters of data. Each request has a 20 second timeout and one retry, and the whole call ends at `scripts.judgeTimeoutMs`. A failure of the decision model is a `TOOL_FAILED` error, never a `false` answer. `model.decide` runs for real in the dry run, and the approval message says `May send data to the decision model: yes`. With the hosted TypeSafe API, the data of the script goes to TypeSafe.
 
 A persona capability check applies to each host tool call, the same as for an agent run. A tool that needs `requireApproval` is refused.
 

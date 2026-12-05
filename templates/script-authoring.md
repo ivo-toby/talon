@@ -46,14 +46,15 @@ Import from `talon`. Tool names are `<server>.<tool>`.
 - `memory.read(key, namespace?)`, `memory.list(namespace?)`, `memory.write(key, value, namespace?)`, `memory.delete(key, namespace?)`. They use `talon.memory_read`, `talon.memory_list`, `talon.memory_write` and `talon.memory_delete`. List the names you use in `tools`.
 - `notify(channelId, content, externalChatId?)` sends a message. It uses `talon.channel_send`, which you must list in `tools`. If it is missing, the call fails with `NOT_IN_MANIFEST`. `channelId` must be in `channels`. Content is 1 to 4000 characters.
 - `model.judge({ prompt: "triage", input, schema })` asks a model. `prompt` is a file name in `prompts/` without `.md`. `schema` has `type: "object"`, at most 16384 characters, and the same keyword rules as `inputSchema`. `input` is at most 200000 characters. List `model.judge` in `tools`.
+- `decide.ifjev(question, state, threshold?)` asks a decision model for a typed judgment; also `findMeaning`, `partitionMeaning`, `rankMeaning`, `changedMeaning`, `askNoul` and `askScore`. Only if `tools` lists `model.decide`: list it in your `tools` too, and see its input schema there. Write literal English questions. Do dates, counts and math in code.
 - A failed call throws `TalonToolError` with a `code`.
 
 ## Results of server tools
 An MCP tool (not `talon.` or `model.`) returns its structured content as an object, or else `{ content: [{ type: "text", text }] }`: `JSON.parse` the text if it is JSON. Never guess fields; write stubs in the same shape. A write returns `{ dryRun: true }` in the dry run.
 
 ## Modes
-- Unit: runs each case of `tests.json`. No real tool runs. Each `stubs` key is a tool name. Its value is a list of answers, used in order. Every call needs a stub, also a write tool such as `talon.channel_send` and `model.judge`. A call without a stub fails with `NO_STUB`. `expect` can hold `ok`, `result` and `writes`. `ok` defaults to true. `ok: false` means that the case must fail. `writes` is the exact ordered list of write calls.
-- Dry run: uses `dryRunInput`. Read tools run for real. `model.judge` runs for real too. Write tools do not run and return `{ dryRun: true }`. A dry run that calls no write tool and no `model.judge` stays a draft.
+- Unit: runs each case of `tests.json`. No real tool runs. Each `stubs` key is a tool name. Its value is a list of answers, used in order. Every call needs a stub, also a write tool such as `talon.channel_send` and a `model.*` tool. A call without a stub fails with `NO_STUB`. `expect` can hold `ok`, `result` and `writes`. `ok` defaults to true. `ok: false` means that the case must fail. `writes` is the exact ordered list of write calls.
+- Dry run: uses `dryRunInput`. Read tools run for real. `model.judge` and `model.decide` run for real too. Write tools do not run and return `{ dryRun: true }`. A dry run that calls no write tool and no `model.*` tool stays a draft.
 - Live: runs after approval, with `liveInput` or the input given at run time.
 
 Make `dryRunInput` send the script through its work path. If a boolean switches a mode, set it to the work mode.
