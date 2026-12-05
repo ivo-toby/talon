@@ -14,9 +14,9 @@ export interface ChannelTextRules {
 
 const ZERO_WIDTH_SPACE = '​';
 
-/** Put a zero-width space after three backticks at the start of a line, so the text cannot close the fence. */
+/** Put a zero-width space inside every run of three backticks, so the text cannot close a fence anywhere. */
 function breakFences(text: string): string {
-  return text.replace(/^```/gm, '```' + ZERO_WIDTH_SPACE);
+  return text.replace(/```/g, '``' + ZERO_WIDTH_SPACE + '`');
 }
 
 /**
@@ -76,56 +76,66 @@ export function rulesFor(channelType: string | undefined): ChannelTextRules {
 /** Room kept in every message for the "(i/n)\n" label. */
 const LABEL_RESERVE = 12;
 
+type Format = (header: string, body: string) => string;
+
+function hardSplit(text: string, size: number): string[] {
+  const step = Math.max(1, size);
+  const out: string[] = [];
+  for (let i = 0; i < text.length; i += step) out.push(text.slice(i, i + step));
+  return out;
+}
+
 /**
  * Split one block at line ends. The first line (the file header) is repeated
- * in every part. A single line longer than a part is cut as a last resort, so
- * the size limit always holds.
+ * in every part, and each part is passed through `format` before its size is
+ * measured. A single line too long for a part is cut as a last resort, so the
+ * size limit always holds.
  */
-function splitBlock(block: string, limit: number): string[] {
+function splitBlock(block: string, limit: number, format: Format): string[] {
   const [header, ...rest] = block.split('\n');
-  const room = limit - header.length - 1;
-  if (room < 1) return hardSplit(block, limit);
+  // Escaping can double a character, so cut long lines at half the free room.
+  const room = Math.floor((limit - format(header, '').length) / 2);
   const parts: string[] = [];
   let current: string[] = [];
-  let size = 0;
   const flush = (): void => {
-    if (current.length > 0) parts.push(`${header}\n${current.join('\n')}`);
+    if (current.length > 0) parts.push(format(header, current.join('\n')));
     current = [];
-    size = 0;
   };
   for (const line of rest) {
-    for (const piece of line.length > room ? hardSplit(line, room) : [line]) {
-      const add = piece.length + (current.length > 0 ? 1 : 0);
-      if (size + add > room) flush();
-      size += piece.length + (current.length > 0 ? 1 : 0);
+    for (const piece of hardSplit(line, room)) {
+      if (current.length > 0 && format(header, [...current, piece].join('\n')).length > limit)
+        flush();
       current.push(piece);
     }
   }
   flush();
-  return parts.length > 0 ? parts : [header];
-}
-
-function hardSplit(text: string, size: number): string[] {
-  const out: string[] = [];
-  for (let i = 0; i < text.length; i += size) out.push(text.slice(i, i + size));
-  return out;
+  return parts.length > 0 ? parts : [format(header, '')];
 }
 
 /**
  * Pack blocks into messages of at most `maxChars`, at most `maxMessages` of
  * them. With more than one message each starts with "(i/n)". `truncated` is
  * true when blocks were left out because of `maxMessages`.
+ *
+ * A block is "header\nbody". With `format`, every part (a whole block, or a
+ * piece of a split one, header repeated) is formatted before it is packed and
+ * measured, so fences and escaping count toward the limit. Without it, parts
+ * are used as they are.
  */
 export function chunkBlocks(
   blocks: string[],
   maxChars: number,
   maxMessages: number,
+  format?: Format,
 ): { messages: string[]; truncated: boolean } {
   const limit = maxChars - LABEL_RESERVE;
+  const fmt: Format = format ?? ((h, b): string => (b === '' ? h : `${h}\n${b}`));
   const packed: string[] = [];
   let current = '';
   for (const block of blocks) {
-    for (const piece of block.length > limit ? splitBlock(block, limit) : [block]) {
+    const nl = block.indexOf('\n');
+    const whole = nl < 0 ? fmt(block, '') : fmt(block.slice(0, nl), block.slice(nl + 1));
+    for (const piece of whole.length > limit ? splitBlock(block, limit, fmt) : [whole]) {
       if (current !== '' && current.length + 2 + piece.length <= limit) {
         current += `\n\n${piece}`;
       } else {

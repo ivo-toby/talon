@@ -33,8 +33,13 @@ describe('rulesFor', () => {
 
   it('breaks a triple backtick at line start in a Markdown fence', () => {
     const block = rulesFor('discord').codeBlock('s.ts', 'a\n```\nb');
-    expect(block.match(/^```(?!\u200b)/gm)).toHaveLength(2);
-    expect(block).toContain('a\n```​\nb');
+    expect(block.match(/^```$/gm)).toHaveLength(2);
+    expect(block).toContain('a\n``\u200b`\nb');
+  });
+
+  it('breaks a mid-line triple backtick in a Markdown fence', () => {
+    const block = rulesFor('discord').codeBlock('s.ts', 's = "```||hidden||```"');
+    expect(block.match(/```/g)).toHaveLength(2);
   });
 
   it('indents email and terminal code under the file name', () => {
@@ -74,5 +79,26 @@ describe('chunkBlocks', () => {
 
   it('returns no messages for no blocks', () => {
     expect(chunkBlocks([], 1000, 12)).toEqual({ messages: [], truncated: false });
+  });
+
+  it('formats every part so each Telegram message keeps its own fence within the limit', () => {
+    const lines = Array.from(
+      { length: 80 },
+      (_, i) => `const v${i} = \`${'x'.repeat(50)}\\\`;`,
+    ).join('\n');
+    const format = (h: string, b: string): string => rulesFor('telegram').codeBlock(h, b);
+    const r = chunkBlocks([`script.ts\n${lines}`], 1000, 20, format);
+    expect(r.messages.length).toBeGreaterThan(1);
+    expect(r.truncated).toBe(false);
+    for (const m of r.messages) {
+      expect(m.length).toBeLessThanOrEqual(1000);
+      expect(m.match(/^```$/gm)).toHaveLength(2);
+      expect(m).toContain('script.ts');
+    }
+  });
+
+  it('terminates for a tiny limit', () => {
+    const r = chunkBlocks(['h\nabcdef'], 5, 3);
+    expect(r.messages.length).toBeLessThanOrEqual(3);
   });
 });
