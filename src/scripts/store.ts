@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { compileInputSchema, matchesInputSchema } from './run-input.js';
+import { checkSpec } from './spec-file.js';
 import { describeIssue } from './validation-detail.js';
 import {
   chmodSync,
@@ -61,12 +62,12 @@ export interface ScriptStore {
   hashFiles(files: ScriptFile[]): string;
 }
 
-const MIN_FILES = 3;
+const MIN_FILES = 4;
 const MAX_FILES = 20;
 const MAX_TOTAL_BYTES = 262_144;
 const PATH_PATTERN =
-  /^(script\.ts|manifest\.json|tests\.json|prompts\/[a-z0-9-]+\.md|fixtures\/[a-z0-9-]+\.json)$/;
-const REQUIRED_FILES = ['script.ts', 'manifest.json', 'tests.json'] as const;
+  /^(script\.ts|manifest\.json|tests\.json|spec\.md|prompts\/[a-z0-9-]+\.md|fixtures\/[a-z0-9-]+\.json)$/;
+const REQUIRED_FILES = ['script.ts', 'manifest.json', 'tests.json', 'spec.md'] as const;
 const ID_PATTERN = /^[A-Za-z0-9-]{1,64}$/;
 
 const manifestSchema = z.strictObject({
@@ -362,7 +363,7 @@ export function createScriptStore(options: {
         return err(
           fail(
             'INVALID_ARGUMENT',
-            `a script needs 3 to 20 files. A save is a full new version: send every file again, at least script.ts, manifest.json and tests.json`,
+            `a script needs 4 to 20 files. A save is a full new version: send every file again, at least script.ts, manifest.json, tests.json and spec.md`,
           ),
         );
       }
@@ -388,7 +389,7 @@ export function createScriptStore(options: {
         return err(
           fail(
             'INVALID_ARGUMENT',
-            `script.ts, manifest.json and tests.json are required. A save is a full new version: send every file again, at least script.ts, manifest.json and tests.json`,
+            `script.ts, manifest.json, tests.json and spec.md are required. A save is a full new version: send every file again, at least script.ts, manifest.json, tests.json and spec.md`,
           ),
         );
       }
@@ -396,6 +397,8 @@ export function createScriptStore(options: {
       if (manifest.isErr()) return err(manifest.error);
       const cases = parseTests(byPath.get('tests.json')!, manifest.value.tools, 'INVALID_ARGUMENT');
       if (cases.isErr()) return err(cases.error);
+      const spec = checkSpec(byPath.get('spec.md')!);
+      if (spec.isErr()) return err(fail('INVALID_ARGUMENT', `spec.md is not valid: ${spec.error}`));
 
       const rootOk = checkRoot();
       if (rootOk.isErr()) return err(rootOk.error);

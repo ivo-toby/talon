@@ -46,11 +46,24 @@ const tests = {
   ],
 };
 
+const spec = [
+  'Wat: meldt mails die actie van mij vragen (antwoorden, betalen, beslissen, bevestigen).',
+  'Waar: Gmail en ivo@toby.nu (inbox). Melding in deze chat.',
+  'Wanneer: elke ochtend om 8:00, en als ik erom vraag.',
+  'Wat niet: geen spam, geen kpnmail, markeert niets als gelezen, beantwoordt niets.',
+  'Stappen:',
+  '1. Haal de mails van de laatste 24 uur op.',
+  '2. Laat het beslismodel per mail oordelen: vraagt dit actie?',
+  '3. Toon twijfelgevallen apart.',
+  '4. Niets gevonden? Dan stuur ik niets.',
+].join('\n');
+
 function goodFiles(overrides: Record<string, string | null> = {}): ScriptFile[] {
   const base: Record<string, string> = {
     'script.ts': 'export default async () => 1;\n',
     'manifest.json': JSON.stringify(manifest),
     'tests.json': JSON.stringify(tests),
+    'spec.md': spec,
   };
   for (const [path, content] of Object.entries(overrides)) {
     if (content === null) {
@@ -225,6 +238,43 @@ describe('ScriptStore', () => {
       expectInvalid(goodFiles({ 'script.ts': null }));
       expectInvalid(goodFiles({ 'manifest.json': null }));
       expectInvalid(goodFiles({ 'tests.json': null }));
+      expectInvalid(goodFiles({ 'spec.md': null }));
+    });
+
+    it('names spec.md among the required files', () => {
+      const noSpec = goodFiles({ 'spec.md': null, 'fixtures/a.json': '{}' });
+      expect(save(noSpec)._unsafeUnwrapErr().message).toContain(
+        'script.ts, manifest.json, tests.json and spec.md are required. A save is a full new version: send every file again, at least script.ts, manifest.json, tests.json and spec.md',
+      );
+    });
+
+    it('names the heading of spec.md that is missing', () => {
+      expect(
+        save(goodFiles({ 'spec.md': spec.replace('Stappen:', 'Stap:') }))._unsafeUnwrapErr()
+          .message,
+      ).toContain('spec.md is not valid: the heading Stappen is missing');
+      expect(save(goodFiles({ 'spec.md': 'x'.repeat(2001) }))._unsafeUnwrapErr().message).toContain(
+        'spec.md is not valid: the text is longer than 2000 characters',
+      );
+    });
+
+    it('accepts a version with English headings in spec.md', () => {
+      const english = 'What: a\nWhere: b\nWhen: c\nNot: d\nSteps:\n1. e';
+      expect(save(goodFiles({ 'spec.md': english })).isOk()).toBe(true);
+    });
+
+    it('loads a stored version that has no spec.md', () => {
+      const script = repo.upsertScript(personaId, 'daily-digest', uuid())._unsafeUnwrap();
+      const row = repo
+        .insertVersion({
+          id: uuid(),
+          scriptId: script.id,
+          contentHash: 'legacy',
+          manifest: JSON.stringify(manifest),
+          threadId: 't1',
+        })
+        ._unsafeUnwrap();
+      expect(store.load(row.id).isOk()).toBe(true);
     });
 
     it('rejects too few and too many files', () => {
@@ -236,7 +286,7 @@ describe('ScriptStore', () => {
 
     it('accepts exactly 20 files', () => {
       const files = goodFiles();
-      for (let i = 0; i < 17; i++) files.push({ path: `fixtures/f${i}.json`, content: '{}' });
+      for (let i = 0; i < 16; i++) files.push({ path: `fixtures/f${i}.json`, content: '{}' });
       expect(save(files).isOk()).toBe(true);
     });
 
@@ -665,7 +715,12 @@ describe('ScriptStore', () => {
     it('derives the directory from the database, not from the caller', () => {
       const v = save(goodFiles())._unsafeUnwrap();
       const files = store.readFiles({ ...v, dir: '/etc', scriptId: '../..' })._unsafeUnwrap();
-      expect(files.map((f) => f.path).sort()).toEqual(['manifest.json', 'script.ts', 'tests.json']);
+      expect(files.map((f) => f.path).sort()).toEqual([
+        'manifest.json',
+        'script.ts',
+        'spec.md',
+        'tests.json',
+      ]);
     });
   });
 });
