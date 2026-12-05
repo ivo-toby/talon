@@ -3399,7 +3399,7 @@ An agent writes the script with the `script_manage` tool and starts an approved 
 
 ### How a script becomes active
 
-1. Talon stores the script as a version with a SHA-256 hash of its files. A version has four files: `spec.md`, `script.ts`, `manifest.json` and `tests.json`.
+1. Talon stores the script as a version with a SHA-256 hash of its files. A version has at least four files (up to 20): `spec.md`, `script.ts`, `manifest.json` and `tests.json`.
 2. Talon runs the unit cases of `tests.json`. No tool runs in this step. Each tool call gets a fixed answer from the test case, and Talon compares the result on the host.
 3. Talon runs the script one time as a dry run on real data. Read tools run. Write tools do not run: Talon records each write and skips it.
 4. Talon sends a message to the chat. The message starts with the specification of the script, and then lists the write tools of the manifest, the use of the model, the channels, the tools that the script read, each write that the script wanted to do, and a one-time code. If the scheduled input is not the same as the dry-run input, the message says so. The message shows the recipient of each channel send in full. In the other writes, the short values come first at each level. Talon changes each run of blank, control and format characters in a text value to one space, and then cuts the value at 120 characters. If Talon cannot show the message in full, Talon sends no message and the version stays `tested`. This happens in these cases: not every write fits, a recipient is longer than 80 characters, holds a space or a control character, or is not text, a write line is longer than 600 characters, a write tool or channel name is longer than 60 characters, or the manifest lists more than 50 write tools or channels.
@@ -3412,9 +3412,9 @@ Every version has a `spec.md` file in plain language. It has five headings: What
 
 Before it writes code, the agent asks you what the script should do, one question at a time. It shows the specification in the chat and waits for your yes.
 
-The approval message starts with `Agent's description:` and the specification. After the first approved version, it shows only the lines that changed. Talon's facts follow: the writes, the model use, the channels and the planned dry-run writes. Talon writes these facts, not the agent. A long message is split into numbered parts that fit the channel.
+The approval message starts with `Agent's description:` and the specification. For a version with a baseline, it shows only the lines that changed. The baseline is the last approved version, else the newest earlier version whose files load, else none. Without a baseline, the full specification shows. Talon's facts follow: the writes, the model use, the channels and the planned dry-run writes. Talon writes these facts, not the agent. A long message is split into numbered parts that fit the channel.
 
-In the chat, `/code` shows the diff of the version against its baseline, without fixtures. `/code <name>` picks a script that was made in this chat. `/code <name> full` also shows the fixtures. `/code` works only in the chat where the script was made. It sends at most 12 messages.
+In the chat, `/code` shows the diff of the version against its baseline, without fixtures. `/code <name>` picks a script that was made in this chat. `/code <name> full` sends every file in full, fixtures included, with no diff. Without a baseline, `/code` sends the full files without fixtures. A bare `/code` works only when the chat has exactly one open approval. Otherwise it asks for a name. `/code` works only in the chat where the script was made. It sends at most 12 messages.
 
 On the host, `talonctl script diff <persona> <name> [--from <n>] [--to <n>]` prints the added and removed files and the diff of each file. It includes fixtures. `talonctl script show <persona> <name> --code` prints `spec.md` too.
 

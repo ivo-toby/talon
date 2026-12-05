@@ -68,8 +68,9 @@ describe('script authoring guide', () => {
     expect(guide.indexOf('## Specification first')).toBeLessThan(guide.indexOf('## Procedure'));
     expect(guide).toContain('`spec.md`: required');
     expect(guide).toContain('Use 4 to 20 text files');
+    const spec = block(guide, 'md spec.md').split('\n');
     for (const heading of ['What', 'Where', 'When', 'Not', 'Steps']) {
-      expect(guide).toContain(heading);
+      expect(spec.some((line) => line.startsWith(`${heading}:`))).toBe(true);
     }
     expect(guide).toContain('Do not write code before the user says yes to the specification.');
   });

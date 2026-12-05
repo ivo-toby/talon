@@ -369,6 +369,9 @@ export function diffScript(options: {
   if (target === undefined) {
     return err(new CliError(`Unknown version ${to} of script "${name}"`));
   }
+  if (from !== undefined && from >= target.version) {
+    return err(new CliError('--from must be older than --to'));
+  }
 
   const repo = new ScriptRepository(db);
   const store = createScriptStore({ root, repo });

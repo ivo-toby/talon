@@ -400,6 +400,17 @@ describe('talonctl script', () => {
       expect(shown.diff).toContain('+export const a = 3;');
     });
 
+    it('refuses a --from that is not older than --to', () => {
+      const personaId = makePersona('alpha');
+      saveVersion(personaId, 'export const a = 1;\n');
+      saveVersion(personaId, 'export const a = 2;\n');
+
+      const same = diffScript({ db, root, persona: 'alpha', name: 'daily', from: 2, to: 2 });
+      expect(same._unsafeUnwrapErr().message).toContain('--from must be older than --to');
+      const newer = diffScript({ db, root, persona: 'alpha', name: 'daily', from: 2, to: 1 });
+      expect(newer._unsafeUnwrapErr().message).toContain('--from must be older than --to');
+    });
+
     it('escapes control characters of model-written code', () => {
       const personaId = makePersona('alpha');
       saveVersion(personaId, 'export const a = 1;\n');
