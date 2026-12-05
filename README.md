@@ -3458,6 +3458,10 @@ The `script_manage` tool has these actions.
 
 The `script_run` tool starts the approved version of a script by name. The result contains the return value of the script as text, cut at 8,000 characters. If the script is under `requireApproval`, the result is `awaiting-approval` and you decide in the chat. Talon then sends `Script <name> finished.` or a failure message to that chat.
 
+A failed unit case in the result of `test` gives its `reason`. It can also give `error`, the message of the error that the script threw, `failedCalls`, the tool calls that failed with their error code, and `expected` and `actual`, the compared values cut at 1,000 characters. Only a unit case gives these details, because a unit case sees only the stubs of `tests.json`. A dry run gives no error text, because it can hold real data.
+
+In a script, `tools.<server>.<tool>(input)`, `tools["<server>.<tool>"](input)` and `call("<server>.<tool>", input)` do the same. In a unit case, each tool call needs a stub, also a write tool such as `talon.channel_send`.
+
 The agent never gets an approval code. A tool result contains no code and no output of a read call of the dry run.
 
 ### Run input

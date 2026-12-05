@@ -132,7 +132,15 @@ describe('runUnitCases', () => {
       [baseCase({ expect: { result: { sent: 1 } } })],
       describe_,
     );
-    expect(out._unsafeUnwrap()).toEqual([{ name: 'c', passed: false, reason: 'result differs' }]);
+    expect(out._unsafeUnwrap()).toEqual([
+      {
+        name: 'c',
+        passed: false,
+        reason: 'result differs',
+        expected: '{"sent":1}',
+        actual: '{"sent":2}',
+      },
+    ]);
   });
 
   it('fails on wrong writes, with the real class of the tool', async () => {
@@ -156,8 +164,20 @@ describe('runUnitCases', () => {
       describe_,
     );
     expect(out._unsafeUnwrap()).toEqual([
-      { name: 'c', passed: false, reason: 'writes differ' },
-      { name: 'none', passed: false, reason: 'writes differ' },
+      {
+        name: 'c',
+        passed: false,
+        reason: 'writes differ',
+        expected: '[{"name":"mail.send","input":{"to":"b"}}]',
+        actual: '[{"name":"mail.send","input":{"to":"a"}}]',
+      },
+      {
+        name: 'none',
+        passed: false,
+        reason: 'writes differ',
+        expected: '[]',
+        actual: '[{"name":"mail.send","input":{"to":"a"}}]',
+      },
     ]);
   });
 
@@ -176,7 +196,7 @@ describe('runUnitCases', () => {
     );
     expect(out._unsafeUnwrap()).toEqual([
       { name: 'expected', passed: true },
-      { name: 'unexpected', passed: false, reason: 'run failed: SCRIPT_FAILED' },
+      { name: 'unexpected', passed: false, reason: 'run failed: SCRIPT_FAILED', error: 'boom' },
     ]);
     play(backend, [], { ok: true, result: 1 });
     const again = await runUnitCases(
@@ -190,7 +210,38 @@ describe('runUnitCases', () => {
       name: 'c',
       passed: false,
       reason: 'expected a failure',
+      actual: '1',
     });
+  });
+
+  it('names the call without a stub and the script error', async () => {
+    const { backend, deps } = setup();
+    play(backend, script, { ok: false, message: 'no stub available for this call' });
+    const out = await runUnitCases(deps, version(), 'p1', [baseCase({})], describe_);
+    expect(out._unsafeUnwrap()).toEqual([
+      {
+        name: 'c',
+        passed: false,
+        reason: 'run failed: SCRIPT_FAILED',
+        error: 'no stub available for this call',
+        failedCalls: [{ name: 'mail.send', errorCode: 'NO_STUB' }],
+      },
+    ]);
+  });
+
+  it('cuts a long detail text', async () => {
+    const { backend, deps } = setup();
+    play(backend, [], { ok: true, result: 'x'.repeat(5000) });
+    const out = await runUnitCases(
+      deps,
+      version(),
+      'p1',
+      [baseCase({ expect: { result: 'y' } })],
+      describe_,
+    );
+    const actual = out._unsafeUnwrap()[0]!.actual!;
+    expect(actual.length).toBe(1001);
+    expect(actual.endsWith('…')).toBe(true);
   });
 
   it('returns err when the sandbox cannot run', async () => {
@@ -212,7 +263,16 @@ describe('unit comparison details', () => {
       describe_,
     );
     // no stub: the call is recorded as failed with class write, so the list is not empty
-    expect(out._unsafeUnwrap()).toEqual([{ name: 'c', passed: false, reason: 'writes differ' }]);
+    expect(out._unsafeUnwrap()).toEqual([
+      {
+        name: 'c',
+        passed: false,
+        reason: 'writes differ',
+        expected: '[]',
+        actual: '[{"name":"mail.send","input":{"to":"a"}}]',
+        failedCalls: [{ name: 'mail.send', errorCode: 'NO_STUB' }],
+      },
+    ]);
   });
 
   it('skips the result and writes checks when ok is false', async () => {

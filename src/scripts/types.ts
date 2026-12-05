@@ -75,6 +75,11 @@ export interface ScriptRunReport {
   ok: boolean;
   result?: unknown;
   errorCode?: ScriptErrorCode;
+  /**
+   * The message of the error that the script threw. Set only in a unit run,
+   * which sees stub data only: a dry run or a live run can hold real data.
+   */
+  errorMessage?: string;
   calls: CallRecord[];
 }
 

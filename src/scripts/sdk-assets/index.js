@@ -127,6 +127,10 @@ export const tools = new Proxy(
   {
     get(_target, server) {
       if (!isPlainKey(server)) return undefined;
+      // A full tool name as one key: `tools['mailbox.list'](input)`.
+      if (String(server).includes('.')) {
+        return (/** @type {unknown} */ input) => call(String(server), input);
+      }
       return new Proxy(
         {},
         {

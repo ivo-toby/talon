@@ -1,4 +1,6 @@
-export const tools: Record<string, Record<string, (input?: unknown) => Promise<unknown>>>;
+type ToolFunction = (input?: unknown) => Promise<unknown>;
+/** `tools.server.tool(input)`, or `tools["server.tool"](input)` with the full name as one key. */
+export const tools: Record<string, ToolFunction & Record<string, ToolFunction>>;
 export function call(name: string, input?: unknown): Promise<unknown>;
 export class TalonToolError extends Error {
   readonly code: string;

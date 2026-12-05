@@ -119,6 +119,15 @@ describe('talon script SDK', () => {
     expect(run.lines[0]).toMatchObject({ name: 'zerolib-email.list_emails_metadata' });
   }, 20_000);
 
+  it('accepts a full tool name as one key', async () => {
+    const run = start(
+      `import { tools } from 'talon';
+       export default async function () { return await tools['google-workspace.get_events']({ a: 1 }); }`,
+    );
+    await run.waitFor(1);
+    expect(run.lines[0]).toMatchObject({ name: 'google-workspace.get_events', input: { a: 1 } });
+  }, 20_000);
+
   it('rejects with TalonToolError and the code on a failed result', async () => {
     const run = start(
       `import { tools, TalonToolError } from 'talon';
