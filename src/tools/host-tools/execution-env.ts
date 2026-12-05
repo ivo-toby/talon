@@ -84,6 +84,7 @@ export class ExecutionEnvHandler {
       threadId: context.threadId,
       personaId: context.personaId,
       ownerTaskId: context.backgroundTaskId ?? null,
+      ...(context.backgroundTaskId ? {} : { createdByRunId: context.runId }),
       ...(args.baseSnapshot ? { baseSnapshot: args.baseSnapshot } : {}),
       ...(args.workingDirectory ? { workingDirectory: args.workingDirectory } : {}),
       ...(args.autoDestroy !== undefined ? { autoDestroy: args.autoDestroy } : {}),

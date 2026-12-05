@@ -20,7 +20,7 @@ import type {
 import { createLogger } from '../core/logging/index.js';
 import { ExecutionBrokerError, type ExecutionBroker } from '../execution-broker/index.js';
 import type { ApprovalService, CancelOutcome, Decision } from './approval.js';
-import { SCRIPT_PROFILE, SCRIPT_WORKSPACE } from './config.js';
+import { SCRIPT_NETWORK_PROFILE, SCRIPT_PROFILE, SCRIPT_WORKSPACE } from './config.js';
 import type { ResolvedCapabilities } from '../personas/persona-types.js';
 import { runScript } from './runner.js';
 import { scriptRunAccess } from './run-policy.js';
@@ -682,11 +682,12 @@ export function createScriptService(deps: ScriptServiceDeps): ScriptService {
       {
         name: 'tool-listing',
         description: 'Lists tools.',
-        tools: [],
+        // With a name, only the server of that tool is started.
+        tools: input.name === undefined ? [] : [input.name],
         channels: [],
         dryRunInput: null,
       },
-      { allServers: true },
+      { allServers: input.name === undefined },
     );
     if (created.isErr()) return err(created.error);
     const provider = created.value;
@@ -1298,7 +1299,9 @@ export function createScriptService(deps: ScriptServiceDeps): ScriptService {
         input: liveInput.value,
         timeoutMs: config.runTimeoutMs,
         maxCalls: config.maxCallsPerRun,
-        profile: SCRIPT_PROFILE,
+        // Network only after approval: the approval message says the script asked for it.
+        profile:
+          manifest.network === true && config.network ? SCRIPT_NETWORK_PROFILE : SCRIPT_PROFILE,
         workspace: SCRIPT_WORKSPACE,
       });
       if (run.isErr()) {

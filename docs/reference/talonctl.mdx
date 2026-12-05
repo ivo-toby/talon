@@ -539,6 +539,33 @@ Valid statuses: `pending`, `claimed`, `processing`, `completed`, `failed`, `dead
 
 ---
 
+## Runs
+
+### `run list`
+
+Lists the agent runs that are in flight in the running daemon: run ID, thread ID, persona, kind (`foreground`, `schedule`, `a2a`), provider and how long it has been running.
+
+```bash
+npx talonctl run list
+```
+
+### `run cancel`
+
+Stops an in-flight run, like `/stop` in the chat. The target is a run ID, or a thread ID to stop that thread's foreground run.
+
+```bash
+npx talonctl run cancel 5f0c2a8e-2b1d-4a8e-9a55-0f4f3c1d2e77
+```
+
+The provider is stopped (SDK query aborted, CLI process killed), the run is recorded as `cancelled`, and its queue item is not retried. Cancelling an A2A run cancels its A2A task. Both commands talk to the daemon over IPC; there is no database fallback. Exits 1 when nothing was stopped.
+
+| Flag | Description |
+|---|---|
+| `--ipc-dir <path>` | Daemon IPC directory. Default: `data/ipc/daemon` |
+| `--timeout <ms>` | How long to wait for the daemon. Default: `5000` |
+
+---
+
 ## WhatsApp Baileys authentication
 
 ### `whatsapp-auth`

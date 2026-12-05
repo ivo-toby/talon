@@ -85,6 +85,11 @@ export interface SpawnBackgroundAgentInput {
   sandbox?: boolean;
   controlDirectory?: string;
   executionEnvDefaults?: PersonaExecutionEnvConfig;
+  /**
+   * Disable provider-native shell and filesystem tools for this run. Set when
+   * the spawning persona or the worker profile has `nativeTools: false`.
+   */
+  disableNativeTools?: boolean;
 }
 
 interface BackgroundAgentManagerDeps {
@@ -360,7 +365,8 @@ export class BackgroundAgentManager {
         ),
       );
     }
-    const disableNativeShellAndFilesystemTools = hasOAuthMcpAuth(workerMcpServers);
+    const disableNativeShellAndFilesystemTools =
+      input.disableNativeTools === true || hasOAuthMcpAuth(workerMcpServers);
     warnIfMcpAllowedToolsIgnored(providerEntry.provider, workerMcpServers, spawnLogger, {
       taskId,
     });
@@ -436,6 +442,7 @@ export class BackgroundAgentManager {
       cwd: invocation.cwd,
       stdin: invocation.stdin,
       env: this.buildProviderEnv(taskId, invocation.env, sandboxContext),
+      ...(invocation.inheritEnv === false ? { inheritEnv: false } : {}),
       timeoutMs: invocation.timeoutMs,
     });
 

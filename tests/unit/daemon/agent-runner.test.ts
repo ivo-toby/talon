@@ -35,8 +35,21 @@ const mockSdkTool = vi.fn(
   }),
 );
 
+/**
+ * Foreground runs use the SDK's streaming-input mode (steering), so the
+ * prompt is an input stream whose first message is the prompt text. Tests
+ * read `prompt` as that text; the stream itself is passed as `promptStream`.
+ */
+function normalizeQueryArgs(args: unknown[]): unknown[] {
+  const first = args[0] as { prompt?: unknown } | undefined;
+  if (!first || typeof first.prompt === 'string' || first.prompt === undefined) return args;
+  const buffered = (first.prompt as { buffer?: Array<{ message?: { content?: unknown } }> }).buffer;
+  const text = buffered?.[0]?.message?.content;
+  return [{ ...first, prompt: typeof text === 'string' ? text : first.prompt, promptStream: first.prompt }, ...args.slice(1)];
+}
+
 vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
-  query: (...args: unknown[]) => mockQuery(...args),
+  query: (...args: unknown[]) => mockQuery(...normalizeQueryArgs(args)),
   createSdkMcpServer: (...args: unknown[]) => mockCreateSdkMcpServer(...args),
   tool: (...args: unknown[]) => mockSdkTool(...args),
 }));
@@ -46,10 +59,12 @@ vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
 // ---------------------------------------------------------------------------
 
 import { AgentRunner } from '../../../src/daemon/agent-runner.js';
+import { RunRegistry } from '../../../src/daemon/run-registry.js';
 import type { DaemonContext } from '../../../src/daemon/daemon-context.js';
 import { type QueueItem, QueueItemStatus } from '../../../src/queue/queue-types.js';
 import { QueueDeferral } from '../../../src/queue/queue-processor.js';
 import { ProviderRegistry } from '../../../src/providers/provider-registry.js';
+import { DbError } from '../../../src/core/errors/index.js';
 import { ClaudeCodeProvider } from '../../../src/providers/claude-code-provider.js';
 import type {
   ObservationHandle,
@@ -166,6 +181,7 @@ function makeMockContext(): DaemonContext {
             external_id: 'ext-001',
           }),
         ),
+        findByExternalId: vi.fn().mockReturnValue(ok(null)),
       } as any,
       channel: {
         findById: vi.fn().mockReturnValue(
@@ -188,16 +204,21 @@ function makeMockContext(): DaemonContext {
       audit: {} as any,
       message: {
         insert: vi.fn().mockReturnValue(ok({})),
+        findCrossThreadOutbound: vi.fn().mockReturnValue(ok({ total: 0, messages: [] })),
       } as any,
       run: {
         insert: vi.fn().mockReturnValue(ok({})),
+        findCompletedRunWatermark: vi.fn().mockReturnValue(ok(null)),
         updateStatus: vi.fn().mockReturnValue(ok({})),
         updateSessionId: vi.fn().mockReturnValue(ok({})),
         updateTokens: vi.fn().mockReturnValue(ok({})),
         getLatestSessionId: vi.fn().mockReturnValue(ok(null)),
         getLatestProviderName: vi.fn().mockReturnValue(ok(null)),
       } as any,
-      binding: {} as any,
+      binding: {
+        findByChannelAndThread: vi.fn().mockReturnValue(ok(null)),
+        findDefaultForChannel: vi.fn().mockReturnValue(ok(null)),
+      } as any,
       memory: {} as any,
     },
     channelRegistry: {
@@ -465,6 +486,122 @@ describe('AgentRunner', () => {
 
       expect(result.isOk()).toBe(true);
       expect(mockQuery).toHaveBeenCalledOnce();
+    });
+
+    it('disables provider-native tools by default when the persona does not set nativeTools', async () => {
+      await runner.run(makeQueueItem());
+
+      const options = mockQuery.mock.calls[0]![0].options as Record<string, unknown>;
+      expect(options.tools).toEqual(['WebSearch', 'WebFetch']);
+    });
+
+    it('keeps provider-native tools when the persona sets nativeTools: true', async () => {
+      vi.mocked(ctx.personaLoader.getByName).mockReturnValue(
+        ok({
+          config: {
+            model: 'claude-sonnet-4-20250514',
+            skills: [],
+            capabilities: { allow: [] },
+            nativeTools: true,
+          },
+          systemPromptContent: 'You are a trusted assistant.',
+          resolvedCapabilities: { allow: ['memory.access'], requireApproval: [] },
+        } as any),
+      );
+
+      await runner.run(makeQueueItem());
+
+      const options = mockQuery.mock.calls[0]![0].options as Record<string, unknown>;
+      expect(options).not.toHaveProperty('tools');
+    });
+
+    it('disables provider-native shell/filesystem tools when persona.nativeTools is false', async () => {
+      vi.mocked(ctx.personaLoader.getByName).mockReturnValue(
+        ok({
+          config: {
+            model: 'claude-sonnet-4-20250514',
+            skills: [],
+            capabilities: { allow: [] },
+            nativeTools: false,
+          },
+          systemPromptContent: 'You are a public bot.',
+          resolvedCapabilities: { allow: ['memory.access'], requireApproval: [] },
+        } as any),
+      );
+
+      const result = await runner.run(makeQueueItem());
+
+      expect(result.isOk()).toBe(true);
+      const options = mockQuery.mock.calls[0]![0].options as Record<string, unknown>;
+      expect(options.tools).toEqual(['WebSearch', 'WebFetch']);
+    });
+
+    describe('nativeTools across A2A delegation', () => {
+      const a2aItem = (): QueueItem =>
+        makeQueueItem({
+          type: 'collaboration',
+          payload: { personaId: 'persona-001', kind: 'a2a_task', taskId: 'task-b', content: 'Delegated work' },
+        });
+
+      function withPersonas(restricted: string[]): void {
+        const base = vi.mocked(ctx.personaLoader.getByName).getMockImplementation();
+        vi.mocked(ctx.personaLoader.getByName).mockImplementation((name: string) => {
+          const loaded = base ? base(name) : ok(undefined);
+          if (loaded.isErr() || !loaded.value) return loaded;
+          return ok({
+            ...loaded.value,
+            config: { ...loaded.value.config, nativeTools: !restricted.includes(name) },
+          } as any);
+        });
+      }
+
+      function withChain(rows: Record<string, { source_persona: string; parent_task_id: string | null }>): void {
+        (ctx.repos as any).a2aTask = makeA2ATaskRepoMock({
+          findById: vi.fn((id: string) =>
+            ok(rows[id] ? { id, state: 'submitted', target_persona: 'TestBot', ...rows[id] } : null),
+          ),
+        });
+      }
+
+      it('disables native tools when the delegating persona opted out', async () => {
+        vi.mocked(ctx.personaLoader.getByName).mockReturnValue(
+          ok({
+            config: { model: 'claude-sonnet-4-20250514', skills: [], capabilities: { allow: [] } },
+            systemPromptContent: 'Target.',
+            resolvedCapabilities: { allow: [], requireApproval: [] },
+          } as any),
+        );
+        withPersonas(['public-bot']);
+        withChain({ 'task-b': { source_persona: 'public-bot', parent_task_id: null } });
+
+        expect((await runner.run(a2aItem())).isOk()).toBe(true);
+
+        const options = mockQuery.mock.calls[0]![0].options as Record<string, unknown>;
+        expect(options.tools).toEqual(['WebSearch', 'WebFetch']);
+      });
+
+      it('disables native tools when an opted-out persona is further up the chain', async () => {
+        withPersonas(['public-bot']);
+        withChain({
+          'task-b': { source_persona: 'middle', parent_task_id: 'task-a' },
+          'task-a': { source_persona: 'public-bot', parent_task_id: null },
+        });
+
+        await runner.run(a2aItem());
+
+        const options = mockQuery.mock.calls[0]![0].options as Record<string, unknown>;
+        expect(options.tools).toEqual(['WebSearch', 'WebFetch']);
+      });
+
+      it('keeps native tools when every delegating persona allows them', async () => {
+        withPersonas([]);
+        withChain({ 'task-b': { source_persona: 'assistant', parent_task_id: null } });
+
+        await runner.run(a2aItem());
+
+        const options = mockQuery.mock.calls[0]![0].options as Record<string, unknown>;
+        expect(options).not.toHaveProperty('tools');
+      });
     });
 
     it('stores session ID when result includes one', async () => {
@@ -916,6 +1053,7 @@ describe('AgentRunner', () => {
         ok({ id: 'chan-001', name: 'test-channel', type: 'voice' } as any),
       );
       ctx.contextRoller = {
+        summarizerNameFor: (name: string | undefined) => name,
         checkAndRotate: vi.fn().mockResolvedValue({ rotated: false, hasOpenThreads: false }),
       } as any;
       mockQuery.mockReturnValue(
@@ -1001,6 +1139,7 @@ describe('AgentRunner', () => {
 
     it('passes the configured cache-read trigger metric into the roller', async () => {
       ctx.contextRoller = {
+        summarizerNameFor: (name: string | undefined) => name,
         checkAndRotate: vi.fn().mockResolvedValue(undefined),
       } as any;
       mockQuery.mockReturnValue(
@@ -1034,6 +1173,7 @@ describe('AgentRunner', () => {
 
     it('passes the configured cache-total trigger metric into the roller', async () => {
       ctx.contextRoller = {
+        summarizerNameFor: (name: string | undefined) => name,
         checkAndRotate: vi.fn().mockResolvedValue(undefined),
       } as any;
       mockQuery.mockReturnValue(
@@ -1110,6 +1250,7 @@ describe('AgentRunner', () => {
       vi.mocked(ctx.sessionTracker.getSessionId).mockReturnValue('resumed-codex-session');
       ctx.config.agentRunner.defaultProvider = 'codex-cli';
       ctx.contextRoller = {
+        summarizerNameFor: (name: string | undefined) => name,
         checkAndRotate: vi.fn().mockResolvedValue(undefined),
       } as any;
       ctx.providerRegistry = {
@@ -1223,6 +1364,7 @@ describe('AgentRunner', () => {
       vi.mocked(ctx.sessionTracker.getSessionId).mockReturnValue(undefined);
       ctx.config.agentRunner.defaultProvider = 'codex-cli';
       ctx.contextRoller = {
+        summarizerNameFor: (name: string | undefined) => name,
         checkAndRotate: vi.fn().mockResolvedValue(undefined),
       } as any;
       ctx.providerRegistry = {
@@ -1341,6 +1483,7 @@ describe('AgentRunner', () => {
       vi.mocked(ctx.sessionTracker.getSessionId).mockReturnValue('resp-abc-123');
       ctx.config.agentRunner.defaultProvider = 'openai-compatible';
       ctx.contextRoller = {
+        summarizerNameFor: (name: string | undefined) => name,
         checkAndRotate: vi.fn().mockResolvedValue(undefined),
       } as any;
       ctx.providerRegistry = {
@@ -1440,6 +1583,7 @@ describe('AgentRunner', () => {
       });
       const connector = ctx.channelRegistry.get('test-channel')!;
       ctx.contextRoller = {
+        summarizerNameFor: (name: string | undefined) => name,
         checkAndRotate: vi.fn().mockResolvedValue(undefined),
       } as any;
       vi.mocked(ctx.personaLoader.getByName).mockReturnValue(
@@ -1557,6 +1701,7 @@ describe('AgentRunner', () => {
 
     it('skips context rotation when provider context management is disabled', async () => {
       ctx.contextRoller = {
+        summarizerNameFor: (name: string | undefined) => name,
         checkAndRotate: vi.fn().mockResolvedValue(undefined),
       } as any;
       ctx.providerRegistry = new ProviderRegistry(
@@ -1591,6 +1736,7 @@ describe('AgentRunner', () => {
       });
       const connector = ctx.channelRegistry.get('test-channel')!;
       ctx.contextRoller = {
+        summarizerNameFor: (name: string | undefined) => name,
         checkAndRotate: vi.fn().mockResolvedValue(undefined),
       } as any;
       vi.mocked(ctx.personaLoader.getByName).mockReturnValue(
@@ -1727,6 +1873,7 @@ describe('AgentRunner', () => {
         enqueue: vi.fn().mockReturnValue(ok({})),
       } as any;
       ctx.contextRoller = {
+        summarizerNameFor: (name: string | undefined) => name,
         checkAndRotate: vi.fn().mockResolvedValue({
           rotated: true,
           hasOpenThreads: true,
@@ -1775,6 +1922,7 @@ describe('AgentRunner', () => {
 
     it('logs and skips rotation when the configured trigger metric is unavailable', async () => {
       ctx.contextRoller = {
+        summarizerNameFor: (name: string | undefined) => name,
         checkAndRotate: vi.fn().mockResolvedValue(undefined),
       } as any;
       const connector = ctx.channelRegistry.get('test-channel')!;
@@ -1848,6 +1996,7 @@ describe('AgentRunner', () => {
         });
 
         ctx.contextRoller = {
+          summarizerNameFor: (name: string | undefined) => name,
           checkAndRotate: vi.fn().mockImplementation(async () => {
             callOrder.push('rotate');
           }),
@@ -1881,6 +2030,7 @@ describe('AgentRunner', () => {
         });
 
         ctx.contextRoller = {
+          summarizerNameFor: (name: string | undefined) => name,
           checkAndRotate: vi.fn().mockImplementation(async () => {
             callOrder.push('rotate');
           }),
@@ -1921,6 +2071,7 @@ describe('AgentRunner', () => {
         });
 
         ctx.contextRoller = {
+          summarizerNameFor: (name: string | undefined) => name,
           checkAndRotate: vi.fn().mockImplementation(async () => {
             callOrder.push('rotate');
           }),
@@ -1994,7 +2145,7 @@ describe('AgentRunner', () => {
             'schedule_manage',
           ],
           allowedMcpServerNames: [],
-          nativeToolNames: ['WebFetch', 'WebSearch'],
+          nativeToolNames: [],
           requireApproval: false,
           loginRevision: 3,
           capturedAt: 100,
@@ -2041,8 +2192,8 @@ describe('AgentRunner', () => {
           providerName: 'claude-code',
           providerType: 'claude-code',
           modelName: 'claude-sonnet-4-20250514',
-          nativeToolsDisabled: false,
-          nativeToolNames: ['WebSearch', 'WebFetch'],
+          nativeToolsDisabled: true,
+          nativeToolNames: [],
         }),
       );
       expect(sink.executionStarted).toHaveBeenCalledWith(request.delegationId, expect.any(Number));
@@ -2053,7 +2204,7 @@ describe('AgentRunner', () => {
       };
       expect(queryCall.prompt).toBe(request.context.text);
       expect(queryCall.options.systemPrompt).toContain(request.context.text);
-      expect(queryCall.options.tools).toBeUndefined();
+      expect(queryCall.options.tools).toEqual(['WebSearch', 'WebFetch']);
       expect(queryCall.options.systemPrompt).toContain('Previous backend context.');
       expect(ctx.contextAssembler.assemble).toHaveBeenCalledWith('thread-001', 10, {
         excludeMessageId: undefined,
@@ -2715,6 +2866,50 @@ describe('AgentRunner', () => {
     });
   });
 
+  describe('a2a completion notification items (ADR 0003)', () => {
+    // Seam: the real AgentRunner.run() with a mocked provider query. The item is
+    // exactly what A2ACompletionNotifier enqueues (type 'message', no messageId).
+    const NOTIFICATION =
+      '[Delegated task finished] 1 task you delegated has finished.\n' +
+      'Task t-1 (target: worker): completed\nResult: all good\n' +
+      'Use persona_task_status with a task ID to fetch the full result.';
+    const notificationItem = () =>
+      makeQueueItem({
+        type: 'message',
+        payload: {
+          personaId: 'persona-001',
+          kind: 'a2a_task_notification',
+          taskIds: ['t-1'],
+          content: NOTIFICATION,
+        },
+      });
+
+    it('runs the SOURCE persona with the notification text as the prompt and attaches no reply target', async () => {
+      const connector = ctx.channelRegistry.get('test-channel')!;
+
+      const result = await runner.run(notificationItem());
+
+      expect(result.isOk()).toBe(true);
+      // Source persona resolved from payload.personaId.
+      expect(ctx.repos.persona.findById).toHaveBeenCalledWith('persona-001');
+      expect(mockQuery).toHaveBeenCalledOnce();
+      const queryCall = mockQuery.mock.calls[0]![0] as { prompt: string };
+      expect(queryCall.prompt).toContain(NOTIFICATION);
+      // Ordinary foreground run: the reply is delivered to the thread's chat,
+      // with no explicit or implicit reply target (no messageId to reply to).
+      const sends = vi.mocked(connector.send).mock.calls;
+      expect(sends.length).toBeGreaterThan(0);
+      for (const call of sends) {
+        expect(JSON.stringify(call[1])).not.toContain('replyTo');
+        expect((call[1] as { replyTo?: unknown }).replyTo).toBeUndefined();
+      }
+      // Not an A2A task run: it is a normal run row for the thread.
+      expect(ctx.repos.run.insert).toHaveBeenCalledWith(
+        expect.objectContaining({ thread_id: 'thread-001', persona_id: 'persona-001' }),
+      );
+    });
+  });
+
   describe('recipient of a schedule thread', () => {
     const notificationItem = () =>
       makeQueueItem({
@@ -2843,6 +3038,7 @@ describe('AgentRunner', () => {
       vi.mocked(ctx.repos.run.getLatestSessionId).mockReturnValue(ok('db-schedule-session'));
       vi.mocked(ctx.repos.run.getLatestProviderName).mockReturnValue(ok('stale-schedule-provider'));
       ctx.contextRoller = {
+        summarizerNameFor: (name: string | undefined) => name,
         checkAndRotate: vi.fn(),
         checkAndRotateOM: vi.fn(),
       } as any;
@@ -2875,6 +3071,392 @@ describe('AgentRunner', () => {
   // -------------------------------------------------------------------------
   // Session restore from DB (BUG-008)
   // -------------------------------------------------------------------------
+
+  describe('cross-thread outbound notices on resumed sessions', () => {
+    const scheduledOutbound = {
+      id: 'msg-sched-1',
+      thread_id: 'thread-001',
+      direction: 'outbound' as const,
+      content: JSON.stringify({ body: 'What is on your plate today?' }),
+      idempotency_key: 'channel-send:run-sched:tool-1',
+      provider_id: null,
+      run_id: 'run-sched',
+      created_at: new Date(2026, 10, 28, 8, 0).getTime(),
+      source_thread_id: 'schedule-thread-001',
+      source_thread_external_id: 'schedule:assistant:test-channel:ext-001',
+      source_queue_type: 'schedule',
+      external_message_id: '4521',
+    };
+
+    beforeEach(() => {
+      vi.mocked(ctx.repos.run.insert).mockImplementation((row: any) =>
+        ok({ ...row, created_at: 5_000 }),
+      );
+      vi.mocked(ctx.repos.run.findCompletedRunWatermark).mockReturnValue(ok(1_000));
+      vi.mocked(ctx.repos.message.findCrossThreadOutbound).mockReturnValue(
+        ok({ total: 1, messages: [scheduledOutbound] }),
+      );
+    });
+
+    it('resumes the session and prepends unseen outbound messages to the live prompt', async () => {
+      vi.mocked(ctx.sessionTracker.getSessionId).mockReturnValue('live-session');
+
+      const result = await runner.run(
+        makeQueueItem({ payload: { personaId: 'persona-001', content: 'Mostly meetings' } }),
+      );
+
+      expect(result.isOk()).toBe(true);
+      const call = mockQuery.mock.calls[0]![0] as { prompt: string; options: { resume?: string } };
+      expect(call.options.resume).toBe('live-session');
+      // The time context follows the message at the end of the live prompt.
+      expect(call.prompt.startsWith(
+        '[You sent this message to this chat at 2026-11-28 08:00, from a scheduled task (id 4521)]\n' +
+          'What is on your plate today?\n\n' +
+          '[New message in this chat]\n' +
+          'Mostly meetings\n\nCurrent time:',
+      )).toBe(true);
+      expect(ctx.repos.run.findCompletedRunWatermark).toHaveBeenCalledWith(
+        'thread-001',
+        5_000,
+        'live-session',
+      );
+      expect(ctx.repos.message.findCrossThreadOutbound).toHaveBeenCalledWith('thread-001', {
+        fromInclusive: 1_000,
+        beforeExclusive: 5_000,
+        limit: 20,
+      });
+      expect(ctx.sessionTracker.rotateSession).not.toHaveBeenCalled();
+    });
+
+    it('shows nothing and does not query on a fresh session (Recent Messages already has it)', async () => {
+      vi.mocked(ctx.sessionTracker.getSessionId).mockReturnValue(undefined);
+      vi.mocked(ctx.repos.run.getLatestSessionId).mockReturnValue(ok(null));
+
+      await runner.run(
+        makeQueueItem({ payload: { personaId: 'persona-001', content: 'Mostly meetings' } }),
+      );
+
+      const call = mockQuery.mock.calls[0]![0] as { prompt: string; options: { resume?: string } };
+      expect(call.options.resume).toBeUndefined();
+      expect(call.prompt.split('\n\nCurrent time:')[0]).toBe('Mostly meetings');
+      expect(ctx.repos.message.findCrossThreadOutbound).not.toHaveBeenCalled();
+    });
+
+    it('drops the notices on the fresh retry after a resumed session fails', async () => {
+      vi.mocked(ctx.sessionTracker.getSessionId).mockReturnValue('stale-session');
+      mockQuery
+        .mockImplementationOnce(() => {
+          throw new Error('Session not found');
+        })
+        .mockReturnValueOnce(makeAgentStream());
+
+      await runner.run(
+        makeQueueItem({ payload: { personaId: 'persona-001', content: 'Mostly meetings' } }),
+      );
+
+      const first = mockQuery.mock.calls[0]![0] as { prompt: string };
+      const second = mockQuery.mock.calls[1]![0] as { prompt: string; options: { resume?: string } };
+      expect(first.prompt).toContain('What is on your plate today?');
+      expect(second.options.resume).toBeUndefined();
+      expect(second.prompt.split('\n\nCurrent time:')[0]).toBe('Mostly meetings');
+    });
+
+    it('keeps schedule runs isolated: no resume, no notices', async () => {
+      vi.mocked(ctx.sessionTracker.getSessionId).mockReturnValue('live-session');
+
+      await runner.run(
+        makeQueueItem({
+          type: 'schedule',
+          payload: { personaId: 'persona-001', content: 'Run the morning check' },
+        }),
+      );
+
+      const call = mockQuery.mock.calls[0]![0] as { prompt: string; options: { resume?: string } };
+      expect(call.options.resume).toBeUndefined();
+      expect(call.prompt).not.toContain('You sent this message');
+      expect(ctx.repos.message.findCrossThreadOutbound).not.toHaveBeenCalled();
+    });
+
+    it('continues on the resumed session without notices when the lookup fails', async () => {
+      vi.mocked(ctx.sessionTracker.getSessionId).mockReturnValue('live-session');
+      vi.mocked(ctx.repos.message.findCrossThreadOutbound).mockReturnValue(
+        err(new DbError('boom')) as any,
+      );
+
+      const result = await runner.run(
+        makeQueueItem({ payload: { personaId: 'persona-001', content: 'Mostly meetings' } }),
+      );
+
+      expect(result.isOk()).toBe(true);
+      const call = mockQuery.mock.calls[0]![0] as { prompt: string; options: { resume?: string } };
+      expect(call.options.resume).toBe('live-session');
+      expect(call.prompt.split('\n\nCurrent time:')[0]).toBe('Mostly meetings');
+      expect(ctx.logger.warn).toHaveBeenCalledWith(
+        expect.objectContaining({ threadId: 'thread-001' }),
+        'agent-runner: failed to load cross-thread outbound notices',
+      );
+    });
+  });
+
+  describe('recent-window observation for stateless providers', () => {
+    function useOpenAiCompatible(opts: { resumable: boolean; summarizer: string }) {
+      const sdkRun = vi.fn().mockImplementation(() =>
+        makeProviderStream({ usage: { inputTokens: 4_000, outputTokens: 20 } }),
+      );
+      vi.mocked(ctx.personaLoader.getByName).mockReturnValue(
+        ok({
+          config: {
+            model: 'glm-flash',
+            provider: 'openai-compatible',
+            skills: [],
+            capabilities: { allow: [] },
+          },
+          systemPromptContent: 'You are a stateless test bot.',
+          resolvedCapabilities: { allow: [], requireApproval: [] },
+        } as any),
+      );
+      ctx.config.agentRunner.defaultProvider = 'openai-compatible';
+      ctx.contextRoller = {
+        summarizerNameFor: (name: string | undefined) => name,
+        checkAndRotate: vi.fn().mockResolvedValue({ rotated: false, hasOpenThreads: false }),
+        checkAndRotateOM: vi.fn().mockResolvedValue({ rotated: false, hasOpenThreads: false }),
+        observeRecentWindowOverflow: vi.fn().mockResolvedValue({ observed: true }),
+      } as any;
+      const entry = {
+        name: 'openai-compatible',
+        type: 'openai-compatible',
+        provider: {
+          name: 'openai-compatible',
+          skillLoaderTransport: 'stdio',
+          createExecutionStrategy: () =>
+            opts.resumable
+              ? {
+                  type: 'sdk' as const,
+                  supportsSessionResumption: true as const,
+                  requiresContinuationAfterContextRotation: true as const,
+                  run: sdkRun,
+                }
+              : { type: 'sdk' as const, supportsSessionResumption: false as const, run: sdkRun },
+          prepareBackgroundInvocation: vi.fn(),
+          parseBackgroundResult: vi.fn(),
+          estimateContextUsage: (u: { inputTokens?: number }) => ({
+            inputTokens: u.inputTokens ?? 0,
+            metrics: { input_tokens: u.inputTokens ?? 0 },
+          }),
+        },
+        config: makeAgentRunnerProviderConfig({
+          command: 'node',
+          contextWindowTokens: 250_000,
+          contextManagement: makeContextManagement({
+            triggerMetric: 'input_tokens',
+            thresholdRatio: 0.7,
+            recentMessageCount: 10,
+            summarizer: opts.summarizer,
+          }),
+        }),
+      };
+      ctx.providerRegistry = {
+        get: vi.fn().mockImplementation((name: string) =>
+          name === 'openai-compatible' ? entry : undefined,
+        ),
+        getDefault: vi.fn().mockReturnValue(entry),
+      } as any;
+      runner = new AgentRunner(ctx);
+      return sdkRun;
+    }
+
+    it('observes the overflow and shows twice the recent window to a stateless provider', async () => {
+      useOpenAiCompatible({ resumable: false, summarizer: 'session-observer' });
+
+      const result = await runner.run(makeQueueItem());
+
+      expect(result.isOk()).toBe(true);
+      expect(ctx.contextAssembler.assemble).toHaveBeenCalledWith('thread-001', 20, expect.anything());
+      expect(ctx.contextRoller!.checkAndRotateOM).toHaveBeenCalled();
+      expect(ctx.contextRoller!.observeRecentWindowOverflow).toHaveBeenCalledWith(
+        'thread-001',
+        'persona-001',
+        expect.objectContaining({
+          recentMessageCount: 10,
+          observerName: 'session-observer',
+          diagnostics: expect.objectContaining({ privacy: 'nonvoice' }),
+        }),
+      );
+      // A window observation never enqueues a continuation.
+      expect(ctx.repos.message.insert).not.toHaveBeenCalledWith(
+        expect.objectContaining({ idempotency_key: expect.stringContaining('context-rotation-continue') }),
+      );
+    });
+
+    it('runs the summarizers under their provider fallback names when those are bound', async () => {
+      useOpenAiCompatible({ resumable: false, summarizer: 'session-observer' });
+      (ctx.contextRoller as any).summarizerNameFor = (name: string, provider: string) =>
+        `${name}@${provider}`;
+
+      await runner.run(makeQueueItem());
+
+      const omCall = vi.mocked(ctx.contextRoller!.checkAndRotateOM).mock.calls[0]!;
+      expect(omCall[4]).toBe('session-observer@openai-compatible');
+      expect(omCall[5]).toBe('session-reflector@openai-compatible');
+      expect(ctx.contextRoller!.observeRecentWindowOverflow).toHaveBeenCalledWith(
+        'thread-001',
+        'persona-001',
+        expect.objectContaining({
+          observerName: 'session-observer@openai-compatible',
+          reflectorName: 'session-reflector@openai-compatible',
+        }),
+      );
+    });
+
+    it('skips rotation quietly when no summarizer is bound for this provider', async () => {
+      useOpenAiCompatible({ resumable: false, summarizer: 'session-observer' });
+      (ctx.contextRoller as any).summarizerNameFor = () => undefined;
+
+      const result = await runner.run(makeQueueItem());
+
+      expect(result.isOk()).toBe(true);
+      expect(ctx.contextRoller!.checkAndRotateOM).not.toHaveBeenCalled();
+      expect(ctx.contextRoller!.observeRecentWindowOverflow).not.toHaveBeenCalled();
+      expect(ctx.logger.error).not.toHaveBeenCalledWith(
+        expect.anything(),
+        'agent-runner: context rotation failed',
+      );
+    });
+
+    it('passes the fallback name to the legacy summarizer path', async () => {
+      useOpenAiCompatible({ resumable: false, summarizer: 'session-summarizer' });
+      (ctx.contextRoller as any).summarizerNameFor = (name: string, provider: string) =>
+        `${name}@${provider}`;
+
+      await runner.run(makeQueueItem());
+
+      const call = vi.mocked(ctx.contextRoller!.checkAndRotate).mock.calls[0]!;
+      expect(call[4]).toBe('session-summarizer@openai-compatible');
+    });
+
+    it('skips the window observation when the threshold already rotated this run', async () => {
+      useOpenAiCompatible({ resumable: false, summarizer: 'session-observer' });
+      vi.mocked(ctx.contextRoller!.checkAndRotateOM).mockResolvedValue({
+        rotated: true,
+        hasOpenThreads: false,
+      });
+
+      await runner.run(makeQueueItem());
+
+      expect(ctx.contextRoller!.observeRecentWindowOverflow).not.toHaveBeenCalled();
+    });
+
+    it('leaves resumable providers on the threshold path only', async () => {
+      useOpenAiCompatible({ resumable: true, summarizer: 'session-observer' });
+
+      await runner.run(makeQueueItem());
+
+      expect(ctx.contextRoller!.observeRecentWindowOverflow).not.toHaveBeenCalled();
+    });
+
+    it('leaves the legacy summarizer unchanged on stateless providers', async () => {
+      useOpenAiCompatible({ resumable: false, summarizer: 'session-summarizer' });
+
+      await runner.run(makeQueueItem());
+
+      // No 2 × window: rotation, not the recent window, bounds its history.
+      expect(ctx.contextAssembler.assemble).toHaveBeenCalledWith('thread-001', 200, expect.anything());
+      expect(ctx.contextRoller!.observeRecentWindowOverflow).not.toHaveBeenCalled();
+    });
+
+    it('never runs for schedule runs', async () => {
+      useOpenAiCompatible({ resumable: false, summarizer: 'session-observer' });
+
+      await runner.run(makeQueueItem({ type: 'schedule' }));
+
+      expect(ctx.contextRoller!.observeRecentWindowOverflow).not.toHaveBeenCalled();
+    });
+
+    it('logs and completes the run when the window observation throws', async () => {
+      useOpenAiCompatible({ resumable: false, summarizer: 'session-observer' });
+      vi.mocked(ctx.contextRoller!.observeRecentWindowOverflow).mockRejectedValue(new Error('boom'));
+
+      const result = await runner.run(makeQueueItem());
+
+      expect(result.isOk()).toBe(true);
+      expect(ctx.logger.error).toHaveBeenCalledWith(
+        expect.objectContaining({ threadId: 'thread-001' }),
+        'agent-runner: recent-window observation failed',
+      );
+    });
+  });
+
+  describe('schedule origin for memory tools', () => {
+    function useScheduleThread(opts: { routedPersonaId: string | null; originExists?: boolean }) {
+      vi.mocked(ctx.repos.thread.findById).mockReturnValue(
+        ok({
+          id: 'thread-001',
+          channel_id: 'chan-001',
+          external_id: 'schedule:persona-001:test-channel:chat-42',
+          metadata: JSON.stringify({ kind: 'schedule', originExternalId: 'chat-42' }),
+        } as any),
+      );
+      (ctx.repos.thread as any).findByExternalId = vi.fn().mockReturnValue(
+        ok(
+          opts.originExists === false
+            ? null
+            : { id: 'chat-thread-001', channel_id: 'chan-001', external_id: 'chat-42', metadata: '{}' },
+        ),
+      );
+      (ctx.repos as any).binding = {
+        findByChannelAndThread: vi.fn().mockReturnValue(ok(null)),
+        findDefaultForChannel: vi.fn().mockReturnValue(
+          ok(opts.routedPersonaId ? { persona_id: opts.routedPersonaId } : null),
+        ),
+      };
+      runner = new AgentRunner(ctx);
+    }
+
+    it('registers the origin chat for a schedule run routed to the same persona', async () => {
+      useScheduleThread({ routedPersonaId: 'persona-001' });
+
+      await runner.run(makeQueueItem({ type: 'schedule' }));
+
+      expect(ctx.hostToolsBridge.registerRunAuthentication).toHaveBeenCalledWith(
+        expect.objectContaining({
+          threadId: 'thread-001',
+          originThreadId: 'chat-thread-001',
+          scheduleRun: true,
+        }),
+      );
+      expect(ctx.logger.info).toHaveBeenCalledWith(
+        expect.objectContaining({ originThreadId: 'chat-thread-001' }),
+        'agent-runner: schedule run can reach its origin conversation (memory scope "conversation")',
+      );
+    });
+
+    it('registers no origin when the chat belongs to another persona or is gone', async () => {
+      useScheduleThread({ routedPersonaId: 'persona-other' });
+      await runner.run(makeQueueItem({ type: 'schedule' }));
+      expect(ctx.hostToolsBridge.registerRunAuthentication).toHaveBeenLastCalledWith(
+        expect.not.objectContaining({ originThreadId: expect.anything() }),
+      );
+
+      useScheduleThread({ routedPersonaId: 'persona-001', originExists: false });
+      await runner.run(makeQueueItem({ type: 'schedule' }));
+      expect(ctx.hostToolsBridge.registerRunAuthentication).toHaveBeenLastCalledWith(
+        expect.not.objectContaining({ originThreadId: expect.anything() }),
+      );
+    });
+
+    it('registers no origin for a message run, even on a schedule thread', async () => {
+      useScheduleThread({ routedPersonaId: 'persona-001' });
+
+      await runner.run(makeQueueItem());
+
+      expect(ctx.hostToolsBridge.registerRunAuthentication).toHaveBeenCalledWith(
+        expect.not.objectContaining({ originThreadId: expect.anything() }),
+      );
+      expect(ctx.hostToolsBridge.registerRunAuthentication).toHaveBeenCalledWith(
+        expect.not.objectContaining({ scheduleRun: expect.anything() }),
+      );
+    });
+  });
 
   describe('session restore from DB on restart', () => {
     it('falls back to DB session when in-memory tracker has none', async () => {
@@ -4340,6 +4922,7 @@ describe('AgentRunner', () => {
     it('completes without error when provider returns all-zero usage tokens', async () => {
       // Attach a context roller to verify it is correctly skipped when rawMetric is 0.
       ctx.contextRoller = {
+        summarizerNameFor: (name: string | undefined) => name,
         checkAndRotate: vi.fn().mockResolvedValue(undefined),
       } as any;
 
@@ -6147,6 +6730,7 @@ describe('AgentRunner image-aware context (ADR-0002)', () => {
 
   it('passes the image rotation context to the legacy roller when wired', async () => {
     ctx.contextRoller = {
+      summarizerNameFor: (name: string | undefined) => name,
       checkAndRotate: vi.fn().mockResolvedValue(undefined),
     } as any;
     mockQuery.mockReturnValue(
@@ -6252,5 +6836,424 @@ describe('AgentRunner image-aware context (ADR-0002)', () => {
     expect(ctx.contextAssembler.assemble).toHaveBeenCalledWith('thread-001', 7, {
       excludeMessageId: 'msg-001',
     });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Stopping a run (`/stop`, `talonctl run cancel`) — issue #348
+// ---------------------------------------------------------------------------
+
+describe('AgentRunner stop requests', () => {
+  let ctx: DaemonContext;
+  let runRegistry: RunRegistry;
+  let runner: AgentRunner;
+
+  function useHangingCliProvider(): { started: Promise<AgentRunInputLike>; run: ReturnType<typeof vi.fn> } {
+    let started!: (input: AgentRunInputLike) => void;
+    const startedP = new Promise<AgentRunInputLike>((r) => (started = r));
+    const run = vi.fn().mockImplementation((input: AgentRunInputLike) => {
+      started(input);
+      return new Promise(() => {});
+    });
+    ctx.providerRegistry = {
+      getDefault: vi.fn().mockReturnValue({
+        provider: {
+          name: 'hang-cli',
+          createExecutionStrategy: () => ({
+            type: 'cli' as const,
+            supportsSessionResumption: false as const,
+            run,
+          }),
+          prepareBackgroundInvocation: vi.fn(),
+          parseBackgroundResult: vi.fn(),
+          estimateContextUsage: vi.fn().mockReturnValue({ inputTokens: 0, metrics: {} }),
+        },
+        config: makeAgentRunnerProviderConfig(),
+      }),
+    } as any;
+    return { started: startedP, run };
+  }
+
+  type AgentRunInputLike = {
+    abortSignal?: AbortSignal;
+    steering?: {
+      attach: (deliver: (m: { id: string; content: string }) => void) => void;
+      consumed: (id: string) => void;
+      close: () => void;
+    };
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    ctx = makeMockContext();
+    (ctx.hostToolsBridge as any).abortRun = vi.fn();
+    (ctx as any).executionEnvManager = {
+      destroyCreatedByRun: vi.fn().mockResolvedValue(1),
+      forgetRun: vi.fn(),
+    };
+    (ctx.repos as any).queue = Object.assign((ctx.repos as any).queue ?? {}, {
+      completeSteered: vi.fn().mockReturnValue(ok(true)),
+      completeMessagesSentDuring: vi.fn().mockReturnValue(ok([])),
+    });
+    runRegistry = new RunRegistry();
+    runner = new AgentRunner(ctx, { runRegistry });
+  });
+
+  it('registers a foreground run and unregisters it when the run ends', async () => {
+    const { started } = useHangingCliProvider();
+    const running = runner.run(makeQueueItem());
+    await started;
+    const runs = runRegistry.list();
+    expect(runs).toHaveLength(1);
+    expect(runs[0]).toMatchObject({ threadId: 'thread-001', queueItemId: 'qi-001', kind: 'foreground' });
+
+    runRegistry.abortRun(runs[0]!.runId, { kind: 'stopped', source: 'chat', requestedBy: 'u1' });
+    await running;
+    expect(runRegistry.list()).toHaveLength(0);
+  });
+
+  it('a stopped run is recorded as cancelled and returns ok so its queue item is not retried', async () => {
+    const { started } = useHangingCliProvider();
+    const running = runner.run(makeQueueItem());
+    const input = await started;
+    const [run] = runRegistry.list();
+
+    expect(runRegistry.abortRun(run!.runId, { kind: 'stopped', source: 'chat', requestedBy: 'u1' })).toBe(true);
+    const result = await running;
+
+    expect(result.isOk()).toBe(true);
+    expect(input.abortSignal?.aborted).toBe(true);
+    expect(ctx.repos.run.updateStatus).toHaveBeenCalledWith(
+      run!.runId,
+      'cancelled',
+      expect.objectContaining({ error: 'stopped via chat by u1' }),
+    );
+    expect(ctx.repos.run.updateStatus).not.toHaveBeenCalledWith(run!.runId, 'failed', expect.anything());
+    expect((ctx.hostToolsBridge as any).abortRun).toHaveBeenCalledWith(run!.runId);
+    expect((ctx as any).executionEnvManager.destroyCreatedByRun).toHaveBeenCalledWith(run!.runId);
+    expect(ctx.hostToolsBridge.unregisterRunAuthentication).toHaveBeenCalledWith(run!.runId);
+  });
+
+  it('a stop requested before the provider starts never starts the provider', async () => {
+    const { run } = useHangingCliProvider();
+    // Abort as soon as the run registers (still assembling context).
+    const originalRegister = runRegistry.register.bind(runRegistry);
+    runRegistry.register = (info) => {
+      const registration = originalRegister(info);
+      runRegistry.abortRun(info.runId, { kind: 'stopped', source: 'cli', requestedBy: 'talonctl' });
+      return registration;
+    };
+
+    const result = await runner.run(makeQueueItem());
+    expect(result.isOk()).toBe(true);
+    expect(run).not.toHaveBeenCalled();
+    expect(ctx.repos.run.updateStatus).toHaveBeenCalledWith(
+      expect.any(String),
+      'cancelled',
+      expect.objectContaining({ error: 'stopped via cli by talonctl' }),
+    );
+  });
+
+  describe('steering', () => {
+    function makeSteerable(supportsSteering: boolean) {
+      const { started, run } = useHangingCliProvider();
+      const entry = (ctx.providerRegistry as any).getDefault();
+      const original = entry.provider.createExecutionStrategy;
+      entry.provider.createExecutionStrategy = () => ({ ...original(), supportsSteering });
+      (ctx.providerRegistry as any).getDefault = vi.fn().mockReturnValue(entry);
+      (ctx.repos as any).queue = {
+        completeSteered: vi.fn().mockReturnValue(ok(true)),
+        completeMessagesSentDuring: vi.fn().mockReturnValue(ok([])),
+      };
+      return { started, run };
+    }
+
+    const offer = {
+      threadId: 'thread-001',
+      personaId: 'persona-001',
+      queueItemId: 'qi-002',
+      messageId: 'msg-002',
+      content: 'make that 2',
+    };
+
+    it('a stop drops every message handed to the run, consumed or not', async () => {
+      const { started } = makeSteerable(true);
+      const running = runner.run(makeQueueItem());
+      const input = await started;
+      expect(input.steering).toBeDefined();
+      const delivered: Array<{ id: string; content: string }> = [];
+      input.steering!.attach((m) => delivered.push(m));
+
+      expect(runRegistry.offerSteering(offer)).toBe(true);
+      expect(delivered[0]?.id).toBe('msg-002');
+      expect(delivered[0]?.content).toContain('make that 2');
+      // Consumption only records; queue items are settled when the run ends.
+      input.steering!.consumed('msg-002');
+      expect((ctx.repos as any).queue.completeSteered).not.toHaveBeenCalled();
+
+      const [run] = runRegistry.list();
+      runRegistry.abortRun(run!.runId, { kind: 'stopped', source: 'cli', requestedBy: 't', requestedAt: 5_000_000_000_000 });
+      await running;
+      expect((ctx.repos as any).queue.completeSteered).toHaveBeenCalledWith('qi-002');
+      // /stop is a hard stop: every user message sent while the run worked is dropped too.
+      expect((ctx.repos as any).queue.completeMessagesSentDuring).toHaveBeenCalledWith(
+        'thread-001',
+        run!.startedAt,
+        5_000_000_000_000,
+      );
+      // A stopped run takes no more messages.
+      expect(runRegistry.offerSteering({ ...offer, messageId: 'msg-003' })).toBe(false);
+    });
+
+    function useResolvableSteeringProvider() {
+      let release!: (result: { output: string; isError: boolean }) => void;
+      let failWith!: (error: Error) => void;
+      let started!: (input: AgentRunInputLike) => void;
+      const startedP = new Promise<AgentRunInputLike>((r) => (started = r));
+      ctx.providerRegistry = {
+        getDefault: vi.fn().mockReturnValue({
+          provider: {
+            name: 'steer-cli',
+            createExecutionStrategy: () => ({
+              type: 'cli' as const,
+              supportsSessionResumption: false as const,
+              supportsSteering: true,
+              run: (input: AgentRunInputLike) => {
+                started(input);
+                return new Promise((resolve, reject) => {
+                  release = ({ output, isError }) =>
+                    resolve({ output, sessionId: undefined, usage: { inputTokens: 1, outputTokens: 1 }, isError });
+                  failWith = reject;
+                });
+              },
+            }),
+            prepareBackgroundInvocation: vi.fn(),
+            parseBackgroundResult: vi.fn(),
+            estimateContextUsage: vi.fn().mockReturnValue({ inputTokens: 0, metrics: {} }),
+          },
+          config: makeAgentRunnerProviderConfig(),
+        }),
+      } as any;
+      (ctx.repos as any).queue = {
+        completeSteered: vi.fn().mockReturnValue(ok(true)),
+        completeMessagesSentDuring: vi.fn().mockReturnValue(ok([])),
+      };
+      return {
+        started: startedP,
+        release: (output: string) => release({ output, isError: false }),
+        fail: (message: string) => failWith(new Error(message)),
+      };
+    }
+
+    it('a run that succeeds completes only the messages its model consumed', async () => {
+      const provider = useResolvableSteeringProvider();
+      const running = runner.run(makeQueueItem());
+      const input = await provider.started;
+      input.steering!.attach(() => {});
+      runRegistry.offerSteering(offer);
+      runRegistry.offerSteering({ ...offer, queueItemId: 'qi-003', messageId: 'msg-003' });
+      input.steering!.consumed('msg-002');
+      provider.release('Changed to 2.');
+      expect((await running).isOk()).toBe(true);
+      expect((ctx.repos as any).queue.completeSteered).toHaveBeenCalledTimes(1);
+      expect((ctx.repos as any).queue.completeSteered).toHaveBeenCalledWith('qi-002');
+    });
+
+    it('a run that fails completes nothing, so its steered messages run after the retry', async () => {
+      const provider = useResolvableSteeringProvider();
+      const running = runner.run(makeQueueItem());
+      const input = await provider.started;
+      input.steering!.attach(() => {});
+      runRegistry.offerSteering(offer);
+      input.steering!.consumed('msg-002');
+      provider.fail('provider crashed');
+      expect((await running).isErr()).toBe(true);
+      expect((ctx.repos as any).queue.completeSteered).not.toHaveBeenCalled();
+    });
+
+    /** An SDK-style steering strategy driven by a test script. */
+    function useScriptedSdkProvider(
+      script: (input: AgentRunInputLike) => AsyncGenerator<Record<string, unknown>, void, unknown>,
+    ) {
+      ctx.providerRegistry = {
+        getDefault: vi.fn().mockReturnValue({
+          provider: {
+            name: 'scripted-sdk',
+            createExecutionStrategy: () => ({
+              type: 'sdk' as const,
+              supportsSessionResumption: false as const,
+              supportsSteering: true,
+              run: (input: AgentRunInputLike) => script(input),
+            }),
+            prepareBackgroundInvocation: vi.fn(),
+            parseBackgroundResult: vi.fn(),
+            estimateContextUsage: vi.fn().mockReturnValue({ inputTokens: 0, metrics: {} }),
+          },
+          config: makeAgentRunnerProviderConfig(),
+        }),
+      } as any;
+    }
+
+    it('a failure after a delivered turn does not run its steered message again', async () => {
+      useScriptedSdkProvider(async function* (input) {
+        input.steering!.attach(() => {});
+        expect(runRegistry.offerSteering(offer)).toBe(true);
+        input.steering!.consumed('msg-002');
+        yield { type: 'text', content: 'Changed it to 2.' };
+        yield { type: 'turn_end' };
+        throw new Error('turn 3 failed');
+      });
+      const result = await runner.run(makeQueueItem());
+      expect(result.isErr()).toBe(true);
+      // B was answered in a delivered turn: completed, not replayed.
+      expect((ctx.repos as any).queue.completeSteered).toHaveBeenCalledWith('qi-002');
+    });
+
+    it('a failure before the steered message was answered leaves it queued', async () => {
+      useScriptedSdkProvider(async function* (input) {
+        input.steering!.attach(() => {});
+        runRegistry.offerSteering(offer);
+        input.steering!.consumed('msg-002');
+        throw new Error('failed mid-turn');
+        yield { type: 'turn_end' };
+      });
+      expect((await runner.run(makeQueueItem())).isErr()).toBe(true);
+      expect((ctx.repos as any).queue.completeSteered).not.toHaveBeenCalled();
+    });
+
+    it('a stop after a delivered turn still stores the delivered text', async () => {
+      let stop!: () => void;
+      useScriptedSdkProvider(async function* (input) {
+        input.steering!.attach(() => {});
+        yield { type: 'text', content: 'Added 5 milk.' };
+        yield { type: 'turn_end' };
+        // A follow-up turn is running when the user stops.
+        stop();
+        await new Promise(() => {});
+      });
+      stop = () => {
+        const [run] = runRegistry.list();
+        runRegistry.abortRun(run!.runId, { kind: 'stopped', source: 'chat', requestedBy: 'u1' });
+      };
+      expect((await runner.run(makeQueueItem())).isOk()).toBe(true);
+      expect(ctx.repos.message.insert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          direction: 'outbound',
+          content: JSON.stringify({ body: 'Added 5 milk.' }),
+        }),
+      );
+      expect(ctx.repos.run.updateStatus).toHaveBeenCalledWith(expect.any(String), 'cancelled', expect.anything());
+    });
+
+    it('after the last turn the run is no longer stoppable, even while the provider winds down', async () => {
+      let windDown!: () => void;
+      let lastTurnSeen!: () => void;
+      const lastTurn = new Promise<void>((r) => (lastTurnSeen = r));
+      useScriptedSdkProvider(async function* (input) {
+        input.steering!.attach(() => {});
+        yield { type: 'text', content: 'Added 5 milk.' };
+        // Nothing pending: the provider closes its input before turn_end.
+        input.steering!.close();
+        yield { type: 'turn_end' };
+        lastTurnSeen();
+        await new Promise<void>((r) => (windDown = r));
+        yield { type: 'result', result: { output: 'Added 5 milk.', usage: { inputTokens: 1, outputTokens: 1 }, isError: false } };
+      });
+      const running = runner.run(makeQueueItem());
+      await lastTurn;
+      expect(runRegistry.list()).toHaveLength(0);
+      windDown();
+      expect((await running).isOk()).toBe(true);
+      expect(ctx.repos.run.updateStatus).toHaveBeenCalledWith(expect.any(String), 'completed', expect.anything());
+    });
+
+    it('once the provider is done the run can no longer be stopped (no false "Stopped.")', async () => {
+      const provider = useResolvableSteeringProvider();
+      const connector = ctx.channelRegistry.get('test-channel')!;
+      let releaseSend!: () => void;
+      let sending!: () => void;
+      const sendingP = new Promise<void>((r) => (sending = r));
+      vi.mocked(connector.send).mockImplementation(async (_target, output) => {
+        // Hold only the delivery of the answer; other sends pass through.
+        if ((output as { body?: string }).body === 'Added 2 milk.') {
+          sending();
+          await new Promise<void>((r) => (releaseSend = r));
+        }
+        return ok(undefined);
+      });
+      const running = runner.run(makeQueueItem());
+      await provider.started;
+      provider.release('Added 2 milk.');
+      await sendingP;
+      // Delivery is in progress: the run is no longer stoppable or steerable.
+      expect(runRegistry.list()).toHaveLength(0);
+      expect(runRegistry.offerSteering(offer)).toBe(false);
+      releaseSend();
+      expect((await running).isOk()).toBe(true);
+    });
+
+    it('gives no steering channel to a provider that cannot steer, or when steering is off', async () => {
+      let { started } = makeSteerable(false);
+      let running = runner.run(makeQueueItem());
+      let input = await started;
+      expect(input.steering).toBeUndefined();
+      expect(runRegistry.offerSteering(offer)).toBe(false);
+      runRegistry.abortRun(runRegistry.list()[0]!.runId, { kind: 'stopped', source: 'cli', requestedBy: 't' });
+      await running;
+
+      (ctx.config.agentRunner as any).steering = false;
+      ({ started } = makeSteerable(true));
+      running = runner.run(makeQueueItem());
+      input = await started;
+      expect(input.steering).toBeUndefined();
+      runRegistry.abortRun(runRegistry.list()[0]!.runId, { kind: 'stopped', source: 'cli', requestedBy: 't' });
+      await running;
+    });
+
+    it('never steers into A2A or schedule runs', async () => {
+      const { started } = makeSteerable(true);
+      const running = runner.run(makeQueueItem({ type: 'schedule' }));
+      const input = await started;
+      expect(input.steering).toBeUndefined();
+      runRegistry.abortRun(runRegistry.list()[0]!.runId, { kind: 'stopped', source: 'cli', requestedBy: 't' });
+      await running;
+    });
+  });
+
+  it('passes an abort signal that fires on timeout too', async () => {
+    runner = new AgentRunner(ctx, { runRegistry, queryTimeoutMs: 20 });
+    const { started } = useHangingCliProvider();
+    const running = runner.run(makeQueueItem());
+    const input = await started;
+    const result = await running;
+    expect(result.isErr()).toBe(true);
+    expect(input.abortSignal?.aborted).toBe(true);
+    expect(ctx.repos.run.updateStatus).toHaveBeenCalledWith(expect.any(String), 'failed', expect.anything());
+  });
+});
+
+describe('AgentRunner multi-turn delivery (steering)', () => {
+  it('delivers each turn separately, so a NO_REPLY turn stays silent and turns are not glued', async () => {
+    vi.clearAllMocks();
+    const ctx = makeMockContext();
+    const runner = new AgentRunner(ctx, { runRegistry: new RunRegistry() });
+    mockQuery.mockReset();
+    mockQuery.mockReturnValue(
+      (async function* () {
+        yield { type: 'assistant', message: { content: [{ type: 'text', text: 'NO_REPLY' }] } };
+        yield { type: 'result', result: 'NO_REPLY', session_id: 's1', usage: { input_tokens: 1, output_tokens: 1 }, is_error: false };
+        yield { type: 'assistant', message: { content: [{ type: 'text', text: 'Changed it to 2.' }] } };
+        yield { type: 'result', result: 'Changed it to 2.', session_id: 's1', usage: { input_tokens: 1, output_tokens: 1 }, is_error: false };
+      })(),
+    );
+
+    const result = await runner.run(makeQueueItem());
+    expect(result.isOk()).toBe(true);
+    const bodies = vi
+      .mocked(ctx.channelRegistry.get('test-channel')!.send)
+      .mock.calls.map((call) => (call[1] as { body: string }).body);
+    expect(bodies).toContain('Changed it to 2.');
+    expect(bodies.some((body) => body.includes('NO_REPLY'))).toBe(false);
+    expect(bodies.some((body) => body.includes('NO_REPLYChanged'))).toBe(false);
   });
 });

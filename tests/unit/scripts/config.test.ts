@@ -4,7 +4,12 @@ import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ScriptsConfigSchema } from '../../../src/core/config/config-schema.js';
 import type { ScriptsConfig } from '../../../src/core/config/config-schema.js';
-import { buildScriptBroker, SCRIPT_PROFILE, SCRIPT_WORKSPACE } from '../../../src/scripts/index.js';
+import {
+  buildScriptBroker,
+  SCRIPT_NETWORK_PROFILE,
+  SCRIPT_PROFILE,
+  SCRIPT_WORKSPACE,
+} from '../../../src/scripts/index.js';
 
 const IMAGE = `node@sha256:${'a'.repeat(64)}`;
 
@@ -23,7 +28,7 @@ describe('buildScriptBroker', () => {
     return ScriptsConfigSchema.parse({ enabled: true, root, image: IMAGE, ...extra });
   }
 
-  it('builds a broker with one profile, one workspace and one grant per persona', async () => {
+  it('builds a broker with an offline and a network profile, one workspace and grants per persona', async () => {
     const broker = buildScriptBroker(config({ runTimeoutMs: 45_000 }), ['a', 'b', 'a']);
     expect(broker.isOk()).toBe(true);
     const allowlist = (broker._unsafeUnwrap() as unknown as { opts: { allowlist: unknown } }).opts
@@ -39,11 +44,23 @@ describe('buildScriptBroker', () => {
           maxConcurrentExecsPerLease: 1,
           maxActiveLeases: 4,
         },
+        {
+          id: SCRIPT_NETWORK_PROFILE,
+          maxTimeoutMs: 45_000,
+          outputCapChars: 10_000,
+          maxArgvCount: 8,
+          maxArgvChars: 1_000,
+          maxConcurrentExecsPerLease: 1,
+          maxActiveLeases: 4,
+          network: true,
+        },
       ],
       workspaces: [{ id: SCRIPT_WORKSPACE, hostPath: root, mountTarget: '/scripts', mode: 'ro' }],
       grants: [
         { parentPersona: 'a', workerPersona: 'a', profile: 'script', workspace: 'scripts' },
+        { parentPersona: 'a', workerPersona: 'a', profile: 'script-network', workspace: 'scripts' },
         { parentPersona: 'b', workerPersona: 'b', profile: 'script', workspace: 'scripts' },
+        { parentPersona: 'b', workerPersona: 'b', profile: 'script-network', workspace: 'scripts' },
       ],
     });
   });
@@ -95,6 +112,7 @@ describe('ScriptsConfigSchema', () => {
       maxCallsPerRun: 200,
       judgeTimeoutMs: 60_000,
       approvalTtlMinutes: 1440,
+      network: true,
       toolClasses: {},
     });
   });

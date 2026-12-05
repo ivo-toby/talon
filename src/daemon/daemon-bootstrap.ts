@@ -9,12 +9,17 @@
  */
 
 import { checkContextBudget, observerTranscriptMaxChars } from '../core/config/context-budget.js';
+import { RunRegistry } from './run-registry.js';
+import { RunStopService, StopCommandHandler } from './run-stop.js';
+import { RunSteeringService } from './run-steering.js';
+import { InboundCommandChain } from '../pipeline/inbound-commands.js';
 import { join, resolve } from 'node:path';
 import { createRequire } from 'node:module';
 import { ok, err, type Result } from 'neverthrow';
 import type pino from 'pino';
 
 import { loadConfig } from '../core/config/config-loader.js';
+import type { TalondConfig } from '../core/config/config-types.js';
 import { createDatabase } from '../core/database/connection.js';
 import { runMigrations } from '../core/database/migrations/runner.js';
 import { BaseRepository } from '../core/database/repositories/base-repository.js';
@@ -72,7 +77,15 @@ import { ExecutionEnvManager } from '../execution-env/execution-env-manager.js';
 import { SpritesClient } from '../execution-env/sprites-client.js';
 import { SubAgentLoader } from '../subagents/subagent-loader.js';
 import { SubAgentRunner } from '../subagents/subagent-runner.js';
-import { ModelResolver } from '../subagents/model-resolver.js';
+import { ModelResolver, type AgentProviderEndpoint } from '../subagents/model-resolver.js';
+import type { SubAgentChainOverride } from '../subagents/subagent-model-chain.js';
+import {
+  describeNoFallback,
+  fallbackMaxTokens,
+  providerFallbackSummarizerKey,
+  requiredSummarizers,
+  resolveProviderFallbackModel,
+} from './summarizer-fallback.js';
 import {
   buildSubAgentModelChain,
   runSubAgentModelChain,
@@ -128,6 +141,7 @@ import { ImageStore } from '../images/image-store.js';
 import { ImageIngestionCoordinator } from '../images/image-ingestion.js';
 import { ImageService } from '../images/image-service.js';
 import { ImageLifecycleManager } from '../images/image-lifecycle.js';
+import { personaAllowsNativeTools } from '../personas/persona-native-tools.js';
 import {
   buildScriptRuntime,
   createChannelSender,
@@ -447,10 +461,23 @@ export async function bootstrap(
   let modelResolver: ModelResolver | null = null;
   if (mergedAgentMap.size > 0) {
     const agentMap = mergedAgentMap;
+    // Endpoints of openai-compatible agent-runner providers, for the
+    // summarizer fallback (`agent-provider:<name>` model entries).
+    const agentProviderEndpoints: Record<string, AgentProviderEndpoint> = {};
+    for (const [providerName, providerConfig] of Object.entries(config.agentRunner.providers)) {
+      if (!providerConfig.enabled) continue;
+      const resolved = resolveProviderFallbackModel(
+        providerName,
+        providerConfig,
+        config.auth.providers ?? {},
+      );
+      if (resolved.ok) agentProviderEndpoints[providerName] = resolved.fallback.endpoint;
+    }
     modelResolver = new ModelResolver(
       config.auth.providers ?? {},
       config.subagentCli,
       config.subagentSandbox,
+      agentProviderEndpoints,
     );
     subAgentRunner = new SubAgentRunner(
       agentMap,
@@ -586,36 +613,15 @@ export async function bootstrap(
 
     const subagentOverrides = config.subagents ?? {};
 
-    for (const summarizerName of requestedSummarizers) {
-      const summarizerAgent = mergedAgentMap.get(summarizerName);
-      if (!summarizerAgent) {
-        logger.warn(
-          { summarizer: summarizerName },
-          'bootstrap: configured summarizer sub-agent not found, skipping',
-        );
-        continue;
-      }
-
-      // Verify at least one model in the chain can resolve at boot time.
-      const overrideConfig = subagentOverrides[summarizerName];
-      const bootModelChain = buildSubAgentModelChain(summarizerAgent, overrideConfig);
-
-      const anyResolvable = await Promise.any(
-        bootModelChain.map(async (m) => {
-          const r = await modelResolver.resolve(m);
-          if (!r.isOk()) throw new Error('not resolvable');
-          return true;
-        }),
-      ).catch(() => false);
-
-      if (!anyResolvable) {
-        logger.warn(
-          { summarizer: summarizerName },
-          'bootstrap: no model in override chain could resolve for summarizer, skipping',
-        );
-        continue;
-      }
-
+    // Binds one summarizer sub-agent to its model chain. `overrideConfig`
+    // is the operator's `subagents.<name>` override, or the provider
+    // fallback chain from summarizer-fallback.ts.
+    const createBoundSummarizer = (
+      summarizerName: string,
+      summarizerAgent: NonNullable<ReturnType<typeof mergedAgentMap.get>>,
+      overrideConfig: SubAgentChainOverride | undefined,
+      resolver: ModelResolver,
+    ): import('./context-roller.js').SummarizerRunFn => {
       const summarizerPrompt = summarizerAgent.promptContents.join('\n\n');
 
       const boundSummarizer: import('./context-roller.js').SummarizerRunFn = async (
@@ -642,7 +648,7 @@ export async function bootstrap(
             agent: summarizerAgent,
             input,
             override: overrideConfig,
-            modelResolver,
+            modelResolver: resolver,
             logger: modelChainLogger,
             createContext: ({ model, entry, abortSignal, providerOptions }) => ({
               threadId,
@@ -689,7 +695,117 @@ export async function bootstrap(
         });
       };
 
-      boundSummarizers.set(summarizerName, boundSummarizer);
+      return boundSummarizer;
+    };
+
+    for (const summarizerName of requestedSummarizers) {
+      const summarizerAgent = mergedAgentMap.get(summarizerName);
+      if (!summarizerAgent) {
+        logger.warn(
+          { summarizer: summarizerName },
+          'bootstrap: configured summarizer sub-agent not found, skipping',
+        );
+        continue;
+      }
+
+      // Verify at least one model in the chain can resolve at boot time.
+      const overrideConfig = subagentOverrides[summarizerName];
+      const bootModelChain = buildSubAgentModelChain(summarizerAgent, overrideConfig);
+
+      const anyResolvable = await Promise.any(
+        bootModelChain.map(async (m) => {
+          const r = await modelResolver.resolve(m);
+          if (!r.isOk()) throw new Error('not resolvable');
+          return true;
+        }),
+      ).catch(() => false);
+
+      if (!anyResolvable) {
+        logger.warn(
+          { summarizer: summarizerName },
+          'bootstrap: no model in override chain could resolve for summarizer, skipping',
+        );
+        continue;
+      }
+
+      boundSummarizers.set(
+        summarizerName,
+        createBoundSummarizer(summarizerName, summarizerAgent, overrideConfig, modelResolver),
+      );
+    }
+
+    // Providers whose summarizers did not resolve: an openai-compatible
+    // provider falls back to its own main model, so rotation works without
+    // any cost beyond that model. Claude Code and Codex compact their own
+    // sessions; they (and Gemini) get no fallback. See summarizer-fallback.ts.
+    for (const [providerName, providerConfig] of enabledContextProviders) {
+      if (!providerConfig.enabled) continue;
+      const summarizer = providerConfig.contextManagement.summarizer;
+      if (!summarizer) continue;
+      const missing = requiredSummarizers(summarizer).filter((name) => !boundSummarizers.has(name));
+      if (missing.length === 0) continue;
+
+      // An explicit subagents.<name> override is the operator's choice, even
+      // when it does not resolve: report it rather than replace it.
+      const overridden = missing.filter((name) => subagentOverrides[name] !== undefined);
+      if (overridden.length > 0) {
+        logger.warn(
+          { provider: providerName, summarizers: overridden },
+          'bootstrap: configured subagents override does not resolve; no main-model fallback replaces it, so context rotation is off for this provider until it is fixed',
+        );
+      }
+      const fallbackCandidates = missing.filter((name) => subagentOverrides[name] === undefined);
+      if (fallbackCandidates.length === 0) continue;
+
+      const resolved = resolveProviderFallbackModel(
+        providerName,
+        providerConfig,
+        config.auth.providers ?? {},
+      );
+      if (!resolved.ok) {
+        logger.warn(
+          {
+            provider: providerName,
+            summarizers: fallbackCandidates,
+            reason: describeNoFallback(resolved.reason),
+          },
+          'bootstrap: summarizer unavailable and no main-model fallback; context rotation is off for this provider',
+        );
+        continue;
+      }
+      const fallback = resolved.fallback;
+      for (const name of fallbackCandidates) {
+        const summarizerAgent = mergedAgentMap.get(name);
+        if (!summarizerAgent) continue;
+        const fallbackOverride: SubAgentChainOverride = {
+          model: [
+            {
+              provider: fallback.modelProvider,
+              name: fallback.modelName,
+              maxTokens: fallbackMaxTokens(
+                summarizerAgent.manifest.model.maxTokens,
+                providerConfig.contextWindowTokens,
+              ),
+              ...(fallback.providerOptions ? { providerOptions: fallback.providerOptions } : {}),
+            },
+          ],
+        };
+        boundSummarizers.set(
+          providerFallbackSummarizerKey(name, providerName),
+          createBoundSummarizer(name, summarizerAgent, fallbackOverride, modelResolver),
+        );
+        logger.warn(
+          {
+            provider: providerName,
+            summarizer: name,
+            model: fallback.modelName,
+            ...(fallback.usesResponsesApi ? { api: 'chat-completions' } : {}),
+          },
+          fallback.usesResponsesApi
+            ? `bootstrap: ${name} runs on the provider's main model (fallback) over Chat Completions, although the provider uses the Responses API; set subagents.${name} for a dedicated model`
+            : `bootstrap: ${name} runs on the provider's main model (fallback); set subagents.${name} for a dedicated model`,
+        );
+      }
     }
 
     const defaultSummarizer =
@@ -876,7 +992,11 @@ export async function bootstrap(
       provenMcpServers.clear();
       for (const serverName of allowedMcpServerNames) provenMcpServers.add(serverName);
       const voiceTools = filterVoiceMcpTools(persona.resolvedCapabilities);
-      const nativeToolsDisabled = hasOAuthMcpAuth(personaRuntimeContext.mcpServers);
+      // Must match the runner's computation exactly: the voice gate compares
+      // this snapshot with the run's own tool list.
+      const nativeToolsDisabled =
+        !personaAllowsNativeTools(persona.config) ||
+        hasOAuthMcpAuth(personaRuntimeContext.mcpServers);
       return voicePolicy!.capture({
         generation: voiceGeneration.value,
         ownerId: owner.ownerId,
@@ -1146,6 +1266,37 @@ export async function bootstrap(
   // events admit durable Images; text-only events take the exact same path
   // as before.
   const router = new ChannelRouter(repos.binding, logger);
+  // In-flight runs and `/stop`: the registry outlives AgentRunner rebuilds,
+  // and the pipeline answers `/stop` before a message is queued.
+  const runRegistry = new RunRegistry();
+  const runStopService = new RunStopService({
+    registry: runRegistry,
+    auditLogger,
+    logger,
+    // Created below (step 16); only read when a stop request arrives.
+    getA2ATaskMapper: (): A2ATaskMapper | null => a2aTaskMapper,
+  });
+  let liveConfig = (): TalondConfig => config;
+  const runSteering = new RunSteeringService({
+    registry: runRegistry,
+    logger,
+    // Read per message from the live context once it exists (step 17), so a
+    // hot reload of agentRunner.steering applies.
+    isEnabled: (): boolean => liveConfig().agentRunner.steering !== false,
+    // A lookup failure (null) refuses steering; the message then just queues.
+    olderWaitingItems: (threadId: string, queueItemId: string): string[] | null => {
+      const result = repos.queue.findOlderWaiting(threadId, queueItemId);
+      if (result.isOk()) return result.value;
+      logger.warn(
+        { threadId, queueItemId, err: result.error.message },
+        'run-steering: queue lookup failed; message stays queued',
+      );
+      return null;
+    },
+  });
+  const inboundCommands = new InboundCommandChain([
+    new StopCommandHandler({ stopService: runStopService, channelRegistry, logger }),
+  ]);
   const messagePipeline = new MessagePipeline(
     repos.message,
     repos.thread,
@@ -1156,6 +1307,8 @@ export async function bootstrap(
     logger,
     imageIngestionCoordinator,
     repos.messageRef,
+    inboundCommands,
+    runSteering,
   );
 
   registerChannels(config, channelRegistry, {
@@ -1232,6 +1385,8 @@ export async function bootstrap(
     logger,
     a2aServer,
     a2aTaskMapper,
+    runRegistry,
+    runStopService,
     voiceStore,
     voicePolicy,
     voiceAuth,
@@ -1308,6 +1463,7 @@ export async function bootstrap(
   (partialCtx as { scriptService?: ScriptService | null }).scriptService = scriptService;
 
   const ctx = partialCtx as DaemonContext;
+  liveConfig = (): TalondConfig => ctx.config;
   daemonContextRef.current = ctx;
 
   logger.info('bootstrap: context ready');

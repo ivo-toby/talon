@@ -19,8 +19,30 @@ import type {
 } from '../../core/database/repositories/thread-repository.js';
 import type { BindingRepository } from '../../core/database/repositories/binding-repository.js';
 import type { MessageRefRepository } from '../../core/database/repositories/message-ref-repository.js';
-import type { AgentOutput, OutboundReplyTarget } from '../../channels/channel-types.js';
+import type {
+  AgentOutput,
+  ChannelConnector,
+  OutboundReplyTarget,
+  SendReceipt,
+} from '../../channels/channel-types.js';
 import { ToolError } from '../../core/errors/error-types.js';
+import type { ResolvedCapabilities } from '../../personas/persona-types.js';
+import { hasCapabilityPrefix } from '../tool-filter.js';
+import {
+  resolveOutboundAttachments,
+  type OutboundAttachmentPolicy,
+} from '../../attachments/outbound-attachment-resolver.js';
+import {
+  toAttachmentMetadata,
+  type OutboundAttachment,
+  type OutboundAttachmentMetadata,
+  type OutboundAttachmentRefusal,
+} from '../../attachments/outbound-attachment-types.js';
+import {
+  attachmentFailureNotice,
+  attachmentLedgerText,
+  attachmentSummaryLine,
+} from '../../attachments/outbound-attachment-text.js';
 import {
   isVoiceObservationContext,
   type VoiceObservationContext,
@@ -83,7 +105,16 @@ export interface ChannelSendArgs {
    * and `channel.broadcast`.
    */
   externalChatId?: string;
+  /**
+   * Files to attach, each an absolute host path inside
+   * `attachments.outbound.allowedRoots`. Requires the `channel.attach`
+   * capability. When present, `content` may be empty.
+   */
+  attachments?: unknown;
 }
+
+/** Capability label prefix that allows attachments on channel.send. */
+export const CHANNEL_ATTACH_CAPABILITY = 'channel.attach';
 
 /** Execution context passed to every tool handler. */
 export interface ToolExecutionContext {
@@ -101,6 +132,18 @@ export interface ToolExecutionContext {
   backgroundTaskId?: string;
   primaryExecutionEnvId?: string;
   allowedHostRoots?: string[];
+  /**
+   * Server-owned. For a schedule run on a dedicated schedule thread: the
+   * conversation thread the schedule was created in, when that chat is routed
+   * to the same persona (`src/daemon/schedule-origin.ts`). `db.query` reads it
+   * alongside `threadId`; `memory.access` and `subagent.invoke` use it only
+   * for calls with `scope: 'conversation'` (`memory-scope.ts`). Set by the
+   * host-tools bridge from the run's registration; a client-supplied value is
+   * rejected.
+   */
+  originThreadId?: string;
+  /** Server-owned. True for a schedule run (queue item type `schedule`). */
+  scheduleRun?: boolean;
 }
 
 /**
@@ -140,25 +183,28 @@ export class ChannelSendHandler {
         'findByChannelAndThread' | 'findDefaultForChannel'
       >;
       /**
-       * When provided, the recipient thread's session is force-rotated
-       * whenever an outbound message is persisted to a thread other than
-       * the current run's thread (the scheduled-task cross-thread case).
-       * Without this, the next run on the recipient thread resumes its
-       * codex session and ContextAssembler is skipped (agent-runner.ts),
-       * so the agent never sees the scheduled outbound in context — even
-       * though it's in the DB. Rotating forces a fresh session and lets
-       * ContextAssembler inject the recent messages including the
-       * scheduled outbound. The cost is one cache miss per cross-thread
-       * delivery; acceptable for scheduled tasks (few per hour).
-       */
-      sessionTracker?: { rotateSession: (threadId: string) => void };
-      /**
        * Message ledger. When provided, a `replyTo` target is completed from
        * it (author and text, which some providers need to build a quote) and
        * the sent message's provider ID is recorded on the recipient thread so
        * later replies and reactions on it resolve.
        */
       messageRefRepository?: Pick<MessageRefRepository, 'find' | 'record'>;
+      /**
+       * Resolves the calling persona's capabilities, fail-closed. Required
+       * for attachments: without it every attachment request is refused.
+       */
+      resolveCapabilities?: (personaId: string) => ResolvedCapabilities;
+      /**
+       * Outbound attachment policy from `attachments.outbound`. Without it
+       * (or with no allowed roots) attachments are disabled.
+       */
+      attachmentPolicy?: OutboundAttachmentPolicy;
+      /**
+       * Returns the thread artifacts directory. When set, the run's own
+       * thread artifacts directory is an extra allowed root, exempt from
+       * the policy's `deniedPaths` (which include the data directory).
+       */
+      threadArtifactsDir?: (threadId: string) => string;
       logger: pino.Logger;
     },
   ) {}
@@ -203,7 +249,13 @@ export class ChannelSendHandler {
       return { requestId, tool: 'channel.send', status: 'error', error: error.message };
     }
 
-    if (!content || typeof content !== 'string' || content.trim() === '') {
+    const hasAttachments = Array.isArray(args.attachments)
+      ? args.attachments.length > 0
+      : args.attachments !== undefined && args.attachments !== null;
+    if (
+      typeof content !== 'string' ||
+      (content.trim() === '' && !hasAttachments)
+    ) {
       const error = new ToolError('channel.send: content is required and must be a non-empty string');
       this.deps.logger.warn(
         voiceObservation
@@ -243,6 +295,17 @@ export class ChannelSendHandler {
       return { requestId, tool: 'channel.send', status: 'error', error: error.message };
     }
 
+    // Attachments are validated and read before anything is sent: a refused
+    // request sends nothing, not even the text.
+    let attachments: OutboundAttachment[] = [];
+    if (hasAttachments) {
+      const prepared = await this.prepareAttachments(args.attachments, connector, context);
+      if (!Array.isArray(prepared)) {
+        return { requestId, tool: 'channel.send', status: 'error', error: prepared.error };
+      }
+      attachments = prepared;
+    }
+
     // Allocate the delivery identity before sending so connectors and the
     // persisted outbound row refer to the same message.
     const messageId = randomUUID();
@@ -253,6 +316,7 @@ export class ChannelSendHandler {
       body: content,
       messageId,
       sourceRunId: context.runId,
+      ...(attachments.length > 0 ? { attachments } : {}),
     };
 
     // Resolve the thread's external_id (e.g. Telegram chat_id) from the DB.
@@ -339,6 +403,23 @@ export class ChannelSendHandler {
       return { requestId, tool: 'channel.send', status: 'error', error: msg };
     }
 
+    const receipt: SendReceipt | undefined = result.value ?? undefined;
+    const outcomes = this.attachmentOutcomes(attachments, receipt);
+    const failed = outcomes.filter((o) => o.status === 'failed');
+    const textSent = content.trim() !== '';
+    if (!textSent && attachments.length > 0 && failed.length === attachments.length) {
+      const msg =
+        'channel.send: no attachment could be delivered, and there was no text — nothing was sent. ' +
+        failed.map((o) => `[${o.index}] ${o.filename}: ${o.error ?? 'failed'}`).join('; ');
+      this.deps.logger.error(
+        voiceObservation
+          ? voiceDiagnosticFields(voiceObservation, { errorCategory: 'unknown' })
+          : { requestId, channelId, attachmentsFailed: failed.length },
+        'channel.send: all attachments failed',
+      );
+      return { requestId, tool: 'channel.send', status: 'error', error: msg };
+    }
+
     this.deps.logger.info(
       voiceObservation
         ? voiceDiagnosticFields(voiceObservation, { event: 'message_sent' })
@@ -355,21 +436,58 @@ export class ChannelSendHandler {
               : scheduleOriginId
                 ? 'schedule origin'
                 : 'current thread',
+            ...(attachments.length > 0
+              ? {
+                  attachments: attachments.map((a, index) => ({
+                    index,
+                    mimeType: a.mimeType,
+                    size: a.size,
+                    sha256: a.sha256.slice(0, 16),
+                    status: outcomes[index]?.status,
+                  })),
+                }
+              : {}),
           },
       'channel.send: message sent successfully',
     );
+
+    // Tell the human, in plain words, when an attachment did not make it.
+    if (failed.length > 0) {
+      const notice = await connector.send(externalThreadId, {
+        body: attachmentFailureNotice(failed.map((o) => o.filename)),
+        sourceRunId: context.runId,
+      });
+      if (notice.isErr()) {
+        this.deps.logger.warn(
+          { requestId, channelId, err: notice.error },
+          'channel.send: failed to deliver attachment-failure notice',
+        );
+      }
+    }
+
+    const sentMetadata = attachments
+      .filter((_, index) => outcomes[index]?.status === 'sent')
+      .map(toAttachmentMetadata);
     this.persistOutboundMessage({
       requestId,
       runId: context.runId,
       channelName: channelId,
       externalThreadId,
-      content,
+      content: attachmentSummaryLine(content, sentMetadata),
       personaId: context.personaId,
       runThreadId: context.threadId,
       messageId,
-      ...(result.value?.externalMessageId
-        ? { externalMessageId: result.value.externalMessageId }
+      ...(receipt?.externalMessageId
+        ? { externalMessageId: receipt.externalMessageId }
         : {}),
+      ...(sentMetadata.length > 0 ? { attachments: sentMetadata } : {}),
+      attachmentRefs: outcomes
+        .filter((o) => o.status === 'sent' && o.externalMessageId !== undefined &&
+          o.externalMessageId !== receipt?.externalMessageId)
+        .map((o) => ({
+          externalMessageId: o.externalMessageId!,
+          text: attachmentLedgerText(attachments[o.index]),
+        })),
       ...(voiceObservation ? { voiceObservation } : {}),
     });
 
@@ -377,8 +495,129 @@ export class ChannelSendHandler {
       requestId,
       tool: 'channel.send',
       status: 'success',
-      result: { channelId, sent: true },
+      result: {
+        channelId,
+        sent: true,
+        ...(attachments.length > 0
+          ? {
+              attachments: outcomes.map((o) => ({
+                index: o.index,
+                filename: o.filename,
+                status: o.status,
+                ...(o.error !== undefined ? { error: o.error } : {}),
+              })),
+              ...(failed.length > 0
+                ? {
+                    note:
+                      `${failed.length} of ${attachments.length} attachments failed; the recipient was told which. ` +
+                      'Retry them, or describe the file instead.',
+                  }
+                : {}),
+            }
+          : {}),
+      },
     };
+  }
+
+  /**
+   * Checks capability, voice and connector support, then validates and reads
+   * the requested files. Returns the attachments, or an error message that
+   * lists every refusal by index and code. Nothing has been sent either way.
+   */
+  private async prepareAttachments(
+    requested: unknown,
+    connector: ChannelConnector,
+    context: ToolExecutionContext,
+  ): Promise<OutboundAttachment[] | { error: string }> {
+    const refuse = (refusals: OutboundAttachmentRefusal[]): { error: string } => {
+      this.deps.logger.warn(
+        {
+          requestId: context.requestId ?? 'unknown',
+          personaId: context.personaId,
+          channelId: connector.name,
+          refusals: refusals.map((r) => ({ index: r.index, code: r.code })),
+        },
+        'channel.send: attachments refused before sending',
+      );
+      return {
+        error:
+          'channel.send: attachments refused — nothing was sent.\n' +
+          refusals.map((r) => `- [${r.code}] ${r.message}`).join('\n'),
+      };
+    };
+
+    if (context.voiceObservation !== undefined) {
+      return refuse([
+        { index: -1, code: 'channel_unsupported', message: 'Attachments cannot be sent from a voice session.' },
+      ]);
+    }
+    const capabilities = this.deps.resolveCapabilities?.(context.personaId) ?? {
+      allow: [],
+      requireApproval: [],
+    };
+    if (!hasCapabilityPrefix(capabilities, CHANNEL_ATTACH_CAPABILITY)) {
+      return refuse([
+        {
+          index: -1,
+          code: 'capability_denied',
+          message: `This persona is not granted ${CHANNEL_ATTACH_CAPABILITY}; send the text alone and describe the file instead.`,
+        },
+      ]);
+    }
+    const support = connector.outboundAttachments;
+    if (support === undefined) {
+      return refuse([
+        {
+          index: -1,
+          code: 'channel_unsupported',
+          message: `Channel "${connector.name}" (${connector.type}) does not support attachments; describe the file or give its location instead.`,
+        },
+      ]);
+    }
+    const basePolicy = this.deps.attachmentPolicy;
+    if (basePolicy === undefined) {
+      return refuse([
+        { index: -1, code: 'attachments_disabled', message: 'Outbound attachments are not enabled on this Talon.' },
+      ]);
+    }
+    const artifactsDir = this.deps.threadArtifactsDir?.(context.threadId);
+    const policy: OutboundAttachmentPolicy =
+      artifactsDir === undefined
+        ? basePolicy
+        : {
+            ...basePolicy,
+            allowedRoots: [...basePolicy.allowedRoots, artifactsDir],
+            exemptRoots: [...(basePolicy.exemptRoots ?? []), artifactsDir],
+          };
+    const resolved = await resolveOutboundAttachments(requested, policy, support);
+    return resolved.isErr() ? refuse(resolved.error) : resolved.value;
+  }
+
+  /** Per-attachment outcome, from the connector's receipt. */
+  private attachmentOutcomes(
+    attachments: readonly OutboundAttachment[],
+    receipt: SendReceipt | undefined,
+  ): Array<{
+    index: number;
+    filename: string;
+    status: 'sent' | 'failed';
+    externalMessageId?: string;
+    error?: string;
+  }> {
+    return attachments.map((attachment, index) => {
+      const delivered = receipt?.attachments?.find((r) => r.index === index);
+      return {
+        index,
+        filename: attachment.filename,
+        // A connector that declares support must report each item; a missing
+        // entry is treated as sent without a ledger ID.
+        status: delivered?.status ?? 'sent',
+        ...(delivered?.externalMessageId !== undefined
+          ? { externalMessageId: delivered.externalMessageId }
+          : {}),
+        ...(delivered?.error !== undefined ? { error: delivered.error } : {}),
+      };
+    });
   }
 
   /**
@@ -428,12 +667,16 @@ export class ChannelSendHandler {
     messageId: string;
     /** Provider ID of the sent message, when the connector reported one. */
     externalMessageId?: string;
+    /** Metadata of the attachments that were delivered (never bytes or paths). */
+    attachments?: OutboundAttachmentMetadata[];
+    /** Ledger entries for attachment messages beyond `externalMessageId`. */
+    attachmentRefs?: Array<{ externalMessageId: string; text: string }>;
     /**
      * The thread the current run is executing on. When the resolved
      * recipient thread differs from this (cross-thread delivery — the
-     * scheduled-task case), the recipient's session is force-rotated so
-     * the next run there starts fresh and ContextAssembler injects this
-     * outbound into context.
+     * scheduled-task case), the recipient keeps its provider session: the
+     * next resumed run there is shown this outbound in its live content
+     * (`src/daemon/cross-thread-outbound.ts`).
      */
     runThreadId: string;
     voiceObservation?: VoiceObservationContext;
@@ -475,7 +718,10 @@ export class ChannelSendHandler {
       id: input.messageId,
       thread_id: targetThread.id,
       direction: 'outbound',
-      content: JSON.stringify({ body: input.content }),
+      content: JSON.stringify({
+        body: input.content,
+        ...(input.attachments ? { attachments: input.attachments } : {}),
+      }),
       idempotency_key: `channel-send:${input.runId}:${idempotencyRequestId}`,
       provider_id: null,
       run_id: input.runId,
@@ -499,13 +745,19 @@ export class ChannelSendHandler {
 
     // Record the sent message in the ledger of the thread it was persisted
     // to, so a reply or reaction on it reaches that thread's conversation.
-    if (this.deps.messageRefRepository && input.externalMessageId) {
-      const recorded = this.deps.messageRefRepository.record({
+    const refs = [
+      ...(input.externalMessageId
+        ? [{ externalMessageId: input.externalMessageId, text: input.content }]
+        : []),
+      ...(input.attachmentRefs ?? []),
+    ];
+    for (const ref of this.deps.messageRefRepository ? refs : []) {
+      const recorded = this.deps.messageRefRepository!.record({
         thread_id: targetThread.id,
-        external_id: input.externalMessageId,
+        external_id: ref.externalMessageId,
         direction: 'outbound',
         message_id: input.messageId,
-        text: input.content,
+        text: ref.text,
       });
       if (recorded.isErr()) {
         this.deps.logger.warn(
@@ -517,30 +769,23 @@ export class ChannelSendHandler {
       }
     }
 
-    // Cross-thread delivery: the outbound was persisted to a thread other
-    // than the current run's thread (scheduled-task case). Force-rotate
-    // the recipient's session so the next run there starts fresh —
-    // ContextAssembler will inject this outbound into context. Without
-    // this, a resumed codex session on the recipient thread would skip
-    // ContextAssembler (agent-runner.ts) and never see the scheduled
-    // message, even though it's in the DB. Observed in production: agent
-    // asked "what's on your plate today?" via scheduled task, user
-    // replied, agent had no context for the reply.
-    if (
-      this.deps.sessionTracker &&
-      targetThread.id !== input.runThreadId
-    ) {
-      this.deps.sessionTracker.rotateSession(targetThread.id);
+    // Cross-thread delivery (scheduled-task case) deliberately leaves the
+    // recipient's provider session alone. Discarding it lost the whole
+    // conversation without a summary; instead the next resumed run on the
+    // recipient thread derives the outbounds it has not seen from the
+    // database and shows them in its live content
+    // (src/daemon/cross-thread-outbound.ts).
+    if (targetThread.id !== input.runThreadId) {
       this.deps.logger.info(
         input.voiceObservation
-          ? voiceDiagnosticFields(input.voiceObservation, { event: 'recipient_session_rotated' })
+          ? voiceDiagnosticFields(input.voiceObservation, { event: 'cross_thread_outbound_persisted' })
           : {
               requestId: input.requestId,
               runId: input.runId,
               recipientThreadId: targetThread.id,
               runThreadId: input.runThreadId,
             },
-        'channel.send: rotated recipient session after cross-thread outbound persistence',
+        'channel.send: persisted cross-thread outbound; recipient session kept',
       );
     }
   }

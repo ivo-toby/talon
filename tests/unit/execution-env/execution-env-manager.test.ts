@@ -111,6 +111,30 @@ describe('ExecutionEnvManager', () => {
     });
   }
 
+  it('destroys the autoDestroy environments a stopped run created, and only those', async () => {
+    const manager = createManager();
+    client.create
+      .mockResolvedValueOnce({ spriteId: 'sprite-a' })
+      .mockResolvedValueOnce({ spriteId: 'sprite-keep' })
+      .mockResolvedValueOnce({ spriteId: 'sprite-other' });
+    const a = (await manager.create({ threadId: 't', personaId: 'p', createdByRunId: 'run-1' }))._unsafeUnwrap();
+    const keep = (
+      await manager.create({ threadId: 't', personaId: 'p', createdByRunId: 'run-1', autoDestroy: false })
+    )._unsafeUnwrap();
+    const other = (await manager.create({ threadId: 't', personaId: 'p', createdByRunId: 'run-2' }))._unsafeUnwrap();
+
+    expect(await manager.destroyCreatedByRun('run-1')).toBe(1);
+    expect(client.destroy).toHaveBeenCalledWith('sprite-a');
+    expect(client.destroy).not.toHaveBeenCalledWith('sprite-keep');
+    expect(repository.findById(a.id)._unsafeUnwrap()?.status).toBe('destroyed');
+    expect(repository.findById(keep.id)._unsafeUnwrap()?.status).toBe('ready');
+    // A second call has nothing left; a run that ended normally is forgotten.
+    expect(await manager.destroyCreatedByRun('run-1')).toBe(0);
+    manager.forgetRun('run-2');
+    expect(await manager.destroyCreatedByRun('run-2')).toBe(0);
+    expect(repository.findById(other.id)._unsafeUnwrap()?.status).toBe('ready');
+  });
+
   it('creates and persists a ready execution environment', async () => {
     const manager = createManager();
 
@@ -137,6 +161,17 @@ describe('ExecutionEnvManager', () => {
         }),
       }),
     );
+  });
+
+  it('stores and uses the working directory that exists in the environment', async () => {
+    client.create.mockResolvedValueOnce({ spriteId: 'sprite-123', workingDirectory: '/home/sprite' });
+    const manager = createManager();
+
+    const env = (await manager.create({ threadId: 'thread-1', personaId: 'persona-1' }))._unsafeUnwrap();
+
+    expect(env.workingDirectory).toBe('/home/sprite');
+    await manager.exec({ envId: env.id, command: 'pwd' });
+    expect(client.exec).toHaveBeenCalledWith(expect.objectContaining({ cwd: '/home/sprite' }));
   });
 
   it('destroys an environment and marks it destroyed in the repository', async () => {

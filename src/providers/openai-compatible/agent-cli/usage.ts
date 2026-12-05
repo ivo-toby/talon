@@ -28,7 +28,19 @@
  * These are exposed as two distinct extractors so the caller can maintain
  * separate accumulators and surface both upstream. Mixing the two within a
  * single snapshot is never correct.
+ *
+ * `payload.output.usage` depends on the chunk type
+ * ------------------------------------------------
+ * Current Mastra (1.83) puts usage in `payload.output.usage` on BOTH chunk
+ * kinds, with a different meaning: on `step-finish` it is that step's own
+ * count, on `finish` it is the total of the loop. No other location is
+ * filled. The extractors therefore take the chunk type; reading
+ * `output.usage` as cumulative regardless of the type left the per-step
+ * accumulator empty, and rotation gating then fell back to the run total.
  */
+
+/** Chunk type that carries one model call's own usage in `output.usage`. */
+const STEP_FINISH_CHUNK = 'step-finish';
 
 export interface UsageSnapshot {
   inputTokens?: number;
@@ -44,9 +56,9 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
  * Extract PER-STEP usage from a stream chunk payload.
  *
  * Scans only the locations that carry per-step (single-turn) token counts:
- * `payload.usage` and `payload.stepResult.usage`. Returns `undefined` if
- * neither is present, so callers never mistake cumulative shapes for
- * per-step data.
+ * `payload.usage`, `payload.stepResult.usage` and, on a `step-finish` chunk
+ * only, `payload.output.usage`. Returns `undefined` if none is present, so
+ * callers never mistake cumulative shapes for per-step data.
  */
 export function extractPerStepUsage(
   payload: Record<string, unknown>,
@@ -54,14 +66,10 @@ export function extractPerStepUsage(
 ): UsageSnapshot | undefined {
   const stepResult = isRecord(payload.stepResult) ? payload.stepResult : undefined;
   const output = isRecord(payload.output) ? payload.output : undefined;
-  // Current Mastra puts the per-step usage of a `step-finish` chunk on
-  // `payload.output.usage` (the same location a `finish` chunk uses for the
-  // loop total). Without this, per-step usage is never found and rotation
-  // gating falls back to the cumulative total of every tool step.
   const candidates: unknown[] = [
     payload.usage,
     stepResult?.usage,
-    chunkType === 'step-finish' ? output?.usage : undefined,
+    ...(chunkType === STEP_FINISH_CHUNK ? [output?.usage] : []),
   ];
   for (const candidate of candidates) {
     const snapshot = toUsageSnapshot(candidate);
@@ -76,7 +84,8 @@ export function extractPerStepUsage(
  * Extract CUMULATIVE usage from a stream chunk payload.
  *
  * Scans only the locations that carry running totals across the agent
- * loop: `payload.output.usage` (final cumulative on finish chunks),
+ * loop: `payload.output.usage` (final cumulative on finish chunks, skipped
+ * on a `step-finish` chunk where it is that step's own count),
  * `payload.totalUsage`, and `payload.stepResult.totalUsage`. Returns
  * `undefined` if none is present.
  */
@@ -86,9 +95,8 @@ export function extractCumulativeUsage(
 ): UsageSnapshot | undefined {
   const stepResult = isRecord(payload.stepResult) ? payload.stepResult : undefined;
   const output = isRecord(payload.output) ? payload.output : undefined;
-  // On a `step-finish` chunk `output.usage` is per-step, not a running total.
   const candidates: unknown[] = [
-    chunkType === 'step-finish' ? undefined : output?.usage,
+    ...(chunkType === STEP_FINISH_CHUNK ? [] : [output?.usage]),
     payload.totalUsage,
     stepResult?.totalUsage,
   ];
@@ -144,10 +152,7 @@ export function toUsageSnapshot(value: unknown): UsageSnapshot | undefined {
  * avoid (e.g. by extracting via `extractPerStepUsage` vs
  * `extractCumulativeUsage` and routing into the matching accumulator).
  */
-export function mergeUsage(
-  current: UsageSnapshot | undefined,
-  next: UsageSnapshot,
-): UsageSnapshot {
+export function mergeUsage(current: UsageSnapshot | undefined, next: UsageSnapshot): UsageSnapshot {
   return {
     inputTokens: next.inputTokens ?? current?.inputTokens,
     outputTokens: next.outputTokens ?? current?.outputTokens,
@@ -175,15 +180,17 @@ export function chooseUsage(
 
 function hasNonZeroSignal(usage: UsageSnapshot): boolean {
   return (
-    (usage.inputTokens ?? 0) > 0
-    || (usage.outputTokens ?? 0) > 0
-    || (usage.cachedInputTokens ?? 0) > 0
+    (usage.inputTokens ?? 0) > 0 ||
+    (usage.outputTokens ?? 0) > 0 ||
+    (usage.cachedInputTokens ?? 0) > 0
   );
 }
 
-export function normalizeUsage(
-  usage: UsageSnapshot | undefined,
-): { inputTokens: number; outputTokens: number; cacheReadTokens?: number } {
+export function normalizeUsage(usage: UsageSnapshot | undefined): {
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens?: number;
+} {
   return {
     inputTokens: usage?.inputTokens ?? 0,
     outputTokens: usage?.outputTokens ?? 0,

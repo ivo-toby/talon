@@ -134,6 +134,17 @@ describe('createDockerBackend', () => {
 });
 
 describe('DockerContainerBackend.createContainer', () => {
+  it('gives the bridge network only to a profile with network: true', async () => {
+    const { client, calls } = fakeClient(happyScript);
+    const backend = createDockerBackend(client, config)._unsafeUnwrap();
+    await backend.createContainer({ ...spec, profile: { ...spec.profile, network: true } });
+    const body = calls[0].body as Record<string, any>;
+    expect(body.NetworkDisabled).toBe(false);
+    expect(body.HostConfig.NetworkMode).toBe('bridge');
+    expect(body.HostConfig.CapDrop).toEqual(['ALL']);
+    expect(body.HostConfig.ReadonlyRootfs).toBe(true);
+  });
+
   it('creates a hardened container, starts it and returns the container ID', async () => {
     const { client, calls } = fakeClient(happyScript);
     const backend = createDockerBackend(client, config)._unsafeUnwrap();

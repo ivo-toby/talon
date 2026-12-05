@@ -86,6 +86,7 @@ const manifestSchema = z.strictObject({
   dryRunInput: z.unknown(),
   liveInput: z.unknown().optional(),
   inputSchema: z.record(z.string(), z.unknown()).optional(),
+  network: z.boolean().optional(),
 });
 
 const unitCaseSchema = z.strictObject({

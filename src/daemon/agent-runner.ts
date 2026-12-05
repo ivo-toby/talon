@@ -37,12 +37,19 @@ import {
 } from '../skills/skill-runtime-text.js';
 import { getProviderAffinityResetAt } from '../threads/thread-metadata.js';
 import { resolveThreadRecipient } from './schedule-thread-utils.js';
+import { resolveScheduleOriginThread } from './schedule-origin.js';
 import { buildTimeContext } from '../core/time-context.js';
 import {
   CHARS_PER_TOKEN,
   OBSERVER_SUBAGENT,
   observationReplayBudgetChars,
 } from '../core/config/context-budget.js';
+import {
+  loadPendingCrossThreadOutbound,
+  NO_PENDING_CROSS_THREAD_OUTBOUND,
+  type PendingCrossThreadOutbound,
+} from './cross-thread-outbound.js';
+import { prependOutboundNotices } from '../pipeline/message-context.js';
 import { formatToolCall } from './tool-name-formatter.js';
 import { RunDelivery } from './run-delivery.js';
 import type {
@@ -72,6 +79,15 @@ import type { VoiceExecutionGate, VoiceExecutionGateInput } from '../voice/voice
 import type { VoiceOutputSink } from '../voice/voice-output-sink.js';
 import type { VoiceTelemetry } from '../voice/voice-telemetry.js';
 import { getVoiceNativeToolNames } from '../voice/voice-policy.js';
+import { a2aChainDisablesNativeTools } from '../a2a/a2a-native-tools.js';
+import { personaAllowsNativeTools } from '../personas/persona-native-tools.js';
+import {
+  RunRegistry,
+  RunStoppedError,
+  type RunAbortReason,
+  type RunRegistration,
+} from './run-registry.js';
+import { SteeringInbox, type SteeringOffer } from './run-steering.js';
 
 /** Default maximum time (ms) a provider query (SDK or CLI) may run before being aborted. */
 const DEFAULT_QUERY_TIMEOUT_MS = 10 * 60 * 1000; // 10 minutes
@@ -92,8 +108,11 @@ class AgentQueryAttemptError extends Error {
 export interface AgentRunnerOptions {
   queryTimeoutMs?: number;
   imageContextSource?: ImageContextSource;
-  /** Shared registry so aborts survive AgentRunner rebuilds on hot reload. */
-  a2aAborts?: Map<string, () => void>;
+  /**
+   * Shared registry of in-flight runs, so stop requests and A2A cancels
+   * survive AgentRunner rebuilds on hot reload.
+   */
+  runRegistry?: RunRegistry;
   voiceOutputSink?: VoiceOutputSink;
   voiceExecutionGate?: VoiceExecutionGate;
 }
@@ -118,12 +137,12 @@ export class AgentRunner {
    * (no live descriptors, no history projections).
    */
   private readonly imageContextSource?: ImageContextSource;
-  /** Abort callbacks for in-flight A2A runs, keyed by task ID. */
-  private readonly a2aAborts: Map<string, () => void>;
+  /** In-flight runs and their abort switches (`/stop`, A2A cancel). */
+  private readonly runRegistry: RunRegistry;
 
   constructor(ctx: DaemonContext, options?: AgentRunnerOptions) {
     this.ctx = ctx;
-    this.a2aAborts = options?.a2aAborts ?? new Map<string, () => void>();
+    this.runRegistry = options?.runRegistry ?? new RunRegistry();
     this.queryTimeoutMs = options?.queryTimeoutMs ?? DEFAULT_QUERY_TIMEOUT_MS;
     this.voiceOutputSink = options?.voiceOutputSink;
     this.voiceExecutionGate = options?.voiceExecutionGate;
@@ -173,6 +192,91 @@ export class AgentRunner {
     return this.imageContextSource === undefined
       ? undefined
       : { source: this.imageContextSource, imageLookupExposed };
+  }
+
+  /**
+   * Outbound messages persisted to `threadId` by runs on other threads that
+   * the resumed session has not been shown yet. A lookup failure only costs
+   * the notices: it is logged and the run continues on its session.
+   */
+  private resolvePendingCrossThreadOutbound(
+    threadId: string,
+    runId: string,
+    sessionId: string,
+    runCreatedAt: number,
+  ): PendingCrossThreadOutbound {
+    const result = loadPendingCrossThreadOutbound(
+      { messageRepository: this.ctx.repos.message, runRepository: this.ctx.repos.run },
+      { threadId, sessionId, currentRunCreatedAt: runCreatedAt },
+    );
+    if (result.isErr()) {
+      this.ctx.logger.warn(
+        { runId, threadId, err: result.error },
+        'agent-runner: failed to load cross-thread outbound notices',
+      );
+      return NO_PENDING_CROSS_THREAD_OUTBOUND;
+    }
+    if (result.value.rendered.length > 0 || result.value.omitted > 0) {
+      this.ctx.logger.info(
+        {
+          runId,
+          threadId,
+          shown: result.value.rendered.length,
+          omitted: result.value.omitted,
+          charCount: result.value.charCount,
+        },
+        'agent-runner: showing cross-thread outbound notices to resumed session',
+      );
+    }
+    return result.value;
+  }
+
+  /**
+   * The origin conversation thread of a schedule thread, or undefined when
+   * the thread has none, it no longer exists, or it is routed to another
+   * persona. Lookup failures are logged and leave the run on its own thread.
+   */
+  private resolveScheduleOriginThreadId(
+    scheduleThread: { id: string; channel_id: string; metadata: string | null },
+    personaId: string,
+    runId: string,
+  ): string | undefined {
+    let resolved: ReturnType<typeof resolveScheduleOriginThread>;
+    try {
+      resolved = resolveScheduleOriginThread(
+        { threadRepository: this.ctx.repos.thread, bindingRepository: this.ctx.repos.binding },
+        scheduleThread,
+        personaId,
+      );
+    } catch (cause) {
+      // The origin only widens memory-tool scope; it must never fail the run.
+      this.ctx.logger.warn(
+        { runId, threadId: scheduleThread.id, err: cause },
+        'agent-runner: schedule origin lookup failed; memory tools stay on the schedule thread',
+      );
+      return undefined;
+    }
+    if (resolved.isErr()) {
+      this.ctx.logger.warn(
+        { runId, threadId: scheduleThread.id, err: resolved.error },
+        'agent-runner: schedule origin lookup failed; memory tools stay on the schedule thread',
+      );
+      return undefined;
+    }
+    if (resolved.value.thread === null) {
+      if (resolved.value.reason !== 'not_schedule_thread') {
+        this.ctx.logger.info(
+          { runId, threadId: scheduleThread.id, reason: resolved.value.reason },
+          'agent-runner: schedule has no usable origin conversation; memory tools stay on the schedule thread',
+        );
+      }
+      return undefined;
+    }
+    this.ctx.logger.info(
+      { runId, threadId: scheduleThread.id, originThreadId: resolved.value.thread.id },
+      'agent-runner: schedule run can reach its origin conversation (memory scope "conversation")',
+    );
+    return resolved.value.thread.id;
   }
 
   /**
@@ -526,6 +630,22 @@ export class AgentRunner {
       return err(new Error(`failed to create run record: ${runInsert.error.message}`));
     }
 
+    // Exclusive upper bound of the cross-thread outbound window: everything
+    // persisted from here on belongs to the next run on this thread.
+    const runCreatedAt = runInsert.value.created_at;
+    let pendingOutbound: PendingCrossThreadOutbound | undefined;
+    const getPendingOutbound = (resumeSessionId: string): PendingCrossThreadOutbound => {
+      if (pendingOutbound === undefined) {
+        pendingOutbound = this.resolvePendingCrossThreadOutbound(
+          item.threadId,
+          runId,
+          resumeSessionId,
+          runCreatedAt,
+        );
+      }
+      return pendingOutbound;
+    };
+
     if (isVoiceTask && voiceSink) {
       const startedResult = voiceSink.executionStarted(voiceRequest.delegationId, now);
       if (startedResult.isErr()) {
@@ -556,6 +676,40 @@ export class AgentRunner {
         return ok(undefined);
       }
     }
+
+    // Register the run so it can be stopped (`/stop`, `talonctl run cancel`)
+    // or, for A2A, aborted when its task is canceled. Voice runs end with
+    // their voice session and are not registered.
+    const runRegistration: RunRegistration | null = isVoiceTask
+      ? null
+      : this.runRegistry.register({
+          runId,
+          threadId: item.threadId,
+          queueItemId: item.id,
+          personaId,
+          personaName,
+          provider: providerEntry.provider.name,
+          kind: isA2ATask ? 'a2a' : isScheduleTask ? 'schedule' : 'foreground',
+          a2aTaskId,
+          startedAt: now,
+        });
+    runRegistration?.signal.addEventListener(
+      'abort',
+      () => {
+        // In-flight host-tool calls of the run stop waiting right away.
+        this.ctx.hostToolsBridge.abortRun?.(runId);
+      },
+      { once: true },
+    );
+    // Steering inboxes of this run's provider attempts; settled when the run ends.
+    const steeringInboxes: SteeringInbox[] = [];
+    // Text already delivered to the chat, so a stopped run still stores it.
+    let deliveredText = '';
+    const outboundMessageId = uuidv4();
+    const runStopReason = (): Extract<RunAbortReason, { kind: 'stopped' }> | null => {
+      const reason = runRegistration?.reason() ?? null;
+      return reason?.kind === 'stopped' ? reason : null;
+    };
 
     const content = isVoiceTask
       ? voiceRequest.context.text
@@ -592,11 +746,21 @@ export class AgentRunner {
     // the queue item must complete rather than retry.
     let a2aSuppressRetry = false;
     const bridgeSecret = generateBridgeSecret();
+    // A schedule run on a dedicated schedule thread serves the chat it was
+    // created in. Memory tools reach that chat only on an explicit
+    // `scope: 'conversation'` and only when it is routed to the same persona;
+    // by default they stay on the schedule thread. Never for A2A or voice runs.
+    const scheduleOriginThreadId =
+      isScheduleTask && threadResult.isOk() && threadResult.value
+        ? this.resolveScheduleOriginThreadId(threadResult.value, personaId, runId)
+        : undefined;
     this.ctx.hostToolsBridge.registerRunAuthentication?.({
       runId,
       threadId: item.threadId,
       personaId,
       bridgeSecret,
+      ...(scheduleOriginThreadId !== undefined ? { originThreadId: scheduleOriginThreadId } : {}),
+      ...(isScheduleTask ? { scheduleRun: true } : {}),
       ...(voiceToolAccess
         ? {
             deniedToolNames: voiceToolAccess.deniedMcpTools.map(
@@ -792,7 +956,6 @@ export class AgentRunner {
             // triggering message as an implicit reply target, records the
             // provider message IDs for later replies/reactions, and honours
             // the NO_REPLY directive. Progress notices stay plain sends.
-            const outboundMessageId = uuidv4();
             const triggerRef =
               item.type === 'message' &&
               typeof item.messageId === 'string' &&
@@ -870,15 +1033,31 @@ export class AgentRunner {
             // need recent messages for multi-turn continuity even when automatic
             // context management (rotation) is disabled.
             const DEFAULT_FRESH_SESSION_RECENT_MESSAGES = 10;
-            // With rotation enabled, the rotation itself bounds the history: the
-            // block holds every message since the last rotation boundary and only
-            // moves when rotation compresses the thread. A fixed N-message window
-            // would slide on every turn and invalidate the provider's prefix cache
-            // from the first replayed message onward. The cap is only a safety net
-            // for threads whose token growth never reaches the rotation threshold.
+            // Providers without a provider-side session rebuild their whole
+            // context from the database every run. With observational memory,
+            // the roller observes everything but the newest
+            // `recentMessageCount` messages once `2 × recentMessageCount` are
+            // unobserved (ContextRoller.observeRecentWindowOverflow), so the
+            // assembler must show up to twice the configured count for no
+            // message to fall between the observation log and the window.
+            const usesRecentWindowObservation =
+              !strategy.supportsSessionResumption &&
+              enabledContextManagement?.summarizer === 'session-observer' &&
+              enabledContextManagement.recentMessageCount >= 1;
+            // Otherwise, with rotation enabled, the rotation itself bounds the
+            // history: the block holds every message since the last rotation
+            // boundary and only moves when rotation compresses the thread. A
+            // fixed N-message window would slide on every turn and invalidate
+            // the provider's prefix cache from the first replayed message
+            // onward. The cap is only a safety net for threads whose token
+            // growth never reaches the rotation threshold.
             const ROTATION_GOVERNED_MESSAGE_CAP = 200;
-            const freshSessionRecentMessageCount = enabledContextManagement && !isVoiceTask
-              ? Math.max(enabledContextManagement.recentMessageCount, ROTATION_GOVERNED_MESSAGE_CAP)
+            const freshSessionRecentMessageCount = enabledContextManagement
+              ? usesRecentWindowObservation
+                ? enabledContextManagement.recentMessageCount * 2
+                : !isVoiceTask
+                  ? Math.max(enabledContextManagement.recentMessageCount, ROTATION_GOVERNED_MESSAGE_CAP)
+                  : enabledContextManagement.recentMessageCount
               : (contextManagement?.recentMessageCount ?? DEFAULT_FRESH_SESSION_RECENT_MESSAGES);
             // Voice keeps its fixed window (see the live prompt note below).
             const getPreviousContext = async (imageReplay: {
@@ -997,6 +1176,9 @@ export class AgentRunner {
               usage: AgentUsage;
               lastStepUsage: AgentUsage | undefined;
             }> => {
+              // Stopped while the context was being assembled: never start
+              // the provider.
+              if (runStopReason()) throw new RunStoppedError();
               // ADR-0002: current-message Image descriptors are appended to
               // the LIVE prompt for every foreground provider, on every
               // provider attempt (retries rebuild the association from the
@@ -1009,10 +1191,25 @@ export class AgentRunner {
                 isA2ATask || isScheduleTask,
                 imageLookupExposed,
               );
+              // A resumed session never re-reads the database, so outbound
+              // messages another thread's run (a scheduled task, a
+              // broadcast, a background task) persisted here since this
+              // session's last run are shown ahead of the current message.
+              // Fresh attempts get them from ContextAssembler's Recent
+              // Messages instead, so they are never shown twice.
+              const outboundNotices =
+                resumeSessionId !== undefined && !isVoiceTask && !isA2ATask && !isScheduleTask
+                  ? getPendingOutbound(resumeSessionId)
+                  : NO_PENDING_CROSS_THREAD_OUTBOUND;
+              const liveContent = prependOutboundNotices(
+                outboundNotices.rendered,
+                outboundNotices.omitted,
+                content,
+              );
               const livePromptBody =
                 liveImages !== undefined && liveImages.text.length > 0
-                  ? `${content}\n\n${liveImages.text}`
-                  : content;
+                  ? `${liveContent}\n\n${liveImages.text}`
+                  : liveContent;
 
               const toolInstructionsBlock = resolveToolInstructions(
                 this.ctx.toolInstructions,
@@ -1023,6 +1220,7 @@ export class AgentRunner {
                   loadedPersona.config.name ?? personaName,
                   loadedPersona.resolvedCapabilities,
                 ),
+                loadedPersona.resolvedCapabilities,
               );
               const systemPromptParts = [
                 personaRuntimeContext.personaPrompt,
@@ -1266,7 +1464,14 @@ export class AgentRunner {
                   // strips the field and merges Authorization into headers.
                   // Failure here surfaces with a "run talonctl auth-mcp …"
                   // message so the operator can fix it without restarting.
-                  const disableNativeShellAndFilesystemTools = hasOAuthMcpAuth(mcpServers);
+                  // Native shell/filesystem tools run with host authority and are not
+                  // confined to the thread workspace. Disable them when the persona opts
+                  // out (untrusted-user personas), when a persona that delegated this A2A
+                  // task opted out, or when OAuth credentials are mounted.
+                  const disableNativeShellAndFilesystemTools =
+                    !personaAllowsNativeTools(loadedPersona.config) ||
+                    (a2aTaskId !== null && this.a2aDelegationDisablesNativeTools(a2aTaskId)) ||
+                    hasOAuthMcpAuth(mcpServers);
                   const resolvedMcpServers = await resolveMcpServers(mcpServers, {
                     tokenStore: this.ctx.oauthTokenStore,
                   });
@@ -1299,7 +1504,28 @@ export class AgentRunner {
                     if (gateResult.isErr()) throw gateResult.error;
                   };
 
+                  // Per-attempt abort: fires on a stop request, an A2A cancel or
+                  // the query timeout, so the provider stops its work (SDK
+                  // abort, CLI child kill) instead of running on unobserved.
+                  const attemptAbort = new AbortController();
+                  // Steering: chat messages sent while this foreground run works
+                  // are handed to it (see run-steering.ts). One inbox per
+                  // attempt, so a fresh-session retry starts clean; queue items
+                  // are settled only when the run ends.
+                  const steeringInbox =
+                    runRegistration !== null &&
+                    runRegistration.info.kind === 'foreground' &&
+                    strategy.supportsSteering === true &&
+                    this.ctx.config.agentRunner.steering !== false
+                      ? new SteeringInbox()
+                      : null;
+                  if (steeringInbox) {
+                    steeringInboxes.push(steeringInbox);
+                    runRegistration?.setSteering(steeringInbox);
+                  }
                   const queryInput = {
+                    abortSignal: attemptAbort.signal,
+                    ...(steeringInbox ? { steering: steeringInbox } : {}),
                     threadId: item.threadId,
                     prompt: livePrompt,
                     systemPrompt,
@@ -1386,6 +1612,28 @@ export class AgentRunner {
                               throw this.toVoiceError(event);
                             }
                           }
+                        } else if (event.type === 'turn_end') {
+                          // One query answered several messages (steering): deliver
+                          // each turn's answer when it ends, as its own block, so
+                          // turns are not glued together and a turn that is only
+                          // NO_REPLY stays silent.
+                          // turn_end is only emitted with a steering inbox, i.e. for
+                          // foreground runs. A closed inbox means this was the last
+                          // turn: the run is done working, so a /stop from now on
+                          // must not cancel it ("Nothing is running.").
+                          if (steeringInbox && !steeringInbox.isOpen) runRegistration?.unregister();
+                          if (outputText && delivery !== undefined) {
+                            const flushResult = await delivery.sendText(outputText);
+                            if (flushResult.isErr()) {
+                              throw new Error(`channel send failed: ${flushResult.error.message}`);
+                            }
+                            deliveredText += `${outputText}\n\n`;
+                            outputText = '';
+                            fullOutputText += '\n\n';
+                          }
+                          // The messages this turn consumed are answered: a later
+                          // failure of the run must not run them again.
+                          steeringInbox?.markAnswered();
                         } else if (event.type === 'tool_event') {
                           // Flush buffered text before tool execution so each text block
                           // is delivered as a separate channel message (issue #102).
@@ -1422,6 +1670,7 @@ export class AgentRunner {
                                   `channel send failed: ${flushResult.error.message}`,
                                 );
                               }
+                              deliveredText += `${outputText}\n\n`;
                               outputText = '';
                               fullOutputText += '\n\n';
                             }
@@ -1521,19 +1770,36 @@ export class AgentRunner {
                   const timeoutPromise = new Promise<never>((_, reject) => {
                     timeoutId = setTimeout(() => {
                       queryCancelled = true;
+                      attemptAbort.abort();
                       reject(new Error(`Agent query timed out after ${queryTimeoutMs / 1000}s`));
                     }, queryTimeoutMs);
                   });
 
-                  // A2A cancellation: rejecting this promise aborts the in-flight
-                  // run through the same cleanup path as a timeout.
+                  // Stop request or A2A cancellation: rejecting this promise
+                  // aborts the in-flight run through the same cleanup path as
+                  // a timeout. An abort requested before this point (during
+                  // context assembly) rejects immediately.
                   let abortReject: ((reason: Error) => void) | undefined;
                   const abortPromise = new Promise<never>((_, reject) => {
                     abortReject = reject;
                   });
                   abortPromise.catch(() => {});
+                  const onRunAbort = (): void => {
+                    const reason = runRegistration?.reason();
+                    abortReject?.(
+                      reason?.kind === 'stopped'
+                        ? new RunStoppedError()
+                        : new Error('A2A task canceled'),
+                    );
+                  };
+                  if (runRegistration) {
+                    if (runRegistration.signal.aborted) {
+                      onRunAbort();
+                    } else {
+                      runRegistration.signal.addEventListener('abort', onRunAbort, { once: true });
+                    }
+                  }
                   if (isA2ATask && a2aTaskId) {
-                    this.a2aAborts.set(a2aTaskId, () => abortReject?.(new Error('A2A task canceled')));
                     const stateNow = this.ctx.repos.a2aTask.findById(a2aTaskId);
                     if (stateNow.isOk() && stateNow.value?.state === 'canceled') {
                       abortReject?.(new Error('A2A task canceled'));
@@ -1542,8 +1808,13 @@ export class AgentRunner {
 
                   try {
                     await Promise.race([queryPromise, timeoutPromise, abortPromise]);
+                    // The provider finished: nothing is left to stop, so a /stop
+                    // from here on answers "Nothing is running." (a fresh-session
+                    // retry only follows a failure, never this point).
+                    runRegistration?.unregister();
                   } catch (cause) {
                     queryCancelled = true;
+                    attemptAbort.abort();
                     // Abort the in-flight provider stream to prevent leaked work
                     if (activeIterator?.return) {
                       activeIterator.return(undefined).catch(() => {});
@@ -1567,7 +1838,8 @@ export class AgentRunner {
                     );
                   } finally {
                     clearTimeout(timeoutId!);
-                    if (isA2ATask && a2aTaskId) this.a2aAborts.delete(a2aTaskId);
+                    runRegistration?.signal.removeEventListener('abort', onRunAbort);
+                    steeringInbox?.close();
                   }
 
                   this.finishProviderToolObservations(
@@ -1631,6 +1903,7 @@ export class AgentRunner {
             } catch (cause) {
               if (
                 !isVoiceTask &&
+                runStopReason() === null &&
                 strategy.type === 'sdk' &&
                 this.shouldRetryFreshSession(cause)
               ) {
@@ -1651,6 +1924,11 @@ export class AgentRunner {
                 throw cause;
               }
             }
+
+            // The provider is done: from here on (delivery, memory, rotation)
+            // a stop request would only be a false "Stopped.", so the run can
+            // no longer be stopped or steered.
+            runRegistration?.unregister();
 
             // Store session ID for future conversation resumption (memory + DB).
             // A2A items execute for a different persona on the source thread, so
@@ -1775,6 +2053,7 @@ export class AgentRunner {
               if (sendResult.isErr()) {
                 throw new Error(`channel send failed: ${sendResult.error.message}`);
               }
+              deliveredText += outputText;
             }
 
             // Persist the outbound message BEFORE context rotation so that a fast
@@ -1823,12 +2102,29 @@ export class AgentRunner {
               // the 524K threshold. Use cumulative `usage` for codex-cli
               // resumed runs so the roller fires when the session log
               // itself crosses the threshold.
+              let rotatedByThreshold = false;
+              // Summarizers resolve per provider: a missing one may run on
+              // this provider's main model (summarizer-fallback.ts). With no
+              // summarizer at all for this provider, rotation is skipped
+              // quietly instead of reading the transcript to fail later.
+              const summarizerName = this.ctx.contextRoller.summarizerNameFor(
+                enabledContextManagement.summarizer,
+                providerEntry.name,
+              );
+              const reflectorName =
+                this.ctx.contextRoller.summarizerNameFor('session-reflector', providerEntry.name) ??
+                'session-reflector';
               const usageForRotation = ranOnResumedCodexSession ? usage : (lastStepUsage ?? usage);
               const contextUsage: ContextUsage =
                 providerEntry.provider.estimateContextUsage(usageForRotation);
               const triggerMetric = enabledContextManagement.triggerMetric as ContextMetricName;
               const selectedMetricValue: number | undefined = contextUsage.metrics[triggerMetric];
-              if (selectedMetricValue === undefined) {
+              if (summarizerName === undefined) {
+                this.ctx.logger.debug(
+                  { threadId: item.threadId, provider: providerEntry.name },
+                  'agent-runner: no summarizer bound for this provider, skipping context rotation',
+                );
+              } else if (selectedMetricValue === undefined) {
                 this.ctx.logger.error(
                   {
                     threadId: item.threadId,
@@ -1858,8 +2154,8 @@ export class AgentRunner {
                           personaId,
                           contextUsagePayload,
                           enabledContextManagement.thresholdRatio,
-                          enabledContextManagement.summarizer,
-                          'session-reflector',
+                          summarizerName,
+                          reflectorName,
                           enabledContextManagement.reflectionThresholdChars,
                           threadResult.isOk() && threadResult.value
                             ? threadResult.value.metadata
@@ -1875,10 +2171,12 @@ export class AgentRunner {
                           personaId,
                           contextUsagePayload,
                           enabledContextManagement.thresholdRatio,
-                          enabledContextManagement.summarizer,
+                          summarizerName,
                           rotationImage,
                           rotationDiagnostics,
                         );
+
+                    rotatedByThreshold = rotation.rotated;
 
                     // Some providers need a fresh turn after context rotation
                     // to continue open work. Stateless providers need it
@@ -1940,6 +2238,43 @@ export class AgentRunner {
                   );
                 }
               }
+
+              // Stateless providers rarely reach the usage threshold, so
+              // observe the messages that are about to leave the recent
+              // window instead. Never for A2A runs: they execute another
+              // persona on this thread. Never implies a continuation.
+              if (
+                usesRecentWindowObservation &&
+                summarizerName !== undefined &&
+                !rotatedByThreshold &&
+                !isA2ATask
+              ) {
+                try {
+                  const windowImageContext = this.imageRotationContext(imageLookupExposed);
+                  await this.ctx.contextRoller.observeRecentWindowOverflow(
+                    item.threadId,
+                    personaId,
+                    {
+                      recentMessageCount: enabledContextManagement.recentMessageCount,
+                      observerName: summarizerName,
+                      reflectorName,
+                      reflectionThresholdChars: enabledContextManagement.reflectionThresholdChars,
+                      threadMetadata:
+                        threadResult.isOk() && threadResult.value ? threadResult.value.metadata : null,
+                      ...(threadResult.isOk() && threadResult.value
+                        ? { channelId: threadResult.value.channel_id }
+                        : {}),
+                      ...(windowImageContext !== undefined ? { imageContext: windowImageContext } : {}),
+                      diagnostics: rotationDiagnostics,
+                    },
+                  );
+                } catch (e: unknown) {
+                  this.ctx.logger.error(
+                    { threadId: item.threadId, err: e },
+                    'agent-runner: recent-window observation failed',
+                  );
+                }
+              }
             }
 
             runObservation.update({
@@ -1972,6 +2307,17 @@ export class AgentRunner {
                 );
               }
             }
+            const stopReason = runStopReason();
+            if (stopReason) {
+              // A human stopped the run: record it as cancelled; the run
+              // returns ok below so its queue item completes, not retries.
+              this.ctx.repos.run.updateStatus(runId, 'cancelled', {
+                ended_at: Date.now(),
+                error: `stopped via ${stopReason.source} by ${stopReason.requestedBy}`,
+              });
+              runFinalized = true;
+              throw error;
+            }
             this.ctx.repos.run.updateStatus(runId, 'failed', {
               ended_at: Date.now(),
               error: isVoiceTask ? this.voiceErrorDetail(error) : error.message,
@@ -1990,9 +2336,43 @@ export class AgentRunner {
         },
       );
 
+      this.settleSteeredMessages(runId, steeringInboxes, { outcome: 'completed' });
       return ok(undefined);
     } catch (cause) {
       const error = isVoiceTask ? this.toVoiceError(cause) : this.toError(cause);
+      const stopReason = runStopReason();
+      if (stopReason) {
+        if (!runFinalized) {
+          this.ctx.repos.run.updateStatus(runId, 'cancelled', {
+            ended_at: Date.now(),
+            error: `stopped via ${stopReason.source} by ${stopReason.requestedBy}`,
+          });
+        }
+        this.settleSteeredMessages(runId, steeringInboxes, {
+          outcome: 'stopped',
+          threadId: item.threadId,
+          fromMs: now,
+          untilMs: stopReason.requestedAt ?? Date.now(),
+        });
+        // Text already delivered stays part of the conversation.
+        if (deliveredText.trim() && !isVoiceTask && !isA2ATask && !isScheduleTask) {
+          this.ctx.repos.message.insert({
+            id: outboundMessageId,
+            thread_id: item.threadId,
+            direction: 'outbound',
+            content: JSON.stringify({ body: deliveredText.trim() }),
+            idempotency_key: `outbound:${runId}`,
+            provider_id: null,
+            run_id: runId,
+          });
+        }
+        await this.destroyStoppedRunEnvironments(runId);
+        this.ctx.logger.info(
+          { runId, threadId: item.threadId, source: stopReason.source },
+          'agent-runner: run stopped, queue item completes without retry',
+        );
+        return ok(undefined);
+      }
       if (!runFinalized) {
         this.ctx.repos.run.updateStatus(runId, 'failed', {
           ended_at: Date.now(),
@@ -2002,12 +2382,106 @@ export class AgentRunner {
           a2aSuppressRetry = true;
         }
       }
+      // Messages whose answer already reached the chat must not run again.
+      this.settleSteeredMessages(runId, steeringInboxes, { outcome: 'failed' });
       if (a2aSuppressRetry) {
         return ok(undefined);
       }
       return err(error);
     } finally {
+      runRegistration?.unregister();
+      this.ctx.executionEnvManager?.forgetRun(runId);
       this.ctx.hostToolsBridge.unregisterRunAuthentication?.(runId);
+    }
+  }
+
+  /**
+   * Settles the queue items of the messages steered into this run, before the
+   * queue may claim them (the run still holds the thread):
+   *
+   * - `completed`: what the final attempt's model consumed, plus everything
+   *   already answered in a delivered turn of any attempt;
+   * - `failed`: only what was answered in a delivered turn; the rest runs on
+   *   its own afterwards;
+   * - `stopped`: `/stop` is a hard stop, so every user message of the thread
+   *   enqueued while the run worked (between `fromMs` and the stop) is
+   *   completed, steered or not.
+   */
+  private settleSteeredMessages(
+    runId: string,
+    inboxes: readonly SteeringInbox[],
+    settle:
+      | { outcome: 'completed' | 'failed' }
+      | { outcome: 'stopped'; threadId: string; fromMs: number; untilMs: number },
+  ): void {
+    for (const inbox of inboxes) inbox.close();
+    const complete = new Map<string, SteeringOffer>();
+    for (const inbox of inboxes) {
+      for (const offer of inbox.answeredOffers()) complete.set(offer.queueItemId, offer);
+    }
+    if (settle.outcome === 'completed') {
+      for (const offer of inboxes.at(-1)?.consumedOffers() ?? []) {
+        complete.set(offer.queueItemId, offer);
+      }
+    }
+    if (settle.outcome === 'stopped') {
+      for (const inbox of inboxes) {
+        for (const offer of inbox.deliveredOffers()) complete.set(offer.queueItemId, offer);
+      }
+      const swept = this.ctx.repos.queue.completeMessagesSentDuring(
+        settle.threadId,
+        settle.fromMs,
+        settle.untilMs,
+      );
+      if (swept.isErr()) {
+        this.ctx.logger.warn(
+          { runId, threadId: settle.threadId, err: swept.error.message },
+          'agent-runner: failed to drop messages sent during the stopped run; they may still run',
+        );
+      } else if (swept.value.length > 0) {
+        this.ctx.logger.info(
+          { runId, threadId: settle.threadId, dropped: swept.value.length },
+          'agent-runner: dropped messages sent while the stopped run was working',
+        );
+      }
+      for (const id of swept.isOk() ? swept.value : []) complete.delete(id);
+    }
+    for (const offer of complete.values()) {
+      const result = this.ctx.repos.queue.completeSteered(offer.queueItemId);
+      if (result.isErr() || !result.value) {
+        this.ctx.logger.warn(
+          {
+            runId,
+            queueItemId: offer.queueItemId,
+            ...(result.isErr() ? { err: result.error.message } : {}),
+          },
+          'agent-runner: steered queue item could not be completed; it may be answered again',
+        );
+        continue;
+      }
+      this.ctx.logger.info(
+        { runId, threadId: offer.threadId, queueItemId: offer.queueItemId, outcome: settle.outcome },
+        settle.outcome === 'stopped'
+          ? 'agent-runner: steered message dropped with the stopped run'
+          : 'agent-runner: steered message answered by the run',
+      );
+    }
+  }
+
+  /** Destroys the autoDestroy execution environments a stopped run created. */
+  private async destroyStoppedRunEnvironments(runId: string): Promise<void> {
+    const manager = this.ctx.executionEnvManager;
+    if (!manager) return;
+    try {
+      const destroyed = await manager.destroyCreatedByRun(runId);
+      if (destroyed > 0) {
+        this.ctx.logger.info({ runId, destroyed }, 'agent-runner: destroyed execution environments of stopped run');
+      }
+    } catch (cause) {
+      this.ctx.logger.warn(
+        { runId, err: cause instanceof Error ? cause.message : String(cause) },
+        'agent-runner: failed to destroy execution environments of stopped run',
+      );
     }
   }
 
@@ -2287,6 +2761,20 @@ export class AgentRunner {
    * Marks an A2A task as failed if a task ID is present.
    * Safe to call even when the task ID is null (non-A2A items).
    */
+  /**
+   * True when a persona up this A2A task's delegation chain set
+   * `nativeTools: false`. Fails closed on lookup errors.
+   */
+  private a2aDelegationDisablesNativeTools(a2aTaskId: string): boolean {
+    return a2aChainDisablesNativeTools(a2aTaskId, {
+      findTask: (taskId) => this.ctx.repos.a2aTask.findById(taskId),
+      personaNativeTools: (personaName) => {
+        const loaded = this.ctx.personaLoader.getByName(personaName);
+        return loaded.isOk() && loaded.value ? personaAllowsNativeTools(loaded.value.config) : undefined;
+      },
+    });
+  }
+
   private failA2ATask(
     a2aTaskId: string | null,
     errorCode: string,
@@ -2318,10 +2806,7 @@ export class AgentRunner {
 
   /** Aborts the in-flight run of an A2A task (used when the task is canceled). */
   abortA2ATask(taskId: string): boolean {
-    const abort = this.a2aAborts.get(taskId);
-    if (!abort) return false;
-    abort();
-    return true;
+    return this.runRegistry.abortA2ATask(taskId);
   }
 
   private parseVoiceBackendRequest(item: QueueItem): VoiceBackendRequest | null {

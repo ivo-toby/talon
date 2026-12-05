@@ -47,6 +47,11 @@ export interface AddPersonaOptions {
   requireApproval?: string[];
   skills?: string[];
   systemPromptFile?: string;
+  /**
+   * Give the persona provider-native shell/filesystem tools on the host.
+   * Written explicitly either way, so the config shows the choice.
+   */
+  nativeTools?: boolean;
   configPath?: string;
   personasDir?: string;
   templatesDir?: string;
@@ -58,6 +63,8 @@ export interface AddPersonaEntry {
   provider?: string;
   systemPromptFile: string;
   skills: string[];
+  /** Always written explicitly; `true` gives the persona a host shell. */
+  nativeTools: boolean;
   capabilities: { allow: string[]; requireApproval: string[] };
 }
 
@@ -179,6 +186,7 @@ export async function addPersona(options: AddPersonaOptions): Promise<AddPersona
     ...(options.provider ? { provider: options.provider } : {}),
     systemPromptFile,
     skills: options.skills ?? [],
+    nativeTools: options.nativeTools === true,
     capabilities: {
       allow: options.capabilities ?? [
         'memory.access:thread',

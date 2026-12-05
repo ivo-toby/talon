@@ -12,6 +12,8 @@ import {
 import { ScriptError } from './types.js';
 
 export const SCRIPT_PROFILE = 'script';
+/** Same limits with network. Only an approved live run of a script that declares `network: true`. */
+export const SCRIPT_NETWORK_PROFILE = 'script-network';
 export const SCRIPT_WORKSPACE = 'scripts';
 
 const SCRIPT_MOUNT_TARGET = '/scripts';
@@ -86,6 +88,16 @@ export function buildScriptBroker(
             maxConcurrentExecsPerLease: 1,
             maxActiveLeases: 4,
           },
+          {
+            id: SCRIPT_NETWORK_PROFILE,
+            maxTimeoutMs: config.runTimeoutMs,
+            outputCapChars: 10_000,
+            maxArgvCount: 8,
+            maxArgvChars: 1_000,
+            maxConcurrentExecsPerLease: 1,
+            maxActiveLeases: 4,
+            network: true,
+          },
         ],
         workspaces: [
           {
@@ -95,12 +107,14 @@ export function buildScriptBroker(
             mode: 'ro',
           },
         ],
-        grants: [...new Set(personaIds)].map((id) => ({
-          parentPersona: id,
-          workerPersona: id,
-          profile: SCRIPT_PROFILE,
-          workspace: SCRIPT_WORKSPACE,
-        })),
+        grants: [...new Set(personaIds)].flatMap((id) =>
+          [SCRIPT_PROFILE, SCRIPT_NETWORK_PROFILE].map((profile) => ({
+            parentPersona: id,
+            workerPersona: id,
+            profile,
+            workspace: SCRIPT_WORKSPACE,
+          })),
+        ),
       },
       backend: backend.value,
     }),

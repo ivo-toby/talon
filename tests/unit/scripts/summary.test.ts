@@ -102,7 +102,9 @@ describe('buildApprovalSummary', () => {
     expect(text).toContain('Script "mail-intake" v2 asks for approval.');
     expect(text).toContain('Read: mail.read ×2, mail.get ×1');
     expect(text).toContain('Model requests: 1');
-    expect(text).toContain('Would write (1):\n1. mail.send {"to":"a"}');
+    expect(text).toContain(
+      'Would write (1):\n1. mail.send {"to":"a"}\nSkipped calls return no data in this dry run.',
+    );
     expect(text).toContain('Failed calls: 1');
     expect(text.endsWith('/approve ABC123\n/reject ABC123\nValid for 30 minutes.')).toBe(true);
   });
@@ -266,6 +268,14 @@ describe('buildApprovalSummary', () => {
     expect(lines).toContain('May use the model: yes');
     expect(text.indexOf('May write with:')).toBeLessThan(text.indexOf('Dry run on real data:'));
     expect(text.indexOf('About:')).toBeLessThan(text.indexOf('May write with:'));
+  });
+
+  it('says when the script asks for internet access', () => {
+    const text = build(report([]), {
+      manifest: { tools: ['mail.read'], channels: [], dryRunInput: null, network: true },
+    });
+    expect(text).toContain('Internet access: yes (live runs only; the dry run had none)');
+    expect(build(report([]))).not.toContain('Internet access');
   });
 
   it('says nothing for no write tools, no model and no channels', () => {

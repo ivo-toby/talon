@@ -43,7 +43,16 @@ import type {
   InboundReaction,
   MessageTarget,
   SendReceipt,
+  AttachmentDeliveryReceipt,
+  OutboundAttachment,
+  OutboundAttachmentSupport,
 } from '../../channel-types.js';
+import {
+  WHATSAPP_OUTBOUND_ATTACHMENTS,
+  whatsappCaption,
+  whatsappDocumentMime,
+  whatsappMessageType,
+} from '../whatsapp-business/whatsapp-outbound-media.js';
 import { resolveReplyToTriggerMode, shouldSendAsReply } from '../../channel-types.js';
 import type { Result } from '../../../core/types/result.js';
 import { ok, err } from '../../../core/types/result.js';
@@ -92,6 +101,8 @@ interface InboundWAMessage {
 export class WhatsAppBaileysConnector implements ChannelConnector {
   readonly type = 'whatsappBaileys';
   readonly name: string;
+  /** JPEG/PNG as image messages, everything else as documents (100 MB). */
+  readonly outboundAttachments: OutboundAttachmentSupport = WHATSAPP_OUTBOUND_ATTACHMENTS;
 
   private handler?: (event: InboundEvent) => void | Promise<void>;
   /** Per-chat ordering for concurrently fired upsert handlers. */
@@ -400,7 +411,6 @@ export class WhatsAppBaileysConnector implements ChannelConnector {
     if (!this.running || !this.sock) {
       return err(new ChannelError('whatsapp-baileys connector is not running'));
     }
-    const text = this.format(output.body);
     const mode = resolveReplyToTriggerMode(this.config.replyToTrigger);
     const quoteTarget = shouldSendAsReply(
       output.replyTo,
@@ -409,19 +419,66 @@ export class WhatsAppBaileysConnector implements ChannelConnector {
     )
       ? output.replyTo
       : undefined;
+    const attachments = output.attachments ?? [];
+    if (attachments.length === 0) {
+      const sent = await this.sendContent(externalThreadId, { text: this.format(output.body) }, quoteTarget);
+      if (sent.isErr()) return err(sent.error);
+      return sent.value !== undefined ? ok({ externalMessageId: sent.value }) : ok(undefined);
+    }
+
+    // Text first (carrying the quote), then one media message per
+    // attachment. A failed text fails before any upload.
+    let receiptId: string | undefined;
+    let pendingQuote = quoteTarget;
+    if (output.body.trim() !== '') {
+      const text = await this.sendContent(externalThreadId, { text: this.format(output.body) }, pendingQuote);
+      if (text.isErr()) return err(text.error);
+      receiptId = text.value;
+      pendingQuote = undefined;
+    }
+    const delivered: AttachmentDeliveryReceipt[] = [];
+    for (const [index, attachment] of attachments.entries()) {
+      const sent = await this.sendContent(externalThreadId, mediaContent(attachment), pendingQuote);
+      if (sent.isErr()) {
+        this.logger.warn(
+          { channelName: this.name, index, mimeType: attachment.mimeType, size: attachment.size, err: sent.error.message },
+          'whatsapp-baileys: attachment send failed',
+        );
+        delivered.push({ index, status: 'failed', error: sent.error.message });
+        continue;
+      }
+      pendingQuote = undefined;
+      receiptId ??= sent.value;
+      delivered.push({
+        index,
+        status: 'sent',
+        ...(sent.value !== undefined ? { externalMessageId: sent.value } : {}),
+      });
+    }
+    return ok({
+      ...(receiptId !== undefined ? { externalMessageId: receiptId } : {}),
+      attachments: delivered,
+    });
+  }
+
+  /** Sends one message (text or media), optionally quoting, and returns its key ID. */
+  private async sendContent(
+    externalThreadId: string,
+    content: Parameters<BaileysSocket['sendMessage']>[1],
+    quoteTarget: MessageTarget | undefined,
+  ): Promise<Result<string | undefined, ChannelError>> {
+    if (!this.sock) {
+      return err(new ChannelError('whatsapp-baileys connector is not running'));
+    }
     try {
       const sent =
         quoteTarget !== undefined
-          ? await this.sock.sendMessage(
-              externalThreadId,
-              { text },
-              { quoted: buildQuotedMessage(externalThreadId, quoteTarget) },
-            )
-          : await this.sock.sendMessage(externalThreadId, { text });
+          ? await this.sock.sendMessage(externalThreadId, content, {
+              quoted: buildQuotedMessage(externalThreadId, quoteTarget),
+            })
+          : await this.sock.sendMessage(externalThreadId, content);
       const sentId = sent?.key?.id;
-      return typeof sentId === 'string' && sentId !== ''
-        ? ok({ externalMessageId: sentId })
-        : ok(undefined);
+      return ok(typeof sentId === 'string' && sentId !== '' ? sentId : undefined);
     } catch (sendErr) {
       const cause = sendErr instanceof Error ? sendErr : undefined;
       return err(
@@ -853,4 +910,22 @@ function messageEpochMs(rawTimestamp: InboundWAMessage['messageTimestamp']): num
     epochSeconds = (rawTimestamp.high >>> 0) * 0x100000000 + (rawTimestamp.low >>> 0);
   }
   return epochSeconds * 1000;
+}
+
+/** Baileys message content for one attachment: an image or a document. */
+function mediaContent(attachment: OutboundAttachment): Parameters<WASocket['sendMessage']>[1] {
+  const caption = whatsappCaption(attachment);
+  if (whatsappMessageType(attachment) === 'image') {
+    return {
+      image: attachment.data,
+      mimetype: attachment.mimeType,
+      ...(caption !== undefined ? { caption } : {}),
+    };
+  }
+  return {
+    document: attachment.data,
+    mimetype: whatsappDocumentMime(attachment.mimeType),
+    fileName: attachment.filename,
+    ...(caption !== undefined ? { caption } : {}),
+  };
 }

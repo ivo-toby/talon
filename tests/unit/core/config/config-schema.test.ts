@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+  A2AConfigSchema,
   TalondConfigSchema,
   LangfuseConfigSchema,
   StorageConfigSchema,
@@ -250,6 +251,8 @@ describe('PersonaConfigSchema', () => {
       expect(result.data.queryTimeoutMinutes).toBe(10);
       expect(result.data.maxConcurrent).toBeUndefined();
       expect(result.data.executionEnv).toBeUndefined();
+      // Unset stays unset (personaAllowsNativeTools treats it as off).
+      expect(result.data.nativeTools).toBeUndefined();
       expect(Object.keys(result.data)).not.toContain('reasoningEffort');
     }
   });
@@ -741,6 +744,7 @@ describe('AgentRunnerConfigSchema', () => {
     if (result.success) {
       expect(result.data).toEqual({
         defaultProvider: 'claude-code',
+        steering: true,
         providers: {
           'claude-code': {
             enabled: true,
@@ -1161,6 +1165,7 @@ describe('TalondConfigSchema', () => {
       expect(result.data.auth.mode).toBe('subscription');
       expect(result.data.agentRunner).toEqual({
         defaultProvider: 'claude-code',
+        steering: true,
         providers: {
           'claude-code': {
             enabled: true,
@@ -1393,6 +1398,165 @@ describe('TalondConfigSchema', () => {
     }
   });
 
+  describe('TalondConfigSchema — nativeTools provider validation', () => {
+    it('accepts nativeTools: false with an openai-compatible provider', () => {
+      const parsed = TalondConfigSchema.parse({
+        personas: [{ name: 'public-bot', provider: 'local-llm', nativeTools: false }],
+        agentRunner: {
+          defaultProvider: 'local-llm',
+          providers: {
+            'local-llm': { enabled: true, type: 'openai-compatible', command: 'node' },
+          },
+        },
+      });
+      expect(parsed.personas[0]!.nativeTools).toBe(false);
+    });
+
+    it('rejects codex-cli when native tools are off by default', () => {
+      expect(() =>
+        TalondConfigSchema.parse({
+          personas: [{ name: 'coder', provider: 'codex-work' }],
+          agentRunner: {
+            defaultProvider: 'codex-work',
+            providers: {
+              'codex-work': { enabled: true, type: 'codex-cli', command: 'codex' },
+            },
+          },
+        }),
+      ).toThrow(/Add `nativeTools: true` to this persona/);
+    });
+
+    it('rejects nativeTools: false when the foreground provider resolves to codex-cli', () => {
+      expect(() =>
+        TalondConfigSchema.parse({
+          personas: [{ name: 'public-bot', provider: 'codex-work', nativeTools: false }],
+          agentRunner: {
+            defaultProvider: 'codex-work',
+            providers: {
+              'codex-work': { enabled: true, type: 'codex-cli', command: 'codex' },
+            },
+          },
+        }),
+      ).toThrow(/provider \\"codex-work\\" \(type \\"codex-cli\\"\) cannot disable/i);
+    });
+
+    it('rejects nativeTools: false when the backgroundProvider is codex-cli', () => {
+      expect(() =>
+        TalondConfigSchema.parse({
+          personas: [{ name: 'public-bot', nativeTools: false, backgroundProvider: 'codex-cli' }],
+          backgroundAgent: {
+            providers: {
+              'codex-cli': { enabled: true, command: 'codex' },
+            },
+          },
+        }),
+      ).toThrow(/backgroundProvider \\"codex-cli\\" \(type \\"codex-cli\\"\) cannot disable/i);
+    });
+
+    it('says when a persona set nativeTools: false explicitly', () => {
+      const parsed = TalondConfigSchema.safeParse({
+        personas: [{ name: 'coder', provider: 'codex-cli', nativeTools: false }],
+        agentRunner: {
+          defaultProvider: 'codex-cli',
+          providers: { 'codex-cli': { enabled: true, command: 'codex' } },
+        },
+      });
+      expect(parsed.success).toBe(false);
+      const message = parsed.error!.issues.map((issue) => issue.message).join('\n');
+      expect(message).toContain('this persona sets `nativeTools: false`');
+      expect(message).not.toContain('off by default');
+    });
+
+    describe('implicit background provider', () => {
+      const codexDefault = {
+        backgroundAgent: {
+          defaultProvider: 'codex-cli',
+          providers: {
+            'codex-cli': { enabled: true, command: 'codex' },
+            'claude-code': { enabled: true, command: 'claude' },
+          },
+        },
+      };
+
+      it('rejects a background-capable persona that would fall back to a codex-cli default', () => {
+        const parsed = TalondConfigSchema.safeParse({
+          personas: [{ name: 'bot', capabilities: { allow: ['subagent.background'] } }],
+          ...codexDefault,
+        });
+        expect(parsed.success).toBe(false);
+        const issue = parsed.error!.issues.find((i) => i.path.join('.') === 'personas.0.backgroundProvider');
+        expect(issue?.message).toMatch(
+          /background runs fall back to backgroundAgent\.defaultProvider "codex-cli".*native tools are off by default/,
+        );
+      });
+
+      it('rejects a persona whose own provider is a codex-cli background provider', () => {
+        const parsed = TalondConfigSchema.safeParse({
+          personas: [
+            {
+              name: 'bot',
+              provider: 'codex-work',
+              nativeTools: false,
+              capabilities: { requireApproval: ['subagent.background'] },
+            },
+          ],
+          agentRunner: {
+            defaultProvider: 'claude-code',
+            providers: {
+              'claude-code': { enabled: true, command: 'claude' },
+              'codex-work': { enabled: true, type: 'claude-code', command: 'claude' },
+            },
+          },
+          backgroundAgent: {
+            defaultProvider: 'claude-code',
+            providers: {
+              'claude-code': { enabled: true, command: 'claude' },
+              'codex-work': { enabled: true, type: 'codex-cli', command: 'codex' },
+            },
+          },
+        });
+        expect(parsed.success).toBe(false);
+        expect(parsed.error!.issues.map((i) => i.message).join('\n')).toMatch(
+          /fall back to its own provider "codex-work".*this persona sets `nativeTools: false`/,
+        );
+      });
+
+      it('does not check personas that cannot start background runs', () => {
+        expect(() =>
+          TalondConfigSchema.parse({ personas: [{ name: 'bot' }], ...codexDefault }),
+        ).not.toThrow();
+      });
+
+      it('accepts an explicit non-codex backgroundProvider or nativeTools: true', () => {
+        expect(() =>
+          TalondConfigSchema.parse({
+            personas: [
+              {
+                name: 'bot',
+                backgroundProvider: 'claude-code',
+                capabilities: { allow: ['subagent.background'] },
+              },
+              { name: 'coder', nativeTools: true, capabilities: { allow: ['subagent.background'] } },
+            ],
+            ...codexDefault,
+          }),
+        ).not.toThrow();
+      });
+    });
+
+    it('allows codex-cli for personas that explicitly enable native tools', () => {
+      expect(() =>
+        TalondConfigSchema.parse({
+          personas: [{ name: 'coder', provider: 'codex-cli', nativeTools: true }],
+          agentRunner: {
+            defaultProvider: 'codex-cli',
+            providers: { 'codex-cli': { enabled: true, command: 'codex' } },
+          },
+        }),
+      ).not.toThrow();
+    });
+  });
+
   describe('TalondConfigSchema — backgroundProvider cross-validation', () => {
     function baseConfig() {
       return {
@@ -1488,7 +1652,9 @@ describe('TalondConfigSchema', () => {
     it('resolves aliased provider implementations when validating reasoningEffort', () => {
       expect(() =>
         TalondConfigSchema.parse({
-          personas: [{ name: 'assistant', provider: 'codex-work', reasoningEffort: 'high' }],
+          personas: [
+            { name: 'assistant', provider: 'codex-work', reasoningEffort: 'high', nativeTools: true },
+          ],
           agentRunner: {
             defaultProvider: 'codex-work',
             providers: {
@@ -1553,7 +1719,7 @@ describe('TalondConfigSchema', () => {
       for (const reasoningEffort of ['max', 'ultra'] as const) {
         expect(() =>
           TalondConfigSchema.parse({
-            personas: [{ name: 'assistant', provider: 'codex-cli', reasoningEffort }],
+            personas: [{ name: 'assistant', provider: 'codex-cli', reasoningEffort, nativeTools: true }],
             agentRunner: {
               defaultProvider: 'codex-cli',
               providers: {
@@ -1651,4 +1817,20 @@ describe('scripts section', () => {
       expect(JSON.stringify(result.error?.issues)).toContain('scripts');
     },
   );
+});
+
+describe('A2AConfigSchema.notifyBatchWindowSeconds', () => {
+  it('defaults to 20 seconds', () => {
+    expect(A2AConfigSchema.parse({}).notifyBatchWindowSeconds).toBe(20);
+  });
+
+  it('accepts 0 and 600 and rejects out-of-range or non-integer values', () => {
+    expect(A2AConfigSchema.parse({ notifyBatchWindowSeconds: 0 }).notifyBatchWindowSeconds).toBe(0);
+    expect(A2AConfigSchema.parse({ notifyBatchWindowSeconds: 600 }).notifyBatchWindowSeconds).toBe(
+      600,
+    );
+    expect(() => A2AConfigSchema.parse({ notifyBatchWindowSeconds: -1 })).toThrow();
+    expect(() => A2AConfigSchema.parse({ notifyBatchWindowSeconds: 601 })).toThrow();
+    expect(() => A2AConfigSchema.parse({ notifyBatchWindowSeconds: 1.5 })).toThrow();
+  });
 });

@@ -147,6 +147,10 @@ If it doesn't work:
 journalctl --user -u talond -f
 ```
 
+**Steering:** a message sent while the agent is still working reaches the running run mid-turn ("put 5 milk on the list… oh wait, make that 2"), no prefix needed. claude-code and openai-compatible personas only; on Gemini CLI and Codex CLI it runs next. Turn off with `agentRunner.steering: false`.
+
+**Stopping a run:** a reply whose whole body is `/stop` (or `/cancel`) aborts the run of that email thread, drops the messages sent while it was working, and Talon replies "Stopped." (or "Nothing is running."). Most mail clients quote the previous mail below the reply, and a quoted body is a normal message, so turn quoting off for that reply, or stop the run from the host: `npx talonctl run list` and `npx talonctl run cancel <run-id|thread-id>`. Email is polled, so the stop arrives one poll interval late.
+
 ## Images (optional)
 
 Email image attachments are ingested automatically. To let the bound persona
@@ -196,6 +200,10 @@ Email-specific behaviour, which differs sharply from chat channels:
   image-bearing mail is normalized, this connector delivers nothing else, and the
   only image deadline is the shared 60-second normalization one (at most 3 attempts
   per Image) — plus ordinary IMAP polling latency, which is not an image budget.
+
+## Sending files (optional)
+
+Add `channel.attach:*` next to `channel.send:*` (`npx talonctl set-capabilities --persona <name> --add "channel.attach:*"`). The agent can then attach files from its thread's `artifacts/` directory (or any `attachments.outbound.allowedRoots`) to `channel_send`; they go out as MIME attachments on the reply, with captions listed under the body. Up to 20 MB per file. Many SMTP providers refuse mails over 20–25 MB in total. Talon then sends the text alone and tells the recipient which attachments did not arrive.
 
 ## Troubleshooting
 

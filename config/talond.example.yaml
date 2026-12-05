@@ -104,6 +104,16 @@ personas:
     # backgroundProvider.
     # backgroundProvider: claude-code
     # backgroundModel: claude-sonnet-5-5
+    # Provider-native shell/filesystem tools (Bash/Read/Write, Mastra workspace
+    # tools, Gemini core tools) run with the daemon's host authority and are NOT
+    # confined to the thread workspace. OFF by default: set nativeTools: true
+    # only for personas that need a host shell and talk to trusted users only.
+    # When off, they stay off for background runs, background profiles this
+    # persona delegates to, and personas it delegates to with persona_send.
+    # codex-cli cannot disable its native tools, so it requires nativeTools: true
+    # (also when it is the background fallback of a persona with
+    # subagent.background; set a non-codex backgroundProvider to avoid that).
+    nativeTools: false
     systemPromptFile: personas/assistant/system.md
     skills: []
     subagents:
@@ -160,6 +170,7 @@ personas:
   #   model: gpt-5.4
   #   provider: codex-cli
   #   reasoningEffort: high
+  #   nativeTools: true   # required: codex-cli cannot switch its host shell off
   #   systemPromptFile: personas/deep-researcher/system.md
   #   skills: []
   #   capabilities:
@@ -179,6 +190,10 @@ queue:
 
 agentRunner:
   defaultProvider: claude-code
+  # Hand a chat message that arrives while the agent is still working to the
+  # running run ("put 5 milk on the list… oh wait, make that 2"). Supported by
+  # claude-code and openai-compatible; other providers queue it. Default: true.
+  steering: true
   providers:
     claude-code:
       enabled: true
@@ -239,12 +254,23 @@ agentRunner:
         # fallback only — explicit positive per-server caps still apply.
         # Defaults to 4000 when the key is omitted.
         toolOutputCap: 4000
+        # The wrapper and its workspace shell do NOT inherit the daemon's
+        # environment. Only PATH/HOME/locale/TMP vars (plus proxy/TLS vars for
+        # the wrapper itself) are passed. List extra variables the workspace
+        # shell needs here — every listed value is readable by the model.
+        # envPassthrough: [GH_TOKEN]
         # Per-MCP-server caps and timeouts live in skills/<skill>/mcp/<server>.json
         # (see README "Per-server MCP request timeout and tool-output cap");
         # they are not daemon-level settings. An explicit per-server value
         # overrides the provider-level fallback above.
     # Add more OpenAI-compatible endpoints by giving each provider a unique
     # name and pointing type at the shared implementation.
+    # If no observer/reflector model is reachable (no API key, no subagents
+    # override), these providers run them on their own defaultModel instead.
+    # Without sessionMode: previous_response_id these providers are stateless:
+    # every run rebuilds its context. Prefer summarizer: session-observer for
+    # them; it also observes the messages that leave the recent window, which
+    # the token threshold alone rarely triggers on a stateless prompt.
     ollama-mac:
       enabled: false
       type: openai-compatible
@@ -382,6 +408,12 @@ a2a:
   # Non-terminal A2A tasks older than this are canceled by the reaper.
   # Bounded to 1..1440.
   taskTtlMinutes: 60
+  # A persona that delegated with persona_send is woken once when its tasks
+  # finish (completed, failed or canceled by the reaper). Finished tasks of one
+  # conversation are batched: the message is sent when the OLDEST finished task
+  # is this many seconds old (fixed window, not sliding). 0 = next tick (~5 s).
+  # Fixed until restart. Bounded to 0..600.
+  notifyBatchWindowSeconds: 20
 
 auth:
   mode: subscription
@@ -652,7 +684,42 @@ scripts:
   maxCallsPerRun: 200       # 1-2000
   judgeTimeoutMs: 60000     # 1000-300000
   approvalTtlMinutes: 1440  # 5-10080
+  network: true             # approved live runs of a script with `network: true` get internet
   toolClasses: {}           # e.g. { "mailbox.send": write, "mailbox.list": read }
+
+# ---------------------------------------------------------------------------
+# Outbound attachments (channel_send `attachments`)
+# ---------------------------------------------------------------------------
+# Personas also need the `channel.attach` capability. Agents name a file by
+# absolute host path; the host checks it against these roots (before and after
+# symlink resolution), the built-in denylist (system dirs, .ssh/.aws/.git,
+# .env, *.pem, id_* …, plus Talon's data dir and this config file), the size
+# caps and the MIME type sniffed from the bytes. Any refusal sends nothing.
+# Supported on Telegram, Slack (needs the files:write scope), Discord (needs
+# Attach Files; 20 MB per file), WhatsApp (both connectors; images up to 5 MB,
+# documents up to 100 MB) and email (MIME parts; text-only fallback when the
+# server refuses the mail). Terminal refuses with channel_unsupported.
+#
+# Changing this block needs a daemon restart; `talonctl reload` keeps the
+# running values and logs a warning.
+#
+attachments:
+  outbound:
+    threadArtifacts: true   # the run's own <dataDir>/threads/<id>/artifacts/ is a root
+    allowedRoots: []        # extra absolute directories, e.g. [/srv/talon/reports]
+    deniedPaths: []         # extra absolute prefixes that are never sent
+    maxBytes: 20971520      # 20 MiB per file; connectors may cap lower (Telegram 50 MB)
+    maxPerMessage: 5        # connectors may cap lower (Telegram 10)
+    allowedMimeTypes:       # sniffed types; the extension is never trusted
+      - image/png
+      - image/jpeg
+      - image/gif
+      - image/webp
+      - application/pdf
+      - text/plain
+      - text/csv
+      - text/markdown
+      - application/json
 
 logLevel: info
 dataDir: data

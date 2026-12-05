@@ -39,6 +39,8 @@ export interface ProfileConfig {
   maxArgvChars: number;
   maxConcurrentExecsPerLease: number;
   maxActiveLeases: number;
+  /** Containers of this profile get the default bridge network. Default: no network. */
+  network?: boolean;
 }
 
 export interface TaskGrant {

@@ -30,6 +30,7 @@ import {
   type VoiceObservationContext,
   type VoicePrivacyClassification,
 } from '../observability/langfuse/voice-observation.js';
+import { providerFallbackSummarizerKey } from './summarizer-fallback.js';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -131,6 +132,32 @@ export interface ContextRotationResult {
   hasOpenThreads: boolean;
 }
 
+/** What made the roller write an observation. */
+export type ObservationTrigger = 'threshold' | 'recent_window';
+
+/** Outcome of {@link ContextRoller.observeRecentWindowOverflow}. */
+export interface RecentWindowObservationResult {
+  /** Whether an observation was appended. */
+  observed: boolean;
+}
+
+/** An observation that was appended, with its log statistics. */
+interface AppendedObservations {
+  /** The messages that went into the observation: the oldest that fit the observer budget. */
+  observedMessages: MessageRow[];
+  /** The boundary of the observation: the timestamp of the last observed message. */
+  rotatedThroughTs: number;
+  taskComplete: boolean;
+  suggestedContinuation: string;
+  stats: {
+    observationCount: number;
+    transcriptChars: number;
+    observationChars: number;
+    compressionRatio: string;
+    memoryUpdatesApplied: number;
+  };
+}
+
 /**
  * Reflector function signature — receives the accumulated observation log.
  * Uses the same base signature as SummarizerRunFn since both are pre-bound
@@ -198,6 +225,21 @@ export class ContextRoller {
 
   constructor(deps: ContextRollerDeps) {
     this.deps = deps;
+  }
+
+  /**
+   * The registry name to run `summarizerName` under for `providerName`: the
+   * summarizer itself when it is bound, else its main-model fallback for that
+   * provider (`summarizer-fallback.ts`) when one is bound, else undefined (no
+   * summarizer for this provider; the caller skips rotation). Without a
+   * resolver the name is returned unchanged.
+   */
+  summarizerNameFor(summarizerName: string | undefined, providerName: string): string | undefined {
+    if (summarizerName === undefined) return undefined;
+    const resolve = this.deps.resolveSummarizerRun;
+    if (!resolve || resolve(summarizerName)) return summarizerName;
+    const fallback = providerFallbackSummarizerKey(summarizerName, providerName);
+    return resolve(fallback) ? fallback : undefined;
   }
 
   /**
@@ -480,11 +522,230 @@ export class ContextRoller {
       return noRotation;
     }
 
-    const allMessages = messagesResult.value;
-    if (allMessages.length === 0) {
+    const messages = messagesResult.value;
+    if (messages.length === 0) {
       logger.warn({ threadId }, 'context-roller-om: no messages found, skipping rotation');
       return noRotation;
     }
+
+    const appended = await this.appendObservations({
+      threadId,
+      personaId,
+      messages,
+      contextUsage,
+      observerName,
+      threadMetadata,
+      channelId,
+      imageContext,
+      diagnostics: resolvedDiagnostics,
+      logger,
+    });
+    if (appended === null) {
+      return noRotation;
+    }
+
+    // 6. Persist pre-roll tail — same as legacy path above.
+    this.savePreRollTail(
+      threadId,
+      appended.observedMessages,
+      appended.rotatedThroughTs,
+      resolvedDiagnostics,
+      logger,
+    );
+
+    // 7. Rotate session.
+    this.deps.sessionTracker.rotateSession(threadId);
+
+    logger.info(
+      { threadId, ...appended.stats },
+      'context-roller-om: observations appended, session rotated',
+    );
+
+    // 7. Check if accumulated observations need reflection (consolidation).
+    await this.maybeReflect(
+      threadId,
+      personaId,
+      reflectorName,
+      reflectionThresholdChars,
+      resolvedDiagnostics,
+      logger,
+    );
+
+    // hasOpenThreads gates the stateless-provider auto-"continue" in agent-runner.
+    // Fire it only when the observer explicitly flags unfinished work — i.e.
+    // taskComplete === false AND a non-empty suggestedContinuation. The
+    // `taskComplete` local declared earlier (persisted to metadata) carries
+    // the same semantics — reuse it here.
+    const hasOpenThreads = !appended.taskComplete && appended.suggestedContinuation.length > 0;
+    return { rotated: true, hasOpenThreads };
+  }
+
+  /**
+   * Observational memory for providers without a provider-side session.
+   *
+   * A stateless provider rebuilds its context from the database on every run,
+   * and its per-run prompt stays small, so the usage threshold that drives
+   * `checkAndRotateOM` is rarely reached. Without this, messages that fall out
+   * of the ContextAssembler's recent window are never observed: the agent sees
+   * neither them nor a summary of them.
+   *
+   * Once the thread holds at least `2 × recentMessageCount` messages after the
+   * last observation boundary, everything but the newest `recentMessageCount`
+   * is observed and the boundary moves to the last observed message. The
+   * caller shows up to `2 × recentMessageCount` messages after the boundary,
+   * so no message is ever outside both the observation log and the window,
+   * and the observer runs about once per `recentMessageCount` messages.
+   *
+   * No session is rotated and no continuation is implied: the recent window
+   * still carries the live conversation. The pre-roll tail of an earlier
+   * threshold rotation is removed, because it now predates the boundary.
+   */
+  async observeRecentWindowOverflow(
+    threadId: string,
+    personaId: string,
+    options: {
+      recentMessageCount: number;
+      observerName?: string;
+      reflectorName?: string;
+      reflectionThresholdChars?: number;
+      threadMetadata?: string | null;
+      channelId?: string;
+      imageContext?: RotationImageContext;
+      diagnostics?: ContextRollerDiagnostics;
+    },
+  ): Promise<RecentWindowObservationResult> {
+    const resolvedDiagnostics = normalizeContextRollerDiagnostics(options.diagnostics);
+    const logger = contextRollerLogger(this.deps.logger, resolvedDiagnostics);
+    const notObserved: RecentWindowObservationResult = { observed: false };
+    const keep = options.recentMessageCount;
+    if (!Number.isInteger(keep) || keep < 1) {
+      return notObserved;
+    }
+
+    const prevObservations = this.deps.memoryRepo.findByThread(threadId, 'observation');
+    if (prevObservations.isErr()) {
+      logger.error(
+        { threadId, error: prevObservations.error.message },
+        'context-roller-om: failed to read observations, skipping recent-window observation',
+      );
+      return notObserved;
+    }
+    const prevBoundary = extractPreviousRotationBoundary(prevObservations.value);
+    const messagesResult = prevBoundary !== null
+      ? this.deps.messageRepo.findLatestByThreadSince(threadId, prevBoundary, 10_000)
+      : this.deps.messageRepo.findLatestByThread(threadId, 10_000);
+    if (messagesResult.isErr()) {
+      logger.error(
+        { threadId, error: messagesResult.error.message },
+        'context-roller-om: failed to read messages, skipping recent-window observation',
+      );
+      return notObserved;
+    }
+
+    const messages = messagesResult.value;
+    if (messages.length < keep * 2) {
+      return notObserved;
+    }
+    const toObserve = messages.slice(0, messages.length - keep);
+
+    logger.info(
+      {
+        threadId,
+        unobservedMessages: messages.length,
+        observedMessages: toObserve.length,
+        keptMessages: keep,
+      },
+      'context-roller-om: recent window overflow, creating observations',
+    );
+
+    const appended = await this.appendObservations({
+      threadId,
+      personaId,
+      messages: toObserve,
+      contextUsage: null,
+      observerName: options.observerName ?? 'session-observer',
+      ...(options.threadMetadata !== undefined ? { threadMetadata: options.threadMetadata } : {}),
+      ...(options.channelId !== undefined ? { channelId: options.channelId } : {}),
+      ...(options.imageContext !== undefined ? { imageContext: options.imageContext } : {}),
+      diagnostics: resolvedDiagnostics,
+      logger,
+      trigger: 'recent_window',
+    });
+    if (appended === null) {
+      return notObserved;
+    }
+
+    this.removePreRollTail(threadId, logger);
+
+    logger.info(
+      { threadId, ...appended.stats },
+      'context-roller-om: observations appended for recent window, session kept',
+    );
+
+    await this.maybeReflect(
+      threadId,
+      personaId,
+      options.reflectorName ?? 'session-reflector',
+      options.reflectionThresholdChars ?? DEFAULT_MAX_OBSERVATION_CHARS,
+      resolvedDiagnostics,
+      logger,
+    );
+
+    return { observed: true };
+  }
+
+  /** Best-effort removal of the thread's pre-roll tail. */
+  private removePreRollTail(threadId: string, logger: pino.Logger): void {
+    const tails = this.deps.memoryRepo.findByThread(threadId, 'pre-roll-tail');
+    if (tails.isErr()) {
+      logger.warn(
+        { threadId, error: tails.error.message },
+        'context-roller-om: failed to read pre-roll tail for removal',
+      );
+      return;
+    }
+    for (const tail of tails.value) {
+      const removed = this.deps.memoryRepo.delete(threadId, tail.id);
+      if (removed.isErr()) {
+        logger.warn(
+          { threadId, error: removed.error.message },
+          'context-roller-om: failed to remove stale pre-roll tail',
+        );
+      }
+    }
+  }
+
+  /**
+   * Runs the observer over `messages` and appends the resulting observation
+   * (with `rotatedThroughTs` as its boundary) plus any memory updates in one
+   * transaction. Returns null after logging when any step fails or the
+   * observer produced nothing; nothing is persisted then.
+   */
+  private async appendObservations(args: {
+    threadId: string;
+    personaId: string;
+    messages: MessageRow[];
+    contextUsage: ResolvedContextUsage | null;
+    observerName: string;
+    threadMetadata?: string | null;
+    channelId?: string;
+    imageContext?: RotationImageContext;
+    diagnostics: ContextRollerDiagnostics;
+    logger: pino.Logger;
+    trigger?: ObservationTrigger;
+  }): Promise<AppendedObservations | null> {
+    const {
+      threadId,
+      personaId,
+      messages: candidateMessages,
+      contextUsage,
+      observerName,
+      threadMetadata,
+      channelId,
+      imageContext,
+      logger,
+    } = args;
+    const resolvedDiagnostics = args.diagnostics;
 
     // Image section first — see the budget note in checkAndRotate above.
     const imageSection = await this.imageContextSection(threadId, imageContext);
@@ -495,22 +756,21 @@ export class ContextRoller {
 
     // Observe the OLDEST messages that fit and move the boundary to the last
     // one included. Messages that do not fit stay after the boundary, so they
-    // remain in the replayed history and go into the next rotation. Filling
-    // newest-first while moving the boundary to the newest message would
-    // drop the oldest messages from both the observations and the prompt.
-    const messages = this.selectOldestFittingMessages(allMessages, transcriptMaxChars);
-    if (messages.length < allMessages.length) {
+    // remain in the replayed history and go into the next observation. Filling
+    // newest-first while moving the boundary to the newest message would drop
+    // the oldest messages from both the observations and the prompt.
+    const messages = this.selectOldestFittingMessages(candidateMessages, transcriptMaxChars);
+    if (messages.length < candidateMessages.length) {
       logger.warn(
         {
           threadId,
           observedMessages: messages.length,
-          pendingMessages: allMessages.length - messages.length,
+          pendingMessages: candidateMessages.length - messages.length,
           transcriptMaxChars,
         },
-        'context-roller-om: messages since the last rotation exceed the observer budget; the rest waits for the next rotation',
+        'context-roller-om: messages since the last boundary exceed the observer budget; the rest waits for the next observation',
       );
     }
-
     // Snapshot boundary — see comment in checkAndRotate above.
     const rotatedThroughTs = messages[messages.length - 1].created_at;
 
@@ -534,7 +794,7 @@ export class ContextRoller {
         { threadId, observer: observerName },
         'context-roller-om: observer not available, skipping rotation',
       );
-      return noRotation;
+      return null;
     }
 
     const observerResult = await observerRun(
@@ -548,7 +808,7 @@ export class ContextRoller {
         { threadId, error: observerResult.error.message },
         'context-roller-om: observation failed, skipping rotation',
       );
-      return noRotation;
+      return null;
     }
 
     const observerData = observerResult.value.data as {
@@ -562,7 +822,7 @@ export class ContextRoller {
     const observations = observerData?.observations ?? [];
     if (observations.length === 0) {
       logger.warn({ threadId }, 'context-roller-om: observer produced no observations');
-      return noRotation;
+      return null;
     }
 
     // Log compression metrics and priority breakdown.
@@ -622,10 +882,11 @@ export class ContextRoller {
     const taskComplete = observerData?.taskComplete !== false;
     const metadata: Record<string, unknown> = {
       source: 'context-roller-om',
+      trigger: args.trigger ?? 'threshold',
       messageCount: messages.length,
       rotatedThroughTs,
       taskComplete,
-      contextUsage,
+      ...(contextUsage !== null ? { contextUsage } : {}),
       createdAt: new Date().toISOString(),
     };
     if (!taskComplete && observerData?.currentTask) {
@@ -696,48 +957,25 @@ export class ContextRoller {
         { threadId, error: txResult.error.message },
         'context-roller-om: observation transaction failed',
       );
-      return noRotation;
+      return null;
     }
-
-    // 6. Persist pre-roll tail — same as legacy path above.
-    this.savePreRollTail(threadId, messages, rotatedThroughTs, resolvedDiagnostics, logger);
-
-    // 7. Rotate session.
-    this.deps.sessionTracker.rotateSession(threadId);
 
     const compressionRatio = transcript.length > 0
       ? (transcript.length / newObservationBlock.length).toFixed(1)
       : '0';
-    logger.info(
-      {
-        threadId,
+    return {
+      observedMessages: messages,
+      rotatedThroughTs,
+      taskComplete,
+      suggestedContinuation: (observerData?.suggestedContinuation ?? '').trim(),
+      stats: {
         observationCount: observations.length,
         transcriptChars: transcript.length,
         observationChars: newObservationBlock.length,
         compressionRatio: `${compressionRatio}x`,
         memoryUpdatesApplied: pendingUpdates.length,
       },
-      'context-roller-om: observations appended, session rotated',
-    );
-
-    // 7. Check if accumulated observations need reflection (consolidation).
-    await this.maybeReflect(
-      threadId,
-      personaId,
-      reflectorName,
-      reflectionThresholdChars,
-      resolvedDiagnostics,
-      logger,
-    );
-
-    // hasOpenThreads gates the stateless-provider auto-"continue" in agent-runner.
-    // Fire it only when the observer explicitly flags unfinished work — i.e.
-    // taskComplete === false AND a non-empty suggestedContinuation. The
-    // `taskComplete` local declared earlier (persisted to metadata) carries
-    // the same semantics — reuse it here.
-    const suggestedContinuation = (observerData?.suggestedContinuation ?? '').trim();
-    const hasOpenThreads = !taskComplete && suggestedContinuation.length > 0;
-    return { rotated: true, hasOpenThreads };
+    };
   }
 
   /**
@@ -1141,7 +1379,7 @@ export class ContextRoller {
   /**
    * The longest chronological prefix of `messages` whose transcript lines fit
    * in `maxChars`, measured exactly as buildTranscript projects them. Always
-   * keeps at least the first message so rotation can make progress.
+   * keeps at least the first message so observation can make progress.
    */
   private selectOldestFittingMessages(messages: MessageRow[], maxChars: number): MessageRow[] {
     let used = 0;

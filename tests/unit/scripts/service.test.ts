@@ -61,6 +61,7 @@ function files(
     extra?: string;
     inputSchema?: object;
     liveInput?: unknown;
+    network?: boolean;
   } = {},
 ): ScriptFile[] {
   return [
@@ -75,6 +76,7 @@ function files(
         dryRunInput: { d: 1 },
         liveInput: 'liveInput' in opts ? opts.liveInput : { live: true },
         ...(opts.inputSchema ? { inputSchema: opts.inputSchema } : {}),
+        ...(opts.network !== undefined ? { network: opts.network } : {}),
       }),
     },
     {
@@ -128,14 +130,26 @@ function setup(over: Partial<ScriptServiceDeps> = {}) {
         maxConcurrentExecsPerLease: 1,
         maxActiveLeases: 4,
       },
+      {
+        id: 'script-network',
+        maxTimeoutMs: 60_000,
+        outputCapChars: 1000,
+        maxArgvCount: 8,
+        maxArgvChars: 200,
+        maxConcurrentExecsPerLease: 1,
+        maxActiveLeases: 4,
+        network: true,
+      },
     ],
     workspaces: [{ id: 'scripts', hostPath: root, mountTarget: '/scripts', mode: 'ro' }],
-    grants: ['p1', 'p2'].map((id) => ({
-      parentPersona: id,
-      workerPersona: id,
-      profile: 'script',
-      workspace: 'scripts',
-    })),
+    grants: ['p1', 'p2'].flatMap((id) =>
+      ['script', 'script-network'].map((profile) => ({
+        parentPersona: id,
+        workerPersona: id,
+        profile,
+        workspace: 'scripts',
+      })),
+    ),
   };
   const backend = new InMemoryContainerBackend({ diskQuotaEnforced: true });
   const broker = new ExecutionBroker({ allowlist, backend });
@@ -228,8 +242,8 @@ function setup(over: Partial<ScriptServiceDeps> = {}) {
     )._unsafeUnwrap();
     return version;
   }
-  async function toApproved() {
-    const version = await toAwaiting();
+  async function toApproved(f: ScriptFile[] = files()) {
+    const version = await toAwaiting(f);
     const reply = await service.handleInbound(event(`/approve ${codeOf()}`));
     return { version, reply };
   }
@@ -816,6 +830,35 @@ describe('runScheduled input', () => {
 });
 
 describe('runScheduled', () => {
+  async function profilesOf(network: boolean | undefined, configNetwork = true) {
+    const s = setup(
+      configNetwork
+        ? {}
+        : {
+            config: ScriptsConfigSchema.parse({
+              runTimeoutMs: 5000,
+              maxCallsPerRun: 50,
+              network: false,
+            }),
+          },
+    );
+    const spy = vi.spyOn(s.backend, 'createContainer');
+    await s.toApproved(files({ network }));
+    const beforeLive = spy.mock.calls.map(([spec]) => spec.profile.id);
+    play(s.backend, SCRIPT_CALLS, { ok: true, result: { sent: 1 } });
+    (await s.service.runScheduled(s.live))._unsafeUnwrap();
+    const all = spy.mock.calls.map(([spec]) => spec.profile.id);
+    return { beforeLive, live: all.slice(beforeLive.length) };
+  }
+
+  it('gives network only to an approved live run of a script that asks for it', async () => {
+    const asked = await profilesOf(true);
+    expect(new Set(asked.beforeLive)).toEqual(new Set(['script']));
+    expect(asked.live).toEqual(['script-network']);
+    expect((await profilesOf(undefined)).live).toEqual(['script']);
+    expect((await profilesOf(true, false)).live).toEqual(['script']);
+  });
+
   it('fails without an approved version', async () => {
     const s = setup();
     expect((await s.service.runScheduled(s.live))._unsafeUnwrapErr().scriptCode).toBe(
@@ -1822,6 +1865,20 @@ describe('listTools', () => {
     expect(manifest.tools).toEqual([]);
     expect(options).toEqual({ allServers: true });
     expect(p.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('opens only the server of the named tool', async () => {
+    const p = toolProvider([{ name: 'crm.find', toolClass: 'read' }]);
+    const createProvider = vi.fn(() => Promise.resolve(ok(p.provider)));
+    const s = setup({ createProvider });
+    await s.service.listTools({ ...ask, name: 'crm.find' });
+    const [, manifest, options] = createProvider.mock.calls[0] as unknown as [
+      unknown,
+      { tools: string[] },
+      { allServers?: boolean },
+    ];
+    expect(manifest.tools).toEqual(['crm.find']);
+    expect(options).toEqual({ allServers: false });
   });
 
   it('has no model.judge when the persona has no judge', async () => {

@@ -18,6 +18,21 @@ import type {
   SubAgentResult,
 } from './subagent-types.js';
 
+/**
+ * Model override a chain is built from: the operator's `subagents.<name>`
+ * (config-validated providers only) or a daemon-internal chain such as the
+ * summarizer fallback, whose provider is `agent-provider:<name>`.
+ */
+export interface SubAgentChainOverride {
+  model: ReadonlyArray<{
+    provider: string;
+    name: string;
+    maxTokens?: number;
+    timeoutMs?: number;
+    providerOptions?: Record<string, unknown>;
+  }>;
+}
+
 export interface SubAgentModelChainEntry {
   provider: string;
   name: string;
@@ -38,7 +53,7 @@ export interface RunSubAgentModelChainOptions {
   name: string;
   agent: LoadedSubAgent;
   input: SubAgentInput;
-  override?: SubAgentsConfig[string];
+  override?: SubAgentChainOverride;
   modelResolver: ModelResolver;
   logger: pino.Logger;
   createContext: (params: {
@@ -51,7 +66,7 @@ export interface RunSubAgentModelChainOptions {
 
 export function buildSubAgentModelChain(
   agent: LoadedSubAgent,
-  override?: SubAgentsConfig[string],
+  override?: SubAgentChainOverride,
 ): SubAgentModelChainEntry[] {
   return [
     ...(override?.model ?? []).map((entry) => ({

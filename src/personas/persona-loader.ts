@@ -9,6 +9,8 @@
  *   5. Maintain an in-process cache for fast name-based lookups.
  */
 
+import { hasCapabilityPrefix } from '../tools/tool-filter.js';
+import { personaAllowsNativeTools } from './persona-native-tools.js';
 import { readFile, readdir } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { v4 as uuidv4 } from 'uuid';
@@ -252,7 +254,36 @@ export class PersonaLoader {
 
     this.cache.set(config.name, loadedPersona);
     this.idCache.set(upsertResult.value, loadedPersona);
-    this.logger.info({ persona: config.name }, 'persona loaded');
+    const nativeTools = personaAllowsNativeTools(config);
+    this.logger.info(
+      { persona: config.name, nativeTools: nativeTools ? 'on' : 'off' },
+      'persona loaded',
+    );
+    if (nativeTools) {
+      // Visible on every start and reload: this persona has a shell and file
+      // access on the host with the daemon's authority.
+      this.logger.warn(
+        { persona: config.name },
+        'persona has provider-native shell/filesystem tools on the host (nativeTools: true); only expose it to trusted users',
+      );
+      if (hasCapabilityPrefix(resolvedCapabilities, 'channel.attach')) {
+        // The attachment path checks only limit which paths can be named;
+        // with a host shell the agent can copy any readable file into an
+        // allowed root first, so this persona can send any such file.
+        this.logger.warn(
+          { persona: config.name },
+          'persona combines channel.attach with nativeTools: true, so it can send any host file it can read as an attachment; only expose it to trusted users',
+        );
+      }
+      if (hasCapabilityPrefix(resolvedCapabilities, 'script.manage')) {
+        // A host shell can write the database, so the agent can mark its own
+        // script version approved. Scripts still work and save tokens.
+        this.logger.warn(
+          { persona: config.name },
+          'persona combines script.manage with nativeTools: true; script approval is not a security boundary for it, because the agent can change the database',
+        );
+      }
+    }
 
     return ok(loadedPersona);
   }

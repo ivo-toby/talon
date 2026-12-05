@@ -54,9 +54,17 @@ export interface NormalizedMessage {
  * - `'ignored'`    — a reaction event that does not target a message Talon
  *                    sent (or a removed reaction), or a command consumed by
  *                    the inbound command handler; nothing was persisted.
+ * - `'command'`    — an inbound command (e.g. `/stop`) the pipeline answered
+ *                    itself; nothing was persisted or queued.
  * - `'error'`      — an unexpected error occurred (details in the Err wrapper).
  */
-export type PipelineResult = 'enqueued' | 'duplicate' | 'no_persona' | 'ignored' | 'error';
+export type PipelineResult =
+  | 'enqueued'
+  | 'duplicate'
+  | 'no_persona'
+  | 'ignored'
+  | 'command'
+  | 'error';
 
 // ---------------------------------------------------------------------------
 // Inbound commands
@@ -66,7 +74,11 @@ export type PipelineResult = 'enqueued' | 'duplicate' | 'no_persona' | 'ignored'
  * Claims inbound chat commands (for example `/approve CODE`) before they can
  * reach a thread, the message store or an agent.
  */
-export interface InboundCommandHandler {
+// Note: this early, synchronous claim is used by script approvals
+// (`/approve`, `/reject`) and runs before the thread lookup. Run control
+// (`/stop`, `/cancel`) uses the `InboundCommandChain` in `inbound-commands.ts`,
+// which runs after it. Merging the two into one mechanism is a follow-up.
+export interface EarlyCommandHandler {
   /**
    * Synchronous and cheap. Offered every non-reaction event, whatever its
    * length or attachments. True only for a message that the handler claims.

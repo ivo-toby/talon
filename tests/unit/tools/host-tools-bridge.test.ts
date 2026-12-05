@@ -635,6 +635,93 @@ describe('HostToolsBridge', () => {
       expect(response.error).toBe('Voice observation context is server-owned');
     });
 
+    it('passes a registered schedule origin to tools as originThreadId', async () => {
+      bridge = new HostToolsBridge(mockCtx);
+      bridge.registerRunAuthentication({
+        runId: 'run-001',
+        threadId: 'thread-001',
+        personaId: 'persona-001',
+        bridgeSecret: validBridgeSecret,
+        originThreadId: 'chat-thread-001',
+        scheduleRun: true,
+      });
+      const dispatch = vi.fn().mockResolvedValue({
+        requestId: 'req-origin',
+        tool: 'memory.access',
+        status: 'success',
+        result: [],
+      });
+      (bridge as any).dispatch = dispatch;
+      bridge.start();
+      await waitForSocket(bridge.path);
+
+      await sendRequest(bridge.path, {
+        id: randomUUID(),
+        tool: 'memory_access',
+        args: { operation: 'list' },
+        context: {
+          runId: 'run-001',
+          threadId: 'thread-001',
+          personaId: 'persona-001',
+          requestId: 'req-origin',
+        },
+      });
+
+      expect(dispatch).toHaveBeenCalledWith(
+        'memory.access',
+        expect.anything(),
+        expect.objectContaining({
+          threadId: 'thread-001',
+          originThreadId: 'chat-thread-001',
+          scheduleRun: true,
+        }),
+      );
+    });
+
+    it('rejects a client-supplied originThreadId', async () => {
+      bridge = new HostToolsBridge(mockCtx);
+      registerActiveRunAuth();
+      bridge.start();
+      await waitForSocket(bridge.path);
+
+      const response = await sendRequest(bridge.path, {
+        id: randomUUID(),
+        tool: 'memory_access',
+        args: { operation: 'list' },
+        context: {
+          runId: 'run-001',
+          threadId: 'thread-001',
+          personaId: 'persona-001',
+          requestId: 'req-forged-origin',
+          originThreadId: 'someone-elses-thread',
+        },
+      });
+
+      expect(response.error).toBe('Origin thread context is server-owned');
+    });
+
+    it('rejects a client-supplied scheduleRun flag', async () => {
+      bridge = new HostToolsBridge(mockCtx);
+      registerActiveRunAuth();
+      bridge.start();
+      await waitForSocket(bridge.path);
+
+      const response = await sendRequest(bridge.path, {
+        id: randomUUID(),
+        tool: 'memory_access',
+        args: { operation: 'list' },
+        context: {
+          runId: 'run-001',
+          threadId: 'thread-001',
+          personaId: 'persona-001',
+          requestId: 'req-forged-schedule',
+          scheduleRun: false,
+        },
+      });
+
+      expect(response.error).toBe('Origin thread context is server-owned');
+    });
+
     it('redacts voice tool telemetry while preserving the real tool result', async () => {
       let observedInput: unknown;
       const update = vi.fn();
@@ -1138,7 +1225,15 @@ describe('HostToolsBridge', () => {
           ...mockCtx,
           a2aTaskMapper: { submitTask, cancelTask, getTaskStatus } as any,
           queueManager: { runWithSlotReleased: vi.fn(async (fn: () => Promise<unknown>) => fn()) } as any,
-          repos: { ...mockCtx.repos, a2aTask: {} as any },
+          repos: {
+            ...mockCtx.repos,
+            a2aTask: { isRunBoundToTask: vi.fn().mockReturnValue(ok(false)) } as any,
+            thread: {
+              findById: vi
+                .fn()
+                .mockReturnValue(ok({ id: 'thread-001', external_id: 'chat-1', metadata: '{}' })),
+            } as any,
+          },
           personaLoader: {
             listNames: vi.fn().mockReturnValue(['test', 'researcher', 'coder', 'admin']),
             getById: vi.fn().mockReturnValue(ok({ config: { name: 'test' } })),
@@ -1165,6 +1260,8 @@ describe('HostToolsBridge', () => {
         expect((allowed.result as any).status).toBe('success');
         expect(submitTask).toHaveBeenCalledTimes(1);
         expect(submitTask.mock.calls[0][0].sourcePersona).toBe('test');
+        // The bridge wires the host-owned run lookup, so a foreground run keeps the default wake.
+        expect(submitTask.mock.calls[0][0].notify).toBe('wake');
 
         const denied = await call('persona_send', { target_persona: 'admin', message: 'hi' });
         expect((denied.result as any).status).toBe('error');
@@ -1454,6 +1551,52 @@ describe('HostToolsBridge', () => {
       } finally {
         vi.useRealTimers();
       }
+    });
+  });
+
+  describe('abortRun', () => {
+    it('rejects an in-flight tool call of a stopped run with "Run stopped"', async () => {
+      mockCtx.observability.observeWithTraceparent = vi.fn(async (_traceparent, _input, fn) =>
+        await fn({ update: vi.fn(), getTraceparent: vi.fn().mockReturnValue(null) }));
+      bridge = new HostToolsBridge(mockCtx);
+      bridge.registerRunAuthentication({
+        runId: 'run-001',
+        threadId: 'thread-001',
+        personaId: 'persona-001',
+        bridgeSecret: validBridgeSecret,
+      });
+      let dispatchStarted!: () => void;
+      const started = new Promise<void>((resolve) => (dispatchStarted = resolve));
+      (bridge as any).dispatch = vi.fn().mockImplementation(() => {
+        dispatchStarted();
+        return new Promise(() => {});
+      });
+
+      const socket = { write: vi.fn() } as unknown as ReturnType<typeof createConnection>;
+      const handlePromise = (bridge as any).handleRequest(
+        JSON.stringify({
+          id: 'req-stop',
+          tool: 'schedule_manage',
+          args: { action: 'list' },
+          bridgeSecret: validBridgeSecret,
+          context: {
+            runId: 'run-001',
+            threadId: 'thread-001',
+            personaId: 'persona-001',
+            requestId: 'req-stop',
+          },
+        }),
+        socket,
+      );
+      await started;
+      bridge.abortRun('run-001');
+      await handlePromise;
+      expect((socket.write as any).mock.calls[0]?.[0]).toContain('"error":"Run stopped"');
+    });
+
+    it('is a no-op for an unknown run', () => {
+      bridge = new HostToolsBridge(mockCtx);
+      expect(() => bridge.abortRun('missing')).not.toThrow();
     });
   });
 

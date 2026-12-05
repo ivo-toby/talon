@@ -84,6 +84,8 @@ integration, or automation is safe without your configuration and review.
 - **WhatsApp** — WhatsApp Web bridge via Baileys, supports dedicated number or self-chat mode
 - **Email** — IMAP polling + SMTP send (imapflow / nodemailer), thread tracking via References / In-Reply-To headers _(IMAP polling verified against a live KPN mailbox; SMTP send not yet verified live)_
 - **Browser voice** — Opt-in authenticated WebRTC sessions at `/voice/`, backed by the durable queue and configured persona policy
+- **Steer a running agent** — A message you send while the agent is still working reaches the run mid-turn, so "put 5 milk on the list… oh wait, make that 2" just works (claude-code, openai-compatible). See [Steering a Run](#steering-a-run)
+- **Stop a running agent** — Send `/stop` (or `/cancel`) in the chat to abort the run that is working on your message, or use `talonctl run cancel`. See [Stopping a Run](#stopping-a-run)
 - **Replies, threads and reactions** — On Telegram and WhatsApp the agent sees which message a user replied to, can answer as a native reply, can react with an emoji instead of writing (👍 for "understood"), and is told when a user reacts to one of its messages. Telegram forum topics are separate conversations. See [Replies, Threads and Reactions](#replies-threads-and-reactions)
 
 ### Agent System
@@ -488,11 +490,19 @@ dataDir: data
 | `scheduler`            | Scheduler tick interval                                                       |
 | `auth`                 | `subscription` or `api_key` authentication mode                               |
 | `voice`                | Optional browser voice listener, authentication, live model, and lifecycle limits |
+| `attachments`          | Outbound attachments: allowed roots, denylist, size/count limits, allowed MIME types |
 | `subagentCli`          | Opt-in direct Claude Code adapter for bounded sub-agent generations             |
+| `subagentSandbox`      | Opt-in contained Codex runner (`codex-sandbox`) for bounded sub-agent generations |
+| `subagents`            | Per-sub-agent model failover chains overriding the manifest model             |
+| `a2a`                  | Persona delegation limits: hops, per-target concurrency/backlog, TTL, notification window |
+| `images`               | Image ingestion limits and normalized-file retention (fixed until restart)    |
 | `langfuse`             | Langfuse observability: API keys, base URL, environment, flush settings       |
 | `sprites`              | Sprites.dev execution environments: token, resource limits, defaults          |
 | `scripts`              | Model-written scripts in a Docker container: image, limits, approval lifetime. See [Scripts](#scripts) |
+| `sandbox` / `ipc`      | Sandbox runtime limits and IPC socket/polling settings                        |
 | `logLevel` / `dataDir` | Runtime logging level and data root                                           |
+
+Every field, type and default is listed in [docs/reference/config-schema.mdx](docs/reference/config-schema.mdx).
 
 For the context-management strategies and migration details, see [docs/context-management.md](docs/context-management.md).
 
@@ -648,6 +658,40 @@ channels:
       appToken: ${SLACK_APP_TOKEN}
 ```
 
+#### Steering a Run
+
+A message you send while the agent is still working on your previous one reaches the running run, without a prefix or command:
+
+> put 5 milk on the shopping list
+> oh wait, make that 2
+
+The agent sees the second message between its tool calls, marked as sent while it was working, and can correct course before it answers.
+
+- **Providers:** claude-code (the SDK's streaming input; the message is folded in between tool rounds, or answered in a follow-up turn of the same run) and openai-compatible (added before the wrapper's next model step; the Responses API mode does not steer). Gemini CLI and Codex CLI cannot take a message mid-run: there the message waits in the queue and runs next, as before.
+- **Nothing gets lost:** the message is stored and queued as usual before it is offered to the run. Its queue item is settled when the run ends: completed when the run succeeded and its model saw the message, or when its answer was already delivered (so a run that fails later does not answer it twice); otherwise left in the queue, so it runs on its own. After a failed run that can be before the failed message's retry, because the queue skips a failed item while it waits for its backoff. A daemon crash leaves it queued too.
+- **Order is kept:** a message is not steered while an older message of the conversation still waits in the queue (for example a photo sent just before "use that one"); it then waits behind it. Once one message of a run could not be steered, later ones queue behind it as well.
+- **Scope:** only foreground runs of the same conversation and persona. Schedule, A2A and voice runs never take steering messages; reactions and image messages never steer. At most 10 messages are steered into one run; more queue.
+- **Answers:** when the message arrives after Claude finished its turn, Claude answers it in a follow-up turn of the same run. Each turn's answer is delivered as soon as that turn ends, as its own message (a turn that is only `NO_REPLY` stays silent). Token usage of all turns is summed on the run; the cost is the query's running total.
+- Set `agentRunner.steering: false` to turn it off (every message then waits in the queue). Hot reload applies it to new messages.
+
+`/stop` is the hard stop: it ends the run and drops every message you sent while it was working, steered or not. After "put 5 milk on the list", "oh wait, make that 2" and `/stop`, nothing more happens.
+
+#### Stopping a Run
+
+Send `/stop` or `/cancel` in a conversation to abort the agent run that is working on it. The command is answered by Talon itself, in every chat channel (Telegram, Slack, Discord, WhatsApp, email, terminal):
+
+- It is handled before queueing, so it never waits behind the run it should stop, and it is never stored as a message or shown to the agent.
+- Only a sender who passes the chat's normal gates (`allowedChatIds`, allowed senders, group rules such as `requireMention`) can use it. In a Telegram group with `requireMention`, send `@YourBot /stop` or reply to one of the bot's messages with `/stop`; `/stop@OtherBot` is ignored.
+- Talon replies `Stopped.`, or `Nothing is running.` when no run is in flight.
+- The whole message must be the command, apart from leading bot mentions: in a Slack channel, where Talon only sees messages that mention it, send `@YourBot /stop`. A reply in a Slack thread is a separate conversation from the channel message that started the run, so `/stop` there answers "Nothing is running." An email reply that quotes the previous mail is a normal message, and Slack's client may treat a bare `/stop` as a slash command (start it with a space or a mention, or use the CLI).
+- A stop that arrives after the agent finished working (while its answer is being delivered) answers "Nothing is running.": the answer is already on its way.
+- The provider is stopped, not just ignored: the Claude SDK query is aborted, and CLI providers (Gemini CLI, Codex CLI, the openai-compatible wrapper) get SIGTERM and, after 5 s, SIGKILL. In-flight host-tool calls of the run stop waiting, and `execution_env` sandboxes the run created with `autoDestroy` are destroyed.
+- The run is recorded as `cancelled` and its queue item completes without a retry, so it does not come back after a restart. An A2A run stopped with `talonctl run cancel` is stopped by canceling its A2A task: the task is `canceled`, and the run is recorded `failed` with "A2A task canceled", as for `persona_task_cancel`.
+- `/stop` is a hard stop: messages you sent while the run was working (between its start and the `/stop`) are dropped too, whether or not they were steered into it. Messages that were already waiting when the run started, and anything you send after `/stop`, run as usual. Text the agent already delivered is kept in the conversation. A2A tasks the run delegated and background agents keep running; cancel those with `persona_task_cancel`, `talonctl a2a cancel` or `background_agent` `cancel`. Voice sessions end with their own lifecycle and are not stopped by `/stop`.
+- Every stop request is audit-logged as `run.cancel` (who, which channel, which run, and whether anything was running).
+
+From the host, `talonctl run list` shows the in-flight runs and `talonctl run cancel <run-id|thread-id>` stops one (see [Runs](#runs)).
+
 #### Replies, Threads and Reactions
 
 Telegram, WhatsApp Baileys and WhatsApp Business support native replies and emoji reactions in both directions. The other connectors ignore these features and behave as before.
@@ -694,6 +738,28 @@ To acknowledge without sending text, the agent reacts and then makes its whole r
 - Only reactions on messages Talon sent are forwarded. Reactions on other people's messages, and on messages sent before the ledger existed, are ignored.
 - Removing a reaction is ignored.
 - Each forwarded reaction is one agent run, with the usual model cost.
+
+**Sending files.** With the `channel.attach` capability (in addition to `channel.send`), `channel_send` takes `attachments: [{ path, filename?, mimeType?, caption? }]`, so an agent can send a screenshot, chart, log or report as a native attachment. Supported on **Telegram** (photos via `sendPhoto`, other files via `sendDocument`, topics and replies included), **Slack** (Slack's external upload API into the channel or thread; the app needs the `files:write` scope) **Discord** (one message per file with the caption as text; the bot needs the Attach Files permission; 20 MB per file), **WhatsApp** Baileys and Business (JPEG/PNG up to 5 MB as images, other files as documents up to 100 MB; Business uploads to the Cloud API media endpoint first) and **email** (MIME attachments on the reply, captions listed under the body; if the server refuses the mail, the text goes alone). The terminal channel and browser voice refuse with `channel_unsupported`, and the agent falls back to describing the file.
+
+```yaml
+personas:
+  - name: tester
+    capabilities:
+      allow:
+        - channel.send:*
+        - channel.attach:*
+
+attachments:
+  outbound:
+    threadArtifacts: true          # default: the run's own <dataDir>/threads/<id>/artifacts/
+    allowedRoots: []               # extra absolute directories files may be sent from
+    deniedPaths: []                # extra absolute prefixes that are never sent
+    maxBytes: 20971520             # per file; each connector may cap lower (Telegram 50 MB)
+    maxPerMessage: 5
+    allowedMimeTypes: [image/png, image/jpeg, image/gif, image/webp, application/pdf, text/plain, text/csv, text/markdown, application/json]
+```
+
+The host checks every path, but what that protects depends on the persona. A persona without native tools (the default since `nativeTools` became opt-in) cannot create or copy files on the host, so it can only attach files that reach an allowed folder another way, such as an `execution_env` download into its thread folder, an MCP tool, or a folder you allowed. A persona with `nativeTools: true` has a shell and could copy any file it can read into `artifacts/` first, so for it the checks only stop direct references; Talon logs a warning at startup for every persona that combines `channel.attach` with `nativeTools: true`. Paths must be absolute and must lie inside an allowed root both before and after symlink resolution. System directories, key and credential files (`.ssh`, `.env`, `*.pem`, …) and Talon's own data directory and config are always refused; the exception is the run's own artifacts directory. The type is sniffed from the bytes, not taken from the extension. Any refused item (each with its own code, such as `outside_allowed_roots`, `symlink_escape`, `too_large` or `mime_not_allowed`) fails the whole call before anything is sent. If the text arrives but an upload fails at the channel, the human gets a short notice and the agent gets the per-file result. Delivered attachment messages enter the message ledger, so replies and reactions to them work. The stored message keeps only filename, type, size and hash. To answer with a file, the agent calls `channel_send` into the current conversation and then responds `NO_REPLY`; the final reply text itself never carries files. Changing `attachments` needs a restart; `talonctl reload` keeps the running values and logs a warning. Design: [docs/adr/0003-outbound-attachments.md](docs/adr/0003-outbound-attachments.md).
 
 **Telegram topics.** A message inside a topic (a forum supergroup topic, or a topic in a private chat with the bot) belongs to its own Talon thread, `<chat_id>:<topic_id>`. Each topic has its own conversation, session and memory, and answers go back into the topic. Messages outside a topic keep using the plain `chat_id` thread.
 
@@ -1146,6 +1212,7 @@ starts. See [Scripts](#scripts).
 | ------------------------ | --------------------------------------------------------------------------- |
 | `channel.send:<channel>` | Send messages to a specific channel                                         |
 | `channel.react:*`        | React with an emoji to messages in the current conversation (Telegram, WhatsApp) |
+| `channel.attach:*`       | Attach files from `attachments.outbound` roots to `channel_send` (every channel except terminal); needs `channel.send` too |
 | `persona.send:*`         | Delegate to any persona, list personas, and fetch or cancel delegated tasks |
 | `persona.send:<persona>` | Delegate only to that persona (repeat the label for several); same list/status/cancel tools |
 | `schedule.manage`        | Create/modify/delete scheduled tasks                                        |
@@ -1371,8 +1438,9 @@ the token bundle. DCR-issued token
 bundles are stored under `<dataDir>/mcp-auth/` with mode `0600`; the daemon
 picks up a new bundle on the next agent run, with no restart required.
 
-When a persona uses an OAuth-authenticated HTTP/SSE MCP server, Talon disables
-the provider's native shell and filesystem tools. Provider web search/fetch,
+When a persona uses an OAuth-authenticated HTTP/SSE MCP server, or does not
+set `nativeTools: true` (see [Provider-native tools](#provider-native-tools)),
+Talon disables the provider's native shell and filesystem tools. Provider web search/fetch,
 Talon's capability-gated host tools, and configured MCP servers remain
 available. Codex CLI cannot disable its native tools, so those runs fail closed
 with a provider-switch message. This limits model-visible tool access; it is
@@ -1803,6 +1871,19 @@ Agent run completes → selected trigger metric exceeds threshold?
 - **Awaited, not fire-and-forget** — rotation completes before the next queue item is processed, preventing race conditions.
 - **Prompt injection mitigation** — injected historical content is framed as "prior-conversation state" and replayed turns use bracketed state tags (`[previous turn, user]: …`) rather than `User:` / `Assistant:` role markers, so the main agent doesn't mistake historical context for live instructions. Recent Messages is scoped to turns AFTER the most recent rotation via `metadata.rotatedThroughTs`; pre-rotation turns are already compressed in the summary/observation.
 - **Bounded observation replay** — for the observational-memory path, the ContextAssembler replays observations up to a character budget (~20K) rather than concatenating the full log. This keeps prompt size flat over the thread's lifetime while preserving the newest state snapshot plus recent consolidated history.
+- **Scheduled messages keep the session** — when a scheduled task (or another conversation, or a background task) sends into a chat with `channel.send` or `channel.broadcast`, the chat's provider session is kept. The next resumed run in that chat is shown every message it missed, oldest first, ahead of the user's message:
+
+  ```
+  [You sent this message to this chat at 2026-11-28 08:00, from a scheduled task (id 4521)]
+  What's on your plate today?
+
+  [New message in this chat]
+  Mostly meetings
+  ```
+
+  "Missed" is worked out from the database (outbound rows from other threads' runs since the session's last completed run), so a daemon restart between the send and the reply loses nothing, and each message is shown once. A run that fails shows them again on the retry. At most 20 messages and 16,000 characters are shown; older ones are counted in an `[N earlier messages … are omitted]` line. Fresh sessions get the messages from Recent Messages instead. Voice, A2A and schedule runs never resume a session, so they are unaffected.
+- **Summarizer falls back to the main model on openai-compatible** — the observer, reflector and legacy summarizer default to a hosted model. When none of a summarizer's models resolves from the configuration at startup (no API key, for example; this is a config check, not a network call), an openai-compatible provider runs it on its own endpoint and `options.defaultModel` instead, so rotation works without any cost beyond the main model. The fallback uses the provider's base URL, credential, `options.headers` and `options.providerOptions`, always over Chat Completions (also for a provider with `apiMode: responses`), with the summarizer's output budget capped at a quarter of `contextWindowTokens`. It needs `options.defaultModel`; the daemon logs which summarizer runs on which model, or why there is no fallback. A `subagents.<name>` override is never replaced, not even when it does not resolve (rotation then stays off and a warning says so). Claude Code and Codex compact their own sessions and get no fallback; neither does Gemini. Bindings are made at startup; a config reload does not change them.
+- **Stateless providers observe on window overflow** — a provider without a provider-side session (openai-compatible without `sessionMode: previous_response_id`, Gemini CLI) rebuilds its context every run, so its prompt rarely reaches `thresholdRatio` and the usage trigger alone would leave everything between the last observation and the recent window unseen. With `summarizer: session-observer`, once `2 × recentMessageCount` messages are unobserved, the observer compresses all but the newest `recentMessageCount` and the observation boundary moves to the last observed message. These runs are shown up to `2 × recentMessageCount` recent messages, so every message is either in the observation log or shown verbatim. The observer runs roughly once per `recentMessageCount` messages; no session is rotated, no `continue` is queued, and a stale pre-roll tail is removed. The legacy `session-summarizer` re-summarizes the whole thread and does not do this; use `session-observer` for stateless providers.
 - **Durable completion state** — each observation persists `taskComplete` in metadata. When the observer flags the prior turn as complete, the assembler suppresses "Current task:" / "Next step:" hints so stale task pointers don't survive rotation and cause the agent to re-enter old work.
 
 **Files:** `src/daemon/context-roller.ts`, `src/daemon/context-assembler.ts`
@@ -2552,6 +2633,7 @@ If your upstream does not emit `prompt_tokens_details`, `cache_read_input_tokens
 | `add-schedule`    | Create a scheduled task for a persona |
 | `list-schedules`  | List all scheduled tasks              |
 | `remove-schedule` | Permanently delete a scheduled task   |
+| `set-schedule-origin` | Make an existing schedule serve a chat |
 
 **`add-schedule`** options:
 
@@ -2565,6 +2647,7 @@ If your upstream does not emit `prompt_tokens_details`, `cache_read_input_tokens
 | `--prompt-file <name>` | Prompt file basename (without `.md`) under `personas/<persona>/prompts/`. Resolved by the scheduler at fire time. Mutually exclusive with `--prompt`. | —             |
 | `--script <name>`      | Name of a script of the persona. The schedule runs the approved version and starts no agent. Mutually exclusive with `--prompt` and `--prompt-file`.  | none          |
 | `--input <json>`       | Input for the script, as JSON. Only with `--script`.                                                                                                  | none          |
+| `--origin <chatId>`    | Chat the schedule serves (Telegram `chat_id`, or `<chat_id>:<topic_id>` for a topic). The schedule then runs on the same dedicated thread as one created from that chat with `schedule_manage`: `channel_send` defaults to the chat, and memory tools reach it with `scope: "conversation"`. Without it, CLI schedules share one `schedule:<persona>:<channel>` thread and have no chat. | —             |
 | `--config <path>`      | Path to talond.yaml                                                                                                                                   | `talond.yaml` |
 
 Exactly one of `--prompt`, `--prompt-file` or `--script` must be provided. `--prompt-file` is preferred for reusable, long-form prompts (e.g. `--prompt-file braintoss` resolves to `personas/<persona>/prompts/braintoss.md` at fire time).
@@ -2575,6 +2658,8 @@ Exactly one of `--prompt`, `--prompt-file` or `--script` must be provided. `--pr
 | ------------------ | ---------------------- | ------------- |
 | `--persona <name>` | Filter by persona name | all           |
 | `--config <path>`  | Path to talond.yaml    | `talond.yaml` |
+
+**`set-schedule-origin`** takes a positional `<schedule-id>` and a required `--origin <chatId>` (plus `--config`). It moves that one schedule onto the dedicated thread for its persona, channel and that chat, the thread `--origin` would have given it. Only the schedule moves: its memory items stay on the previous thread (it may be shared with other CLI schedules), and the command reports how many stay behind and warns when no conversation with that chat ID exists yet. Running it again is a no-op.
 
 **`remove-schedule`** takes a positional `<schedule-id>` argument:
 
@@ -2665,6 +2750,25 @@ npx talonctl doctor --config talond.yaml
 npx talonctl queue-purge
 npx talonctl queue-purge --statuses dead_letter,failed
 npx talonctl queue-purge --all
+```
+
+### Runs
+
+| Command               | Description                                                                         |
+| --------------------- | ----------------------------------------------------------------------------------- |
+| `run list`            | List the agent runs that are in flight right now                                    |
+| `run cancel <target>` | Stop a run by run ID, or the foreground run of a thread by thread ID (like `/stop`) |
+
+Both talk to the running daemon over IPC; there is no database fallback, because only the daemon can abort a run. A stopped run is recorded as `cancelled` and its queue item is not retried. Cancelling an A2A run by run ID cancels its A2A task (the delegating persona is woken, like `talonctl a2a cancel`). The command exits 1 when nothing was stopped.
+
+| Option             | Description                    | Default           |
+| ------------------ | ------------------------------ | ----------------- |
+| `--ipc-dir <path>` | Daemon IPC directory           | `data/ipc/daemon` |
+| `--timeout <ms>`   | How long to wait for the daemon | `5000`            |
+
+```bash
+npx talonctl run list
+npx talonctl run cancel 5f0c2a8e-2b1d-4a8e-9a55-0f4f3c1d2e77
 ```
 
 ### WhatsApp Authentication
@@ -2986,6 +3090,83 @@ provider offset is not treated as proof that a user turn was complete. Offline
 checks cover transcript ordering, not provider-specific live audio timing or
 causal attribution.
 
+### Provider-native tools
+
+Besides Talon's host tools, each provider runtime brings its own shell and
+filesystem tools: Claude Code's Bash/Read/Write/Glob/Grep, Gemini CLI's core
+tools, Codex CLI's shell, and the openai-compatible wrapper's Mastra workspace
+tools (`list_files`, `read_file`, `grep`, `execute_command`). They run on the
+host as the daemon's Unix user. The thread workspace is their *starting*
+directory, not a boundary, so they can reach other threads' workspaces, the
+SQLite database, channel auth state and `.env`.
+
+They are **off by default**. A persona only gets them with an explicit
+`nativeTools: true`, which you should reserve for personas that need a host
+shell and that only you or other trusted people talk to:
+
+```yaml
+personas:
+  - name: coder          # trusted: gets Bash/Read/Write on this host
+    provider: claude-code
+    nativeTools: true
+  - name: public-bot     # default: no host shell or file access
+    provider: ollama
+```
+
+> **Upgrading (breaking change):** before this release native tools were on
+> by default. After upgrading, every persona without `nativeTools: true` loses
+> Bash/Read/Write and the Mastra/Gemini workspace tools. Add
+> `nativeTools: true` to each persona that needs a host shell, and to every
+> persona that uses `codex-cli` (as `provider` or `backgroundProvider`):
+> codex cannot switch its tools off, so the daemon now refuses to start
+> without it. The same applies when `backgroundAgent.defaultProvider` is
+> codex-cli and a persona with `subagent.background` would fall back to it:
+> give that persona a non-codex `backgroundProvider`, or `nativeTools: true`.
+> `talonctl doctor` and the `persona loaded` log line show which personas
+> have native tools on.
+
+With native tools off (the default), they are disabled for every run of
+the persona, both foreground and background. A background agent spawned by
+the persona inherits the restriction even if it uses a `profile` that allows
+native tools. The same holds for delegation: a persona that receives a task
+through `persona_send` (directly or further down a delegation chain) runs it
+without native tools when any persona that delegated it has `nativeTools:
+false`, and so do background agents that run spawns. Unreadable delegation
+records fail closed. Provider web search/fetch, Talon host tools allowed by
+`capabilities`, and configured MCP servers remain available, so a
+locked-down persona can still be given exactly one folder through a
+filesystem MCP server.
+
+`codex-cli` cannot disable its built-in tools, so a persona without
+`nativeTools: true` is rejected at config load when codex-cli would run it:
+
+| Where codex-cli comes from | Fix named in the error |
+|---|---|
+| The persona's `provider` (or `agentRunner.defaultProvider`) | Add `nativeTools: true`, or use another provider |
+| The persona's `backgroundProvider` | Add `nativeTools: true`, or use another provider |
+| The implicit background fallback, for personas with `subagent.background`: their own `provider` if it is enabled under `backgroundAgent.providers`, otherwise `backgroundAgent.defaultProvider` | Set a non-codex `backgroundProvider`, or add `nativeTools: true` |
+
+The error says whether native tools are off because the value is unset (the
+default) or because the persona sets `nativeTools: false`. Two cases can only
+fail at run time, with a message that also points at `nativeTools: true`: an
+agent that names codex-cli explicitly in `background_agent`, and a codex-cli
+persona that receives a task delegated by a persona without native tools.
+
+**openai-compatible environment.** The openai-compatible wrapper and its
+workspace shell are started with an allowlisted environment instead of the
+daemon's full environment. They receive `PATH`, `HOME`, user, locale, `TERM`
+and temp-dir variables; the wrapper additionally gets proxy and TLS-trust
+variables, which are not forwarded to the shell. Provider API keys are
+delivered through config and are not exposed as environment variables. If the
+workspace shell needs more (for example `GH_TOKEN` for `gh`), list the names
+under the provider's `options.envPassthrough`. Every listed value is readable
+by the model. This only applies to environment variables: with native tools
+enabled, secrets on disk or in other processes remain reachable, so keep
+`nativeTools: true` away from personas that untrusted users can reach.
+Running Talon itself in Docker protects the host, not Talon: a native shell
+inside the Talon container can still read its database, `.env`, channel
+tokens and config.
+
 ### Host-Tools MCP Bridge
 
 Agents interact with the host through a small set of MCP tools exposed over a Unix socket. The daemon mediates all side effects — agents cannot access channels, databases, or the network directly.
@@ -3045,7 +3226,7 @@ Agents can query the database via the `db.query` tool, but are constrained by fi
 | ------------------------- | --------------------------------------------------------------------------- | ------------------------------------------------------------- |
 | 1. Regex pre-check        | Rejects non-SELECT statements and forbidden keywords (INSERT, DROP, etc.)   | Write operations via SQL                                      |
 | 2. Table whitelist        | Only 4 approved tables (`memory_items`, `schedules`, `messages`, `threads`) | Access to sensitive tables (personas, audit_log, queue_items) |
-| 3. Thread/persona scoping | Auto-injects `WHERE thread_id = ? AND persona_id = ?` clauses               | Cross-tenant data leakage between personas or threads         |
+| 3. Thread/persona scoping | Auto-injects `WHERE thread_id = ? AND persona_id = ?` clauses (a schedule run: its own thread and its same-persona origin chat) | Cross-tenant data leakage between personas or threads         |
 | 4. Row limit              | Hard cap at 1,000 rows per query                                            | Resource exhaustion via large result sets                     |
 | 5. Read-only connection   | Separate SQLite connection opened with `{ readonly: true }`                 | Any write operation, even if all other layers are bypassed    |
 
@@ -3166,7 +3347,11 @@ Scheduled executions are intentionally short-context, one-shot runs. They do not
 
 The dedicated thread records the origin chat's `external_id` in metadata (`kind: "schedule"`, `originExternalId: "<chat id>"`). Outbound delivery (`channel_send`, typing indicators) reads that field and routes messages back to the originating chat, so users still receive scheduled notifications on the channel they set the schedule up from.
 
+**Memory of the origin chat.** A scheduled run keeps its own state on its schedule thread: `memory_access` and the memory sub-agents work there by default, so heartbeat bookkeeping, dedup lists and last-run markers stay with the schedule. To work on the chat the schedule was created in — grooming its notes, a weekly review — a call passes `scope: "conversation"` to `memory_access`, or to `subagent_invoke` for `memory-groomer` and `memory-retriever`. That reaches the chat only when it is routed to the same persona (a thread-scoped binding decides; otherwise the channel default); otherwise the call fails with an explanation. `db_query` always reads both the schedule thread and that chat. The chat is resolved by the daemon for each run and is never taken from the agent. A schedule created from the CLI has no chat unless it was created with `--origin` or given one with `talonctl set-schedule-origin`. Run provenance (vision Findings, runs) and the prompt's isolation described above are unchanged.
+
 Scheduled tasks created from the CLI (`talonctl add-schedule`) have no `originExternalId` in their schedule-thread metadata, so `channel_send` cannot infer a recipient chat — the tool errors and points at the discovery/broadcast tools. Use `channel_list` to discover available chats, then `channel_send` with an explicit `externalChatId`, or use `channel_broadcast` to fan out to every chat the persona is bound to. Broadcasts skip channel-default bindings (those with `thread_id IS NULL`) with a warning in the `{ delivered, skipped, failed }` result summary.
+
+**Startup schedule migration.** On every boot the daemon heals schedules that predate dedicated schedule threads: a schedule still stored on a live chat thread is moved onto the dedicated thread for that chat, and an old dedicated thread missing its metadata gets it back. A thread whose external ID starts with `schedule:` is never treated as a chat, so a CLI schedule without an origin stays on its shared `schedule:<persona>:<channel>` thread untouched. An earlier version did treat those as chats and left threads whose `originExternalId` is itself a `schedule:…` ID (external ID `schedule:<persona>:<channel>:schedule:<persona>:<channel>`); such a schedule delivers nowhere and has no origin chat. The daemon does not guess the chat: it leaves the schedule, its thread and their memory items as they are and logs one `schedule-migration` warning per boot listing the affected `scheduleIds`. Fix each with `talonctl set-schedule-origin <id> --origin <chatId>` (`/chatid` in the chat shows the ID); the warning stops once no schedule points at such a thread.
 
 List / update / cancel / delete remain persona-scoped rather than thread-scoped, so schedules created from the live chat are still fully visible and editable from the live chat thread.
 
@@ -3293,8 +3478,9 @@ Know these limits:
 
 - Each member of the chat that got the message can approve.
 - With `externalChatId`, a script can send to each chat of a channel that the manifest allows.
-- A persona whose agent has shell or file access to the host can change `data/scripts` or the database. Do not enable scripts for such a persona.
-- `readOnlyHint` comes from the MCP server. If the hint is wrong, a write tool runs in a dry run.
+- For a persona with `nativeTools: true`, the approval is not a security boundary: the agent can change the database and mark its own version approved. A changed script file is still refused by the hash check. Scripts work for such a persona and still save tokens, and Talon logs a warning at each start and reload.
+- A script with `network: true` can send data that it read to any internet host in a live run. The approval message says `Internet access: yes`; approve such a script only if you trust where its data goes.
+- `readOnlyHint` comes from the MCP server. If the hint is wrong, a write tool runs in a dry run. A tool without the hint counts as write and does not run in the dry run, so values that come from it are empty in the approval message. Set `scripts.toolClasses` only if you want such a tool to run in the dry run.
 - All personas share one read-only scripts mount. A script can read the script files of another persona.
 - The `inputSchema` limits the form of an input, not its meaning. If the schema has a free text field, the agent selects that text.
 - A voice session has no approval step. If a persona has a `script.run` label in `requireApproval`, the voice session does not get the `script_run` tool. If the label is only in `allow`, the voice session can start a script.
@@ -3320,7 +3506,9 @@ If the server marks an MCP tool with `readOnlyHint`, the tool is a read tool. If
 
 ### Where a script runs
 
-Script code never runs inside the Talon process. Each run gets a new Docker container with no network, a non-root user, a read-only root file system and no capabilities. The scripts root is mounted read-only. The script talks to Talon over standard input and standard output, and Talon removes the container after the run. The tool calls of one run can carry at most 8 MiB of input. A run that sends more ends with `CALL_LIMIT`. A `model.judge` reply longer than 262,144 characters is refused.
+Script code never runs inside the Talon process. Each run gets a new Docker container with a non-root user, a read-only root file system and no capabilities. The scripts root is mounted read-only. The script talks to Talon over standard input and standard output, and Talon removes the container after the run. The tool calls of one run can carry at most 8 MiB of input. A run that sends more ends with `CALL_LIMIT`. A `model.judge` reply longer than 262,144 characters is refused.
+
+Unit cases and the dry run have no network. A live run has the default Docker bridge network only when the approved manifest sets `network: true` and `scripts.network` is on (the default). Turn `scripts.network` off to keep every run offline. Logging of MCP servers that a run starts is discarded, so it does not reach the daemon log.
 
 Each container has the label `talon.broker=1`. When Talon stops, it revokes the active runs and waits at most 10 seconds for them. When Talon starts, it removes the containers with this label that mount the scripts root, because an earlier process left them behind. If Docker does not answer in 5 seconds, Talon logs a warning and starts without this cleanup. Talon never removes a container without this label.
 
@@ -3407,7 +3595,7 @@ sprites:
 | `token`                   | —                         | Sprites.dev API token (required when enabled)                                     |
 | `apiBaseUrl`              | `https://api.sprites.dev` | API endpoint                                                                      |
 | `defaultBaseSnapshot`     | —                         | Reserved for future snapshot-based creation; currently unsupported by the runtime |
-| `workingDirectory`        | `/workspace`              | Default working directory inside the VM                                           |
+| `workingDirectory`        | `/workspace`              | Default working directory inside the VM. Created when the VM starts; if that is not allowed, Talon uses the VM user's home and logs a warning |
 | `createTimeoutMs`         | `60000`                   | Timeout for VM creation                                                           |
 | `execTimeoutMs`           | `1200000`                 | Default command execution timeout (20 min)                                        |
 | `autoDestroyOnCompletion` | `true`                    | Destroy VMs when the owning task finishes                                         |
@@ -3988,6 +4176,7 @@ Lifecycle guarantees:
 - **Waiting does not hold a queue slot.** A run blocked in `persona_send` (`await_reply`) or `persona_task_status` (`wait_ms`) releases its `queue.concurrencyLimit` slot until it resumes, so delegated children can always be dispatched.
 - **Stale tasks are reaped.** At startup and every 60 seconds, tasks whose queue item is gone, completed or dead-lettered are marked `failed` (`ORPHANED`), and tasks older than `taskTtlMinutes` are canceled.
 - **Hot reload** rebuilds the agent cards, so a persona added by `talonctl reload` is routable immediately. Changes to the `a2a:` limits themselves need a restart.
+- **Finished tasks wake the delegator.** See [Completion notification](#completion-notification).
 
 ### Persona discovery
 
@@ -4010,7 +4199,21 @@ The normal synchronous pattern is:
 
 `persona_send` waits up to 5 minutes by default when `await_reply: true`. You can override that with `timeout_ms` (max 30 minutes). After a `timeout` result the delegated task keeps running; set `cancel_on_timeout: true` to cancel it instead (a pending task is dropped, an in-flight run is aborted). `persona_task_status` supports an optional `wait_ms` parameter for polling until the task reaches a terminal state. To stop a delegation you no longer need, call `persona_task_cancel` with its `task_id`.
 
-Timeouts to keep aligned: the wait includes time the task spends queued behind other tasks for the same persona, and it counts toward the calling persona's own `queryTimeoutMinutes` (default 10). For delegations that can take longer than 5 minutes, raise `timeout_ms` and the orchestrating persona's `queryTimeoutMinutes` together, or send without `await_reply` and collect the result with `persona_task_status`.
+#### Completion notification
+
+A task sent without `await_reply` does not need polling. When it reaches `completed`, `failed` or `canceled` (including tasks the reaper fails as orphaned or cancels at the TTL), Talon delivers one message into the conversation that delegated it and wakes the delegating persona once. Its reply reaches the human through the conversation's normal channel, so agents never handle chat IDs.
+
+- `persona_send` takes `notify: "wake" | "none"`. The default is `wake` without `await_reply` and `none` with it (the caller is already blocked on the result). If an awaited call times out without `cancel_on_timeout`, the task switches to `wake` so the late result still arrives. `talonctl a2a send` tasks never notify.
+- Finished tasks of one conversation are batched: the message goes out when the oldest finished task is `a2a.notifyBatchWindowSeconds` old (default 20, a fixed window, not sliding), so tasks finishing together cause one message and one run.
+- The message lists, per task, the ID, target persona, state and a result or error excerpt (800 characters per task, 4,000 per message), then tells the persona to call `persona_task_status` for the full result. It is not human input.
+- Delivery is durable and exactly-once: the message is enqueued and the tasks are marked notified in one database transaction, and owed notifications are derived from task state, so a restart loses none.
+- A task the delegating persona cancels itself (`persona_task_cancel`, `cancel_on_timeout`) does not wake it; a cancel by an operator (`talonctl a2a cancel`) does.
+- Only a foreground run can use `notify: "wake"`. A delegated persona or background agent that delegates onward cannot (its run is not a foreground run in the source thread): its tasks are `none`, the result says so in `notify_hint`, and it must `await_reply` or poll `persona_task_status`. The same applies to a conversation with no chat (a CLI-created schedule). `persona_send` always returns the effective `notify`. `notify: "wake"` together with `await_reply` is rejected.
+- One message covers at most 20 tasks; the rest follow in the next one. Result text is shown on a single line (line breaks become ` ⏎ `), since it is untrusted model output. A restart during an awaited wait cannot be recovered: use `persona_task_status`.
+- For a voice conversation the message carries only task IDs and states, no excerpt.
+- A persona that delegates to itself or in a cycle can still create wake loops; `a2a.maxHops` bounds each delegation chain, not the wake loop.
+
+Timeouts to keep aligned: the wait includes time the task spends queued behind other tasks for the same persona, and it counts toward the calling persona's own `queryTimeoutMinutes` (default 10). For delegations that can take longer than 5 minutes, raise `timeout_ms` and the orchestrating persona's `queryTimeoutMinutes` together, or send without `await_reply`: you are woken when it finishes and can fetch the result with `persona_task_status`.
 
 Examples:
 
@@ -4081,6 +4284,7 @@ a2a:
   maxQueuedPerTarget: 10 # tasks that may wait per target persona (0..1000)
   maxAttempts: 1 # queue attempts before dead-letter (1..20)
   taskTtlMinutes: 60 # non-terminal tasks older than this are canceled (1..1440)
+  notifyBatchWindowSeconds: 20 # batch window for completion notifications (0..600)
 ```
 
 - **`maxHops`** — a task is rejected when its incoming `hopCount >= maxHops`.
@@ -4096,6 +4300,10 @@ a2a:
   re-runs the whole delegated task, including its side effects.
 - **`taskTtlMinutes`** — upper bound on how long a task may stay non-terminal
   before the reaper cancels it.
+- **`notifyBatchWindowSeconds`** — how long finished tasks of one conversation
+  are collected before the delegating persona is woken (see
+  [Completion notification](#completion-notification)). Fixed window from the
+  oldest finished task; `0` delivers on the next 5 s tick. Needs a restart.
 
 ### Milestone 1 scope
 
@@ -4107,6 +4315,7 @@ The current implementation covers:
   default 1; `a2a.maxQueuedPerTarget`, default 10)
 - Configurable queue attempt budget (`a2a.maxAttempts`, default 1)
 - Cancellation, stale-task reaping and a task TTL (`a2a.taskTtlMinutes`, default 60)
+- Batched completion notifications that wake the delegating persona (`a2a.notifyBatchWindowSeconds`, default 20)
 - Full task lifecycle tracking in `a2a_tasks` table
 - Agent card discovery per persona
 - CLI commands for listing and submitting tasks

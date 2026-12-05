@@ -481,6 +481,47 @@ describe('PersonaLoader', () => {
       expect(logger.warn).not.toHaveBeenCalled();
     });
 
+    it('warns for a persona that combines channel.attach with nativeTools: true', async () => {
+      await loader.loadFromConfig([
+        makePersonaConfig({
+          name: 'tester',
+          nativeTools: true,
+          capabilities: { allow: ['channel.send:*', 'channel.attach'], requireApproval: [] },
+        }),
+      ]);
+      expect(logger.warn).toHaveBeenCalledWith(
+        { persona: 'tester' },
+        expect.stringContaining('channel.attach with nativeTools: true'),
+      );
+    });
+
+    it('warns for a persona that combines script.manage with nativeTools: true', async () => {
+      await loader.loadFromConfig([
+        makePersonaConfig({
+          name: 'tester',
+          nativeTools: true,
+          capabilities: { allow: ['script.manage:own'], requireApproval: [] },
+        }),
+      ]);
+      expect(logger.warn).toHaveBeenCalledWith(
+        { persona: 'tester' },
+        expect.stringContaining('script.manage with nativeTools: true'),
+      );
+    });
+
+    it('does not warn about attachments for a persona without native tools', async () => {
+      await loader.loadFromConfig([
+        makePersonaConfig({
+          name: 'bot',
+          capabilities: { allow: ['channel.send:*', 'channel.attach:*'], requireApproval: [] },
+        }),
+      ]);
+      expect(logger.warn).not.toHaveBeenCalledWith(
+        expect.anything(),
+        expect.stringContaining('channel.attach'),
+      );
+    });
+
     it('logs warning for missing-scope labels without failing', async () => {
       const config = makePersonaConfig({
         name: 'noscope',

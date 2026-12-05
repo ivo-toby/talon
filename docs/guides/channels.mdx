@@ -54,6 +54,7 @@ The `(id …)` value is the channel's own message ID. The agent passes it to `ch
 | A user replies to a message | The target is resolved from Talon's message ledger and shown in the header |
 | Talon answers as a reply | Controlled per connector by `replyToTrigger`; only the first message of an answer quotes |
 | Talon reacts | The `channel_react` tool, gated by the `channel.react:*` capability |
+| Talon sends a file | `channel_send` with `attachments`, gated by `channel.attach` (every channel except terminal). Attachment messages enter the ledger, so replies and reactions to them work |
 | Talon stays silent | A response that is only `NO_REPLY` is not delivered |
 | A user reacts to a Talon message | Starts an agent run with the reaction as the message. Disable with `inboundReactions: false` |
 
@@ -62,6 +63,34 @@ Limits:
 - only reactions on messages Talon sent are forwarded; reactions on other messages, and removed reactions, are ignored
 - messages sent or received before the message ledger existed cannot be resolved: a reply to one is shown as "an earlier message", and a reaction on one is ignored
 - each forwarded reaction costs one agent run
+
+---
+
+## Steering a run
+
+A message sent while the agent is still working on the previous one reaches the running run, without a prefix: "put 5 milk on the list" followed by "oh wait, make that 2" is handled in the same run, between its tool calls.
+
+- claude-code and openai-compatible take the message mid-run; Gemini CLI and Codex CLI queue it, so it runs next.
+- The message is stored and queued first and settled when the run ends: completed when the run succeeded and its model saw the message, or when its answer was already delivered; otherwise left to run on its own (after a failed run possibly before the failed message's retry, which waits for its backoff).
+- Order is kept: a message is not steered while an older message of the conversation (a photo, say) still waits; once one could not be steered, later ones queue too.
+- Each turn's answer is delivered as soon as it ends; a turn that is only `NO_REPLY` stays silent.
+- Only foreground runs of the same conversation and persona steer; schedule, A2A and voice runs, reactions and image messages do not. At most 10 messages per run.
+- `agentRunner.steering: false` turns it off.
+
+---
+
+## Stopping a run
+
+Send `/stop` or `/cancel` in a conversation to abort the agent run that is working on it. Talon answers the command itself, before queueing, so it never waits behind the run, and it is never stored or shown to the agent. It replies `Stopped.` or `Nothing is running.`.
+
+- Only senders who pass the chat's gates (`allowedChatIds`, allowed senders, `requireMention`) can stop runs. In a Telegram group with `requireMention`, send `@YourBot /stop` or reply to the bot. In a Slack channel send `@YourBot /stop`; a Slack thread reply is a separate conversation.
+- The message must be only the command. An email reply that quotes the previous mail is a normal message.
+- The provider is stopped (Claude SDK query aborted; Gemini, Codex and openai-compatible CLIs get SIGTERM, then SIGKILL after 5 s), in-flight host-tool calls stop waiting, and `autoDestroy` sandboxes the run created are destroyed.
+- The run is recorded as `cancelled`; its queue item is not retried and does not come back after a restart.
+- `/stop` is a hard stop: messages sent while the run was working are dropped too, steered or not. Messages that were waiting before the run started, and anything sent after `/stop`, run as usual. Delegated A2A tasks and background agents keep running.
+- Each request is audit-logged as `run.cancel`.
+
+From the host, use `talonctl run list` and `talonctl run cancel <run-id|thread-id>`.
 
 ---
 

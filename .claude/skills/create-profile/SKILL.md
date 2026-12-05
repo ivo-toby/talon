@@ -77,6 +77,8 @@ Examples:
 
 **`backgroundModel`** *(optional)* — model passed to the background provider. Paired with `backgroundProvider`; the daemon refuses to start if `backgroundModel` is set without `backgroundProvider`. Useful for sending background work to a more capable model than the foreground.
 
+**`nativeTools`** *(optional, default `false`)* — set to `true` only when the persona needs a shell and file access on the host **and** only trusted people talk to it. Off means no provider-native shell/filesystem tools (Claude Bash/Read/Write, Mastra workspace tools, Gemini core tools). Those tools run with host authority and can reach other threads, the database, channel auth state and `.env`. The restriction also applies to background agents this persona spawns, including other profiles, and to personas it delegates to with `persona_send`. `codex-cli` cannot switch its tools off, so a persona using it as `provider` or `backgroundProvider` needs `nativeTools: true` or the daemon refuses to start. The same goes for a persona with `subagent.background` whose background runs would fall back to codex-cli (its own provider, or `backgroundAgent.defaultProvider`): give it a non-codex `backgroundProvider` instead. Ask: **"Does this persona need to run commands or edit files on this machine, and will only you (or trusted people) talk to it?"** Only if both are yes → `nativeTools: true`. Always write the value explicitly.
+
 ### Capabilities
 
 Use these exact labels.

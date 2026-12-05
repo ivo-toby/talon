@@ -6,7 +6,7 @@
  */
 
 export type {
-  InboundCommandHandler,
+  EarlyCommandHandler,
   InboundReplySender,
   NormalizedMessage,
   PipelineResult,

@@ -46,6 +46,9 @@ import { ScriptManageHandler, type ScriptManageArgs } from './host-tools/script-
 import { ScriptRunHandler, type ScriptRunArgs } from './host-tools/script-run.js';
 import type { ScriptService } from '../scripts/service.js';
 import { filterVoiceMcpTools, isToolAllowed, MCP_TO_INTERNAL } from './tool-filter.js';
+import type { OutboundAttachmentPolicy } from '../attachments/outbound-attachment-resolver.js';
+import { OutboundAttachmentsConfigSchema } from '../core/config/config-schema.js';
+import type { TalondConfig } from '../core/config/config-types.js';
 import { createDatabase } from '../core/database/connection.js';
 import type { ResolvedCapabilities } from '../personas/persona-types.js';
 import { formatMissingTalonSkillError } from '../skills/skill-runtime-text.js';
@@ -85,6 +88,10 @@ interface RegisteredBridgeAuth {
   bridgeSecret: string;
   threadId: string;
   personaId: string;
+  /** Server-resolved origin conversation of a schedule run. */
+  originThreadId?: string;
+  /** Whether the run executes a schedule. */
+  scheduleRun?: boolean;
   deniedToolNames: ReadonlySet<string>;
   voiceObservation?: VoiceObservationContext;
   trustedTraceparent?: string;
@@ -117,11 +124,37 @@ function isGrantedByApprovalLabel(toolName: string, capabilities: ResolvedCapabi
   return isToolAllowed(toolName, { allow: [], requireApproval: capabilities.requireApproval });
 }
 
+/**
+ * The outbound attachment policy for channel.send: the configured roots and
+ * limits, with Talon's own data directory and config file always denied.
+ * Fixed for the process lifetime, like the `images` config.
+ */
+function buildOutboundAttachmentPolicy(ctx: DaemonContext): OutboundAttachmentPolicy {
+  // Defaults when the section is absent (hand-built configs in tests and tools).
+  const outbound =
+    (ctx.config.attachments as TalondConfig['attachments'] | undefined)?.outbound ??
+    OutboundAttachmentsConfigSchema.parse({});
+  return {
+    allowedRoots: outbound.allowedRoots,
+    deniedPaths: [
+      ...outbound.deniedPaths,
+      resolve(ctx.dataDir),
+      resolve(ctx.config.storage.path),
+      ...(ctx.configPath ? [resolve(ctx.configPath)] : []),
+    ],
+    maxBytes: outbound.maxBytes,
+    maxPerMessage: outbound.maxPerMessage,
+    allowedMimeTypes: outbound.allowedMimeTypes,
+  };
+}
+
 export class HostToolsBridge {
   private server: net.Server | null = null;
   private readonly socketPath: string;
   private readonlyDb: Database.Database | null = null;
   private readonly bridgeAuthByRunId = new Map<string, RegisteredBridgeAuth>();
+  /** Aborts in-flight tool calls of a stopped run; keyed by run ID. */
+  private readonly runAborts = new Map<string, AbortController>();
   private readonly dispatchLogger: ReturnType<typeof createVoiceDispatchLogger>;
   private scheduleHandler: ScheduleManageHandler;
   private channelHandler: ChannelSendHandler;
@@ -180,8 +213,17 @@ export class HostToolsBridge {
       channelRepository: ctx.repos.channel,
       messageRepository: ctx.repos.message,
       bindingRepository: ctx.repos.binding,
-      sessionTracker: ctx.sessionTracker,
       ...(ctx.repos.messageRef ? { messageRefRepository: ctx.repos.messageRef } : {}),
+      resolveCapabilities: (personaId): ResolvedCapabilities =>
+        this.resolvePersonaCapabilities(personaId),
+      attachmentPolicy: buildOutboundAttachmentPolicy(ctx),
+      ...((ctx.config.attachments as TalondConfig['attachments'] | undefined)?.outbound
+        .threadArtifacts ?? true
+        ? {
+            threadArtifactsDir: (threadId: string): string =>
+              ctx.threadWorkspace.getArtifactsDir(threadId),
+          }
+        : {}),
       logger: handlerLogger,
     });
 
@@ -206,7 +248,6 @@ export class HostToolsBridge {
       channelRepository: ctx.repos.channel,
       threadRepository: ctx.repos.thread,
       messageRepository: ctx.repos.message,
-      sessionTracker: ctx.sessionTracker,
       logger: handlerLogger,
     });
 
@@ -220,6 +261,8 @@ export class HostToolsBridge {
         taskMapper: ctx.a2aTaskMapper,
         taskRepo: ctx.repos.a2aTask,
         personaRepo: ctx.repos.persona,
+        runRepo: ctx.repos.run,
+        threadRepo: ctx.repos.thread,
         logger: handlerLogger,
         resolveCapabilities: (personaId) => this.resolvePersonaCapabilities(personaId),
         waitScope,
@@ -292,6 +335,7 @@ export class HostToolsBridge {
         contextAssembler: ctx.contextAssembler,
         loadedSkills: ctx.loadedSkills,
         toolInstructions: ctx.toolInstructions,
+        a2aTaskRepository: ctx.repos.a2aTask,
         logger: handlerLogger,
       });
     }
@@ -333,11 +377,22 @@ export class HostToolsBridge {
     voiceObservation?: VoiceObservationContext;
     /** Trusted parent span created by the server for this run. */
     traceparent?: string;
+    /**
+     * Origin conversation thread of a schedule run, resolved server-side
+     * (`resolveScheduleOriginThread`). Exposed to tools as
+     * `ToolExecutionContext.originThreadId`.
+     */
+    originThreadId?: string;
+    /** True for a schedule run; exposed as `ToolExecutionContext.scheduleRun`. */
+    scheduleRun?: boolean;
   }): void {
+    this.runAborts.set(input.runId, new AbortController());
     this.bridgeAuthByRunId.set(input.runId, {
       bridgeSecret: input.bridgeSecret,
       threadId: input.threadId,
       personaId: input.personaId,
+      ...(input.originThreadId ? { originThreadId: input.originThreadId } : {}),
+      ...(input.scheduleRun ? { scheduleRun: true } : {}),
       deniedToolNames: new Set(
         (input.deniedToolNames ?? []).map((toolName) => TOOL_NAME_MAP[toolName] ?? toolName),
       ),
@@ -382,6 +437,17 @@ export class HostToolsBridge {
 
   unregisterRunAuthentication(runId: string): void {
     this.bridgeAuthByRunId.delete(runId);
+    this.runAborts.delete(runId);
+  }
+
+  /**
+   * Rejects every in-flight tool call of a stopped run with "Run stopped".
+   * Calls that arrive later are refused by authentication once the runner
+   * unregisters the run. The tool's own work is not interrupted; only the
+   * agent stops waiting for it.
+   */
+  abortRun(runId: string): void {
+    this.runAborts.get(runId)?.abort();
   }
 
   /** Starts listening on the Unix socket. Removes stale socket file if present. */
@@ -661,10 +727,24 @@ export class HostToolsBridge {
 
       let timeoutId: ReturnType<typeof setTimeout> | undefined;
       const requestTimeoutMs = getHostToolRequestTimeoutMs(normalizedTool, args);
+      // A stopped run (`/stop`, `talonctl run cancel`) ends its in-flight
+      // tool calls too, whichever path dispatched them.
+      const runAbortSignal = this.runAborts.get(context.runId)?.signal;
+      let removeAbortListener: (() => void) | undefined;
 
       try {
         const toolResult = await Promise.race([
           this.dispatch(normalizedTool, args, authenticatedContext),
+          new Promise<never>((_, reject) => {
+            if (!runAbortSignal) return;
+            const onAbort = (): void => reject(new Error('Run stopped'));
+            if (runAbortSignal.aborted) {
+              onAbort();
+              return;
+            }
+            runAbortSignal.addEventListener('abort', onAbort, { once: true });
+            removeAbortListener = (): void => runAbortSignal.removeEventListener('abort', onAbort);
+          }),
           new Promise<never>((_, reject) => {
             timeoutId = setTimeout(() => {
               requestLogger.warn(
@@ -694,6 +774,7 @@ export class HostToolsBridge {
         if (timeoutId) {
           clearTimeout(timeoutId);
         }
+        removeAbortListener?.();
       }
     });
   }
@@ -799,6 +880,12 @@ export class HostToolsBridge {
     }
 
     const suppliedContext = context as unknown as Record<string, unknown>;
+    if (
+      Object.prototype.hasOwnProperty.call(suppliedContext, 'originThreadId') ||
+      Object.prototype.hasOwnProperty.call(suppliedContext, 'scheduleRun')
+    ) {
+      return 'Origin thread context is server-owned';
+    }
     const forgedKeys = [
       'voiceObservation',
       'voiceRedaction',
@@ -819,10 +906,20 @@ export class HostToolsBridge {
 
   private getAuthenticatedContext(context: ToolExecutionContext): ToolExecutionContext {
     const registered = this.bridgeAuthByRunId.get(context.runId);
-    if (!registered?.voiceObservation) return context;
+    if (!registered) return context;
+    // Background tasks share the runId namespace with their own tasks, never
+    // with a registered run, so the origin applies to registered runs only.
+    const withOrigin: ToolExecutionContext = context.backgroundTaskId
+      ? context
+      : {
+          ...context,
+          ...(registered.originThreadId ? { originThreadId: registered.originThreadId } : {}),
+          ...(registered.scheduleRun ? { scheduleRun: true } : {}),
+        };
+    if (!registered.voiceObservation) return withOrigin;
 
     return {
-      ...context,
+      ...withOrigin,
       voiceObservation: registered.voiceObservation,
       traceparent: registered.trustedTraceparent,
     };

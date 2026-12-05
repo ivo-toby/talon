@@ -3,12 +3,14 @@ import {
   type ProviderErrorDiagnostic,
 } from './openai-compatible/agent-cli/error-diagnostics.js';
 import { spawn } from 'node:child_process';
+import { killChildOnAbort } from './abort-child.js';
 import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { err, ok, type Result } from 'neverthrow';
 import type { ProviderConfig, ReasoningEffort } from '../core/config/config-types.js';
 import { BackgroundAgentError } from '../core/errors/error-types.js';
+import { buildWrapperEnv, normalizeEnvPassthrough } from './openai-compatible/agent-cli/safe-env.js';
 import type {
   AgentProvider,
   AgentRunInput,
@@ -119,7 +121,8 @@ type WrapperEvent =
         cacheReadTokens?: number;
       };
     }
-  | { type: 'error'; message: string; diagnostic?: ProviderErrorDiagnostic };
+  | { type: 'error'; message: string; diagnostic?: ProviderErrorDiagnostic }
+  | { type: 'steer_consumed'; id: string };
 
 export class OpenAiCompatibleProvider implements AgentProvider {
   readonly name: ProviderName;
@@ -140,6 +143,8 @@ export class OpenAiCompatibleProvider implements AgentProvider {
         type: 'sdk' as const,
         supportsSessionResumption: true as const,
         requiresContinuationAfterContextRotation: true as const,
+        // Responses-API mode runs without Mastra's prepareStep: no steering.
+        supportsSteering: false,
         run: (input: AgentRunInput) => this.streamForeground(input),
       };
     }
@@ -147,6 +152,9 @@ export class OpenAiCompatibleProvider implements AgentProvider {
     return {
       type: 'sdk' as const,
       supportsSessionResumption: false as const,
+      // Steering needs the Mastra agent loop (prepareStep); the Responses-API
+      // mode does not have it.
+      supportsSteering: this.resolveApiMode() !== 'responses',
       run: (input: AgentRunInput) => this.streamForeground(input),
     };
   }
@@ -304,12 +312,11 @@ export class OpenAiCompatibleProvider implements AgentProvider {
     }
 
     const invocation = invocationResult.value;
+    // Never merge process.env here: the wrapper exposes a model-driven shell,
+    // and everything in its environment is reachable from there.
     const child = spawn(invocation.command, invocation.args, {
       cwd: invocation.cwd,
-      env: {
-        ...process.env,
-        ...(invocation.env ?? {}),
-      },
+      env: { ...(invocation.env ?? {}) },
       stdio: ['pipe', 'pipe', 'pipe'],
     });
 
@@ -323,6 +330,7 @@ export class OpenAiCompatibleProvider implements AgentProvider {
       timedOut = true;
       child.kill('SIGKILL');
     }, invocation.timeoutMs);
+    const detachAbort = killChildOnAbort(child, input.abortSignal);
 
     const closePromise = new Promise<{ exitCode: number | null }>(
       (resolvePromise, rejectPromise) => {
@@ -342,7 +350,31 @@ export class OpenAiCompatibleProvider implements AgentProvider {
     // propagated to any later `await closePromise` below.
     closePromise.catch(() => {});
 
-    child.stdin.end(invocation.stdin);
+    // Steering: keep stdin open after the input line and write each message
+    // the user sends meanwhile as one more line. The wrapper adds it before
+    // its next model step and reports it with `steer_consumed`. Without
+    // steering, stdin is the input JSON alone, as for background runs.
+    const steering = input.steering;
+    child.stdin.on('error', () => {});
+    let stdinOpen = steering !== undefined;
+    const closeStdin = (): void => {
+      steering?.close();
+      if (stdinOpen) {
+        stdinOpen = false;
+        child.stdin.end();
+      }
+    };
+    if (steering) {
+      child.stdin.write(`${invocation.stdin}\n`);
+      steering.attach((steer) => {
+        if (!stdinOpen) throw new Error('openai-compatible wrapper no longer takes messages');
+        child.stdin.write(
+          `${JSON.stringify({ type: 'steer', id: steer.id, content: steer.content })}\n`,
+        );
+      });
+    } else {
+      child.stdin.end(invocation.stdin);
+    }
 
     let aggregatedOutput = '';
     let usage: AgentUsage = { inputTokens: 0, outputTokens: 0 };
@@ -363,6 +395,14 @@ export class OpenAiCompatibleProvider implements AgentProvider {
           continue;
         }
 
+        if (event.type === 'steer_consumed') {
+          steering?.consumed(event.id);
+          continue;
+        }
+        if (event.type === 'result' || event.type === 'error') {
+          // The run is finishing: messages from now on run from the queue.
+          closeStdin();
+        }
         if (event.type === 'text') {
           aggregatedOutput += event.content;
           yield { type: 'text', content: event.content };
@@ -461,6 +501,8 @@ export class OpenAiCompatibleProvider implements AgentProvider {
       // generator before the stream finished. Never yield or return here —
       // doing so would mask upstream exceptions.
       clearTimeout(timeout);
+      detachAbort();
+      closeStdin();
       if (child.exitCode === null && !child.killed) {
         try {
           child.kill('SIGKILL');
@@ -557,7 +599,11 @@ export class OpenAiCompatibleProvider implements AgentProvider {
       command: this.config.command,
       args: scriptArgs,
       stdin: JSON.stringify(payload),
-      env: input.traceparent ? { TALOND_TRACEPARENT: input.traceparent } : undefined,
+      env: {
+        ...buildWrapperEnv(process.env, normalizeEnvPassthrough(this.config.options?.envPassthrough)),
+        ...(input.traceparent ? { TALOND_TRACEPARENT: input.traceparent } : {}),
+      },
+      inheritEnv: false,
       cwd: input.cwd,
       timeoutMs: input.timeoutMs,
       cleanupPaths: options.cleanupPaths,

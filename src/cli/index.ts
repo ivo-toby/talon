@@ -46,6 +46,7 @@ import {
   scriptShowCommand,
 } from './commands/script.js';
 import { removeScheduleCommand } from './commands/remove-schedule.js';
+import { setScheduleOriginCommand } from './commands/set-schedule-origin.js';
 import { runSubAgentCommand } from './commands/run-subagent.js';
 import { listProvidersCommand } from './commands/list-providers.js';
 import { addProviderCommand } from './commands/add-provider.js';
@@ -57,6 +58,7 @@ import { moveContextCommand } from './commands/move-context.js';
 import { whatsappAuthCommand } from './commands/whatsapp-auth.js';
 import { setCapabilitiesCommand } from './commands/set-capabilities.js';
 import { a2aCancelCommand, a2aListCommand, a2aSendCommand } from './commands/a2a.js';
+import { runCancelCommand, runListCommand } from './commands/run.js';
 
 // Load .env before anything else so ${VAR} substitution works in config.
 const envPath = resolve(process.env.TALOND_ENV_FILE || '.env');
@@ -212,9 +214,14 @@ program
     '--description <text>',
     'Short description of what this persona does (written to system.md frontmatter)',
   )
+  .option(
+    '--native-tools',
+    'Give the persona provider-native shell/filesystem tools on the host (trusted users only; off by default)',
+  )
   .action(
     async (opts: {
       name: string;
+      nativeTools?: boolean;
       config: string;
       templatesDir: string;
       model?: string;
@@ -236,6 +243,7 @@ program
         requireApproval: opts.requireApproval,
         skills: opts.skills,
         systemPromptFile: opts.systemPromptFile,
+        ...(opts.nativeTools ? { nativeTools: true } : {}),
       });
     },
   );
@@ -579,6 +587,10 @@ program
   )
   .option('--script <name>', 'Stored script of the persona to run (mutually exclusive with --prompt and --prompt-file)')
   .option('--input <json>', 'JSON input of the script run (needs --script)')
+  .option(
+    '--origin <chatId>',
+    'Chat the schedule serves (e.g. a Telegram chat_id or <chat_id>:<topic_id>): outbound defaults to it and memory tools reach it with scope "conversation"',
+  )
   .option('--config <path>', 'Path to talond.yaml', DEFAULT_CONFIG_PATH)
   .action(
     async (opts: {
@@ -590,6 +602,7 @@ program
       promptFile?: string;
       script?: string;
       input?: string;
+      origin?: string;
       config: string;
     }) => {
       if (opts.script !== undefined) {
@@ -629,10 +642,23 @@ program
         ...(opts.promptFile !== undefined ? { promptFile: opts.promptFile } : {}),
         ...(opts.script !== undefined ? { script: opts.script } : {}),
         ...(opts.input !== undefined ? { input: opts.input } : {}),
+        ...(opts.origin !== undefined ? { origin: opts.origin } : {}),
         configPath: opts.config,
       });
     },
   );
+
+program
+  .command('set-schedule-origin')
+  .description(
+    'Move a schedule onto the dedicated thread of a chat, so it serves that chat (outbound default, memory scope "conversation")',
+  )
+  .argument('<scheduleId>', 'Schedule ID (see list-schedules)')
+  .requiredOption('--origin <chatId>', 'Chat external ID (e.g. Telegram chat_id or <chat_id>:<topic_id>)')
+  .option('--config <path>', 'Path to talond.yaml', DEFAULT_CONFIG_PATH)
+  .action(async (scheduleId: string, opts: { origin: string; config: string }) => {
+    await setScheduleOriginCommand({ scheduleId, origin: opts.origin, configPath: opts.config });
+  });
 
 program
   .command('list-schedules')
@@ -1130,5 +1156,37 @@ a2a
       });
     },
   );
+
+// ---------------------------------------------------------------------------
+// Run commands
+// ---------------------------------------------------------------------------
+
+const run = program
+  .command('run')
+  .description('In-flight agent runs of the running daemon (list, stop)');
+
+run
+  .command('list')
+  .description('List agent runs that are in flight right now')
+  .option('--ipc-dir <path>', 'IPC directory (overrides config default)')
+  .option('--timeout <ms>', 'Milliseconds to wait for the daemon', '5000')
+  .action(async (opts: { ipcDir?: string; timeout: string }) => {
+    await runListCommand({ ipcDir: opts.ipcDir, timeoutMs: parseInt(opts.timeout, 10) });
+  });
+
+run
+  .command('cancel <target>')
+  .description(
+    'Stop an in-flight run by run ID, or the foreground run of a thread by thread ID (like /stop in the chat)',
+  )
+  .option('--ipc-dir <path>', 'IPC directory (overrides config default)')
+  .option('--timeout <ms>', 'Milliseconds to wait for the daemon', '5000')
+  .action(async (target: string, opts: { ipcDir?: string; timeout: string }) => {
+    await runCancelCommand({
+      target,
+      ipcDir: opts.ipcDir,
+      timeoutMs: parseInt(opts.timeout, 10),
+    });
+  });
 
 program.parse();
