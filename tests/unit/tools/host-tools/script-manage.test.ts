@@ -42,6 +42,8 @@ function makeService(overrides: Record<string, unknown> = {}) {
       ok({ info: { name: 'mail-intake' }, files: [{ path: 'script.ts', content: 'x' }] }),
     ),
     listTools: vi.fn(() => Promise.resolve(ok([{ name: 'mailbox.list', toolClass: 'read' }]))),
+    search: vi.fn(() => ok([{ name: 'agenda', description: 'd', pinned: false }])),
+    setPinned: vi.fn(() => ok({ pinned: true, pinnedCount: 1 })),
     ...overrides,
   };
   return service;
@@ -297,6 +299,30 @@ describe('ScriptManageHandler', () => {
       info: { name: 'mail-intake' },
       files: [{ path: 'script.ts', content: 'x' }],
     });
+  });
+
+  it('searches approved scripts with an optional query', async () => {
+    const service = makeService();
+    const h = makeHandler(service);
+    const r = await h.execute({ action: 'search', query: 'agenda morgen' }, context);
+    expect(service.search).toHaveBeenCalledWith('persona-ctx', 'agenda morgen');
+    expect(r.result).toEqual([{ name: 'agenda', description: 'd', pinned: false }]);
+    await h.execute({ action: 'search' }, context);
+    expect(service.search).toHaveBeenLastCalledWith('persona-ctx', undefined);
+    const bad = await h.execute({ action: 'search', query: 5 as unknown as string }, context);
+    expect(bad.status).toBe('error');
+  });
+
+  it('pins and unpins a script by name', async () => {
+    const service = makeService();
+    const h = makeHandler(service);
+    const p = await h.execute({ action: 'pin', name: 'agenda' }, context);
+    expect(service.setPinned).toHaveBeenCalledWith('persona-ctx', 'agenda', true);
+    expect(p.result).toEqual({ pinned: true, pinnedCount: 1 });
+    await h.execute({ action: 'unpin', name: 'agenda' }, context);
+    expect(service.setPinned).toHaveBeenLastCalledWith('persona-ctx', 'agenda', false);
+    const missing = await h.execute({ action: 'pin' }, context);
+    expect(missing.status).toBe('error');
   });
 
   it('turns a ScriptError into scriptCode and message only', async () => {

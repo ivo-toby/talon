@@ -1211,15 +1211,24 @@ export class AgentRunner {
                   ? `${liveContent}\n\n${liveImages.text}`
                   : liveContent;
 
+              // Pinned scripts follow the script_run instructions. The block
+              // changes only when a script is pinned, unpinned or approved, so
+              // the system prompt (and its prefix cache) stays stable.
+              const pinnedScripts = allowedMcpTools.includes('script_run')
+                ? (this.ctx.scriptService?.pinnedPromptBlock(personaId) ?? '')
+                : '';
               const toolInstructionsBlock = resolveToolInstructions(
                 this.ctx.toolInstructions,
                 allowedMcpTools,
-                buildPersonaRosterAppendix(
-                  this.ctx.personaLoader,
-                  allowedMcpTools,
-                  loadedPersona.config.name ?? personaName,
-                  loadedPersona.resolvedCapabilities,
-                ),
+                {
+                  ...buildPersonaRosterAppendix(
+                    this.ctx.personaLoader,
+                    allowedMcpTools,
+                    loadedPersona.config.name ?? personaName,
+                    loadedPersona.resolvedCapabilities,
+                  ),
+                  ...(pinnedScripts !== '' ? { 'script.run': pinnedScripts } : {}),
+                },
                 loadedPersona.resolvedCapabilities,
               );
               const systemPromptParts = [

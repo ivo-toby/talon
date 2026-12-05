@@ -15,8 +15,18 @@ import { ScriptError } from '../../scripts/types.js';
 
 /** Arguments accepted by the script.manage tool. */
 export interface ScriptManageArgs {
-  action: 'guide' | 'tools' | 'save' | 'test' | 'request_approval' | 'list' | 'show';
-  /** `tools` (tool name) and `show` (script name). */
+  action:
+    | 'guide'
+    | 'tools'
+    | 'save'
+    | 'test'
+    | 'request_approval'
+    | 'list'
+    | 'show'
+    | 'search'
+    | 'pin'
+    | 'unpin';
+  /** `tools` (tool name), `show`, `pin` and `unpin` (script name). */
   name?: string;
   /** `save`. */
   files?: { path: string; content: string }[];
@@ -24,6 +34,8 @@ export interface ScriptManageArgs {
   versionId?: string;
   /** `show`. */
   version?: number;
+  /** `search`: words to find in the name or description of approved scripts. */
+  query?: string;
 }
 
 export interface ScriptManageTool {
@@ -36,7 +48,18 @@ const CUT_MARKER = '\n[cut]';
 const MAX_FILES = 20;
 const MAX_ID_CHARS = 100;
 
-const ACTIONS = new Set(['guide', 'tools', 'save', 'test', 'request_approval', 'list', 'show']);
+const ACTIONS = new Set([
+  'guide',
+  'tools',
+  'save',
+  'test',
+  'request_approval',
+  'list',
+  'show',
+  'search',
+  'pin',
+  'unpin',
+]);
 
 class ArgumentError extends Error {}
 
@@ -93,7 +116,7 @@ export class ScriptManageHandler {
     );
     if (typeof action !== 'string' || !ACTIONS.has(action)) {
       return fail(
-        'script.manage: invalid action. Must be one of: guide, tools, save, test, request_approval, list, show',
+        'script.manage: invalid action. Must be one of: guide, tools, save, test, request_approval, list, show, search, pin, unpin',
       );
     }
 
@@ -211,6 +234,20 @@ export class ScriptManageHandler {
           scriptName,
           ...(args.version !== undefined ? { version: args.version } : {}),
         });
+        return r.isErr() ? { error: r.error } : { value: r.value };
+      }
+      case 'search': {
+        if (args.query !== undefined && typeof args.query !== 'string') {
+          throw new ArgumentError('query must be a string');
+        }
+        const query = args.query?.slice(0, 200);
+        const r = service.search(personaId, query);
+        return r.isErr() ? { error: r.error } : { value: r.value };
+      }
+      case 'pin':
+      case 'unpin': {
+        const scriptName = boundedString(args.name, 'name is required');
+        const r = service.setPinned(personaId, scriptName, args.action === 'pin');
         return r.isErr() ? { error: r.error } : { value: r.value };
       }
       default:

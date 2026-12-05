@@ -23,6 +23,13 @@ import type { ApprovalService, CancelOutcome, Decision } from './approval.js';
 import { SCRIPT_NETWORK_PROFILE, SCRIPT_PROFILE, SCRIPT_WORKSPACE } from './config.js';
 import type { ResolvedCapabilities } from '../personas/persona-types.js';
 import { runScript } from './runner.js';
+import {
+  formatPinnedBlock,
+  inputNames,
+  MAX_PINNED_SCRIPTS,
+  searchSummaries,
+  type ScriptSummary,
+} from './catalog.js';
 import { scriptRunAccess } from './run-policy.js';
 import type { ScriptStore, ScriptFile, StoredVersion } from './store.js';
 import { resolveRunInput } from './run-input.js';
@@ -158,6 +165,16 @@ export interface ScriptService {
     reason?: ScriptNotRunReason;
   }): Promise<void>;
   hasApproved(personaId: string, scriptName: string): boolean;
+  /** Approved scripts of the persona that match the query, best first. No query: all, by name. */
+  search(personaId: string, query?: string): Result<ScriptSummary[], ScriptError>;
+  /** Pins an approved script into the system prompt, or unpins it. */
+  setPinned(
+    personaId: string,
+    scriptName: string,
+    pinned: boolean,
+  ): Result<{ pinned: boolean; pinnedCount: number }, ScriptError>;
+  /** The system-prompt block of the pinned approved scripts, or ''. Never throws. */
+  pinnedPromptBlock(personaId: string): string;
   /** True if the last finished scheduled run of this script was a failure. */
   lastScheduledRunFailed(personaId: string, scriptName: string): boolean;
   /** The scripts of a persona with their newest version and last live run. */
@@ -629,6 +646,61 @@ export function createScriptService(deps: ScriptServiceDeps): ScriptService {
       });
     }
     return ok(out);
+  }
+
+  /** The approved scripts of a persona with the description of the approved manifest. */
+  function catalogImpl(personaId: string): Result<ScriptSummary[], ScriptError> {
+    const scripts = repo.listScripts(personaId);
+    if (scripts.isErr()) return err(sandbox(scripts.error));
+    const out: ScriptSummary[] = [];
+    for (const script of scripts.value) {
+      const approved = repo.latestApproved(script.id);
+      if (approved.isErr()) return err(sandbox(approved.error));
+      if (!approved.value) continue;
+      let manifest: { description?: unknown; inputSchema?: unknown };
+      try {
+        manifest = JSON.parse(approved.value.manifest) as typeof manifest;
+      } catch {
+        continue;
+      }
+      const inputs = inputNames(manifest.inputSchema);
+      out.push({
+        name: script.name,
+        description: typeof manifest.description === 'string' ? manifest.description : '',
+        ...(inputs !== undefined ? { inputs } : {}),
+        pinned: script.pinned_at !== null && script.pinned_at !== undefined,
+      });
+    }
+    return ok(out);
+  }
+
+  function setPinnedImpl(
+    personaId: string,
+    scriptName: string,
+    pinned: boolean,
+  ): Result<{ pinned: boolean; pinnedCount: number }, ScriptError> {
+    const catalog = catalogImpl(personaId);
+    if (catalog.isErr()) return err(catalog.error);
+    const entry = catalog.value.find((summary) => summary.name === scriptName);
+    if (!entry) {
+      return err(new ScriptError('INVALID_ARGUMENT', 'no approved script with this name'));
+    }
+    const count = catalog.value.filter((summary) => summary.pinned).length;
+    if (entry.pinned === pinned) return ok({ pinned, pinnedCount: count });
+    if (pinned && count >= MAX_PINNED_SCRIPTS) {
+      return err(
+        new ScriptError(
+          'INVALID_ARGUMENT',
+          `at most ${MAX_PINNED_SCRIPTS} scripts can be pinned; unpin one first`,
+        ),
+      );
+    }
+    const script = repo.findScript(personaId, scriptName);
+    if (script.isErr()) return err(sandbox(script.error));
+    if (!script.value) return err(new ScriptError('INVALID_ARGUMENT', 'no approved script with this name'));
+    const saved = repo.setPinned(script.value.id, pinned ? now() : null);
+    if (saved.isErr()) return err(sandbox(saved.error));
+    return ok({ pinned, pinnedCount: pinned ? count + 1 : count - 1 });
   }
 
   function showImpl(input: {
@@ -1693,6 +1765,34 @@ export function createScriptService(deps: ScriptServiceDeps): ScriptService {
         }
       } catch (error) {
         logger.error({ err: error }, 'script failure notice failed unexpectedly');
+      }
+    },
+
+    search(personaId, query): Result<ScriptSummary[], ScriptError> {
+      try {
+        const catalog = catalogImpl(personaId);
+        return catalog.isErr() ? err(catalog.error) : ok(searchSummaries(catalog.value, query));
+      } catch (error) {
+        logger.error({ err: error }, 'script search failed unexpectedly');
+        return err(sandbox());
+      }
+    },
+
+    setPinned(personaId, scriptName, pinned): Result<{ pinned: boolean; pinnedCount: number }, ScriptError> {
+      try {
+        return setPinnedImpl(personaId, scriptName, pinned);
+      } catch (error) {
+        logger.error({ err: error }, 'script pin failed unexpectedly');
+        return err(sandbox());
+      }
+    },
+
+    pinnedPromptBlock(personaId): string {
+      try {
+        const catalog = catalogImpl(personaId);
+        return catalog.isOk() ? formatPinnedBlock(catalog.value) : '';
+      } catch {
+        return '';
       }
     },
 

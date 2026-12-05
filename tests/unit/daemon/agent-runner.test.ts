@@ -5004,6 +5004,41 @@ describe('AgentRunner', () => {
       expect(systemPrompt).toContain('Available channels');
     });
 
+    describe('pinned scripts', () => {
+      function setupScripts(allow: string[]): ReturnType<typeof vi.fn> {
+        (runner as any).ctx.toolInstructions = new Map([['script.run', '## Script Run\n\nRun scripts.']]);
+        const pinnedPromptBlock = vi.fn(() => '### Pinned scripts\n- `agenda` (no input): Agenda.');
+        (runner as any).ctx.scriptService = { pinnedPromptBlock };
+        const loader = (runner as any).ctx.personaLoader;
+        loader.getByName.mockImplementation(() =>
+          ok({
+            config: { name: 'main', model: 'claude-sonnet-4-20250514', skills: [], capabilities: { allow: [] } },
+            systemPromptContent: 'You are a test bot.',
+            resolvedCapabilities: { allow, requireApproval: [] },
+          }),
+        );
+        return pinnedPromptBlock;
+      }
+
+      it('appends the pinned scripts to the script_run instructions', async () => {
+        const block = setupScripts(['script.run:*']);
+        await runner.run(makeQueueItem());
+        const queryCall = mockQuery.mock.calls[0]![0] as { options: { systemPrompt: string } };
+        expect(block).toHaveBeenCalled();
+        expect(queryCall.options.systemPrompt).toContain(
+          '## Script Run\n\nRun scripts.\n\n### Pinned scripts\n- `agenda` (no input): Agenda.',
+        );
+      });
+
+      it('adds no block when the persona cannot run scripts', async () => {
+        const block = setupScripts([]);
+        await runner.run(makeQueueItem());
+        const queryCall = mockQuery.mock.calls[0]![0] as { options: { systemPrompt: string } };
+        expect(block).not.toHaveBeenCalled();
+        expect(queryCall.options.systemPrompt).not.toContain('Pinned scripts');
+      });
+    });
+
     describe('persona roster', () => {
       function setupRoster(allow: string[]): void {
         (runner as any).ctx.toolInstructions = new Map([

@@ -1776,6 +1776,75 @@ describe('list', () => {
   });
 });
 
+describe('search and pins', () => {
+  it('finds only approved scripts, by words in the name or description', async () => {
+    const s = setup();
+    await s.toApproved();
+    s.service
+      .save({ personaId: 'p1', threadId: 'th1', files: files({ name: 'draft-only' }) })
+      ._unsafeUnwrap();
+
+    const all = s.service.search('p1')._unsafeUnwrap();
+    expect(all).toEqual([
+      { name: 'mail-intake', description: 'Reads mail and sends a reply.', pinned: false },
+    ]);
+    expect(s.service.search('p1', 'reply')._unsafeUnwrap().map((x) => x.name)).toEqual([
+      'mail-intake',
+    ]);
+    expect(s.service.search('p1', 'agenda')._unsafeUnwrap()).toEqual([]);
+    expect(s.service.search('p2')._unsafeUnwrap()).toEqual([]);
+  });
+
+  it('pins an approved script into the prompt block and unpins it', async () => {
+    const s = setup();
+    await s.toApproved();
+    expect(s.service.pinnedPromptBlock('p1')).toBe('');
+
+    expect(s.service.setPinned('p1', 'mail-intake', true)._unsafeUnwrap()).toEqual({
+      pinned: true,
+      pinnedCount: 1,
+    });
+    const block = s.service.pinnedPromptBlock('p1');
+    expect(block).toContain('### Pinned scripts');
+    expect(block).toContain('- `mail-intake` (no input): Reads mail and sends a reply.');
+    expect(s.service.search('p1')._unsafeUnwrap()[0]!.pinned).toBe(true);
+    expect(s.service.pinnedPromptBlock('p2')).toBe('');
+
+    expect(s.service.setPinned('p1', 'mail-intake', false)._unsafeUnwrap()).toEqual({
+      pinned: false,
+      pinnedCount: 0,
+    });
+    expect(s.service.pinnedPromptBlock('p1')).toBe('');
+  });
+
+  it('refuses to pin a script without an approved version', async () => {
+    const s = setup();
+    s.service.save({ personaId: 'p1', threadId: 'th1', files: files() })._unsafeUnwrap();
+    const r = s.service.setPinned('p1', 'mail-intake', true);
+    expect(r._unsafeUnwrapErr().scriptCode).toBe('INVALID_ARGUMENT');
+  });
+
+  it('refuses an eleventh pin', async () => {
+    const s = setup();
+    await s.toApproved();
+    // Mark ten other scripts as approved and pinned directly in the store.
+    for (let i = 0; i < 10; i++) {
+      const name = `other-${i}`;
+      s.db
+        .prepare(`INSERT INTO scripts (id, persona_id, name, created_at, pinned_at) VALUES (?, 'p1', ?, 0, 1)`)
+        .run(`sid-${i}`, name);
+      s.db
+        .prepare(
+          `INSERT INTO script_versions (id, script_id, version, content_hash, manifest, state, thread_id, created_at, updated_at)
+           VALUES (?, ?, 1, 'h', ?, 'approved', 'th1', 0, 0)`,
+        )
+        .run(`vid-${i}`, `sid-${i}`, JSON.stringify({ name, description: 'd' }));
+    }
+    const r = s.service.setPinned('p1', 'mail-intake', true);
+    expect(r._unsafeUnwrapErr().message).toContain('at most 10 scripts');
+  });
+});
+
 describe('show', () => {
   it('returns the newest version with its files, or the version asked for', async () => {
     const s = setup();

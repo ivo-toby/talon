@@ -390,7 +390,7 @@ Ask: **"Do you want agents to write scripts for fixed routines?"** If yes:
 4. Give the persona `script.manage:own` and `script.run:*` (see the capabilities above), and keep `nativeTools: false` for it.
 5. Restart the daemon. The `scripts` section is fixed for the life of the process.
 
-The agent then writes a script with `script_manage`, Talon tests it and sends an approval message with a code, and the user answers `/approve <code>` in the chat. Tell the user to read the planned writes in that message: they come from a dry run on real data, and they show whether the script read the tool results correctly.
+The agent finds approved scripts with `script_manage` action `search` and pins the ones it uses often, so they are listed in its system prompt (at most 10). The agent then writes a script with `script_manage`, Talon tests it and sends an approval message with a code, and the user answers `/approve <code>` in the chat. Tell the user to read the planned writes in that message: they come from a dry run on real data, and they show whether the script read the tool results correctly.
 
 ### Step 6: Scheduled tasks
 

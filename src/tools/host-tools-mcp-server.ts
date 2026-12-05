@@ -345,13 +345,29 @@ const TOOLS = [
       properties: {
         action: {
           type: 'string' as const,
-          enum: ['guide', 'tools', 'save', 'test', 'request_approval', 'list', 'show'],
+          enum: [
+            'guide',
+            'tools',
+            'save',
+            'test',
+            'request_approval',
+            'list',
+            'show',
+            'search',
+            'pin',
+            'unpin',
+          ],
           description:
-            '"guide" returns the authoring guide. "tools" lists the tools a script can call (with name: the input schema of one). "save" stores a new version from files. "test" runs the unit cases and a dry run of a version. "request_approval" sends a tested version to the user for approval. "list" lists your scripts. "show" returns the files of a script version.',
+            '"guide" returns the authoring guide. "tools" lists the tools a script can call (with name: the input schema of one). "save" stores a new version from files. "test" runs the unit cases and a dry run of a version. "request_approval" sends a tested version to the user for approval. "list" lists your scripts. "show" returns the files of a script version. "search" finds approved scripts by words in their name or description. "pin" lists an approved script in your system prompt, "unpin" removes it.',
         },
         name: {
           type: 'string' as const,
-          description: 'tools: the tool name. show: the script name. At most 100 characters.',
+          description:
+            'tools: the tool name. show, pin, unpin: the script name. At most 100 characters.',
+        },
+        query: {
+          type: 'string' as const,
+          description: 'search: words to find. Leave it out to list every approved script.',
         },
         files: {
           type: 'array' as const,

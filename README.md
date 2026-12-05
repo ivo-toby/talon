@@ -3455,6 +3455,11 @@ The `script_manage` tool has these actions.
 | `request_approval` | The approval message in the chat. A second call for the same version sends nothing while the code is valid |
 | `list` | The scripts of the persona with the state of the newest version and the last run |
 | `show` | The files of one version |
+| `search` | The approved scripts whose name or description holds the words of `query`, best first. With no `query`, every approved script |
+| `pin` | Lists an approved script with its description in the system prompt |
+| `unpin` | Removes a script from the system prompt |
+
+A persona with `script_run` sees its pinned scripts in the system prompt, after the instructions of `script_run`: the name, the input property names and the description of the approved manifest, cut at 200 characters. At most 10 scripts are pinned per persona. The list changes only when a script is pinned, unpinned or approved, so the prompt prefix cache stays valid. The instructions tell the agent to pin a script that it runs often, to unpin it when it is unused, and to `search` when a request may match a routine. `search`, `pin` and `unpin` need `script.manage:own`.
 
 The `script_run` tool starts the approved version of a script by name. The result contains the return value of the script as text, cut at 8,000 characters. If the script is under `requireApproval`, the result is `awaiting-approval` and you decide in the chat. Talon then sends `Script <name> finished.` or a failure message to that chat.
 

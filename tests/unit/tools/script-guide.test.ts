@@ -47,6 +47,9 @@ describe('script_manage MCP definition', () => {
       'request_approval',
       'list',
       'show',
+      'search',
+      'pin',
+      'unpin',
     ]);
     expect(tool!.inputSchema.properties.files.maxItems).toBe(20);
   });

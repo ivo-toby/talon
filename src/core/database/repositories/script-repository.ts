@@ -19,6 +19,8 @@ export interface ScriptRow {
   persona_id: string;
   name: string;
   created_at: number;
+  /** When the agent pinned the script into the system prompt; null if not pinned. */
+  pinned_at: number | null;
 }
 
 /** Row shape matching the `script_versions` table. */
@@ -133,6 +135,7 @@ export class ScriptRepository extends BaseRepository {
   private readonly listVersionsStmt: Database.Statement;
   private readonly getVersionByNumberStmt: Database.Statement;
   private readonly listRunsStmt: Database.Statement;
+  private readonly setPinnedStmt: Database.Statement;
 
   constructor(db: Database.Database) {
     super(db);
@@ -142,6 +145,7 @@ export class ScriptRepository extends BaseRepository {
     this.failOpenRunsStmt = db.prepare(
       `UPDATE script_runs SET ended_at = ?, ok = 0, error_code = 'SANDBOX' WHERE ended_at IS NULL`,
     );
+    this.setPinnedStmt = db.prepare(`UPDATE scripts SET pinned_at = ? WHERE id = ?`);
     this.insertScriptStmt = db.prepare(
       `INSERT INTO scripts (id, persona_id, name, created_at) VALUES (?, ?, ?, ?)`,
     );
@@ -571,6 +575,16 @@ export class ScriptRepository extends BaseRepository {
       );
     } catch (cause) {
       return err(this.fail('find last finished script run', cause));
+    }
+  }
+
+  /** Pins the script into the system prompt (a timestamp) or unpins it (null). */
+  setPinned(scriptId: string, pinnedAt: number | null): Result<void, DbError> {
+    try {
+      this.setPinnedStmt.run(pinnedAt, scriptId);
+      return ok(undefined);
+    } catch (cause) {
+      return err(this.fail('set script pin', cause));
     }
   }
 

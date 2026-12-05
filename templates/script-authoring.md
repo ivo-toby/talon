@@ -24,11 +24,11 @@ Use 3 to 20 text files, at most 262144 bytes in total.
 - `script.ts`: required. Export a default async function. It gets the input and returns JSON.
 - `manifest.json`: required. Fields:
   - `name`: 2 to 49 characters. Lowercase letters, digits and `-`. Starts with a letter.
-  - `description`: 1 to 500 characters. The user reads it.
+  - `description`: 1 to 500 characters. Say what it does, when to use it and its input.
   - `tools`: at most 50 names, each with a dot, no duplicates. The script can call only these. Every stub name in `tests.json` must be here too.
   - `channels`: at most 5 channel names for `notify`. The `channelId` of `notify` must equal one of them. Use the `channelName` from your own `channel_list` tool.
   - `dryRunInput`: required. The input of the dry run.
-  - `liveInput`: optional. The input of a scheduled run. Default null.
+  - `liveInput`: optional input of a scheduled run. Default null.
   - `network`: optional, `true` if the script uses `fetch`. Only live runs get network, so stub it out in unit cases and the dry run. Prefer a tool.
   - `inputSchema`: optional JSON Schema, at most 4000 characters. Keywords not allowed: `pattern`, `patternProperties`, `format`, `$ref`, `$defs`, `definitions`, `$dynamicRef`, `not`, `if`, `then`, `else`, `dependentSchemas`. At most 12 levels and 500 nodes. Without it a caller cannot pass an input. A run input is at most 8000 characters.
   - No other fields.
