@@ -249,6 +249,12 @@ describe('ScriptStore', () => {
       );
     });
 
+    it('refuses text before the first heading of spec.md', () => {
+      expect(
+        save(goodFiles({ 'spec.md': `Sneaky line.\n${spec}` }))._unsafeUnwrapErr().message,
+      ).toContain('spec.md is not valid: text before the first heading is not allowed');
+    });
+
     it('accepts a version with English headings in spec.md', () => {
       const english = 'What: a\nWhere: b\nWhen: c\nNot: d\nSteps:\n1. e';
       expect(save(goodFiles({ 'spec.md': english })).isOk()).toBe(true);

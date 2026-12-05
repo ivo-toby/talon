@@ -40,7 +40,7 @@ import { scriptRunAccess } from './run-policy.js';
 import type { ScriptStore, ScriptFile, StoredVersion } from './store.js';
 import { resolveRunInput } from './run-input.js';
 import { chunkBlocks, rulesFor } from './chat-format.js';
-import { unifiedDiff } from './line-diff.js';
+import { fileRank, unifiedDiff } from './line-diff.js';
 import { buildApprovalSummary, clean } from './summary.js';
 import {
   runDryRun,
@@ -342,16 +342,6 @@ function failureText(input: {
   return input.scheduled
     ? `Script "${name}" failed (${code}). It stays scheduled. I will tell you again only if it fails after a success.`
     : `Script "${name}" failed (${code}).`;
-}
-
-/**
- * Display order of the files of a version: spec, manifest, code, tests, then
- * prompts and fixtures. Shared with `talonctl script diff`.
- */
-export function fileRank(path: string): number {
-  const fixed = ['spec.md', 'manifest.json', 'script.ts', 'tests.json'].indexOf(path);
-  if (fixed >= 0) return fixed;
-  return path.startsWith('prompts/') ? 4 : 5;
 }
 
 function isReport(value: unknown): value is ScriptRunReport {
@@ -813,17 +803,45 @@ export function createScriptService(deps: ScriptServiceDeps): ScriptService {
     }
   }
 
+  /** True when the thread resolves to this chat. */
+  function threadInChat(
+    threadId: string | null,
+    chat: { channelName: string; externalThreadId: string },
+  ): boolean {
+    if (threadId === null) return false;
+    try {
+      const found = deps.resolveChat(threadId);
+      return (
+        found !== undefined &&
+        found.channelName === chat.channelName &&
+        found.externalThreadId === chat.externalThreadId
+      );
+    } catch {
+      return false;
+    }
+  }
+
   /**
-   * The version to diff against: the latest approved version if it is older,
-   * else the newest earlier version whose files load. A version whose files
-   * fail to load is skipped.
+   * The version to diff against, for the approval message and for `/code`: the
+   * latest approved version if it is older, else the newest earlier version whose
+   * files load. A version made in another chat, or whose files fail to load, is
+   * skipped, so no text of another chat can reach this one. `undefined` means
+   * no baseline.
    */
-  function baselineVersion(scriptId: string, beforeVersion: number): StoredVersion | undefined {
-    const loadable = (versionId: string): StoredVersion | undefined => {
+  function baselineVersion(
+    scriptId: string,
+    beforeVersion: number,
+    chat: { channelName: string; externalThreadId: string },
+  ): { stored: StoredVersion; approved: boolean } | undefined {
+    const usable = (
+      row: ScriptVersionRow,
+    ): { stored: StoredVersion; approved: boolean } | undefined => {
+      if (!threadInChat(row.thread_id, chat)) return undefined;
       try {
-        const stored = store.load(versionId);
+        const stored = store.load(row.id);
         if (stored.isErr()) return undefined;
-        return store.readFiles(stored.value).isOk() ? stored.value : undefined;
+        if (store.readFiles(stored.value).isErr()) return undefined;
+        return { stored: stored.value, approved: row.state === 'approved' };
       } catch {
         return undefined;
       }
@@ -831,7 +849,7 @@ export function createScriptService(deps: ScriptServiceDeps): ScriptService {
     try {
       const approved = repo.latestApproved(scriptId);
       if (approved.isOk() && approved.value && approved.value.version < beforeVersion) {
-        const found = loadable(approved.value.id);
+        const found = usable(approved.value);
         if (found) return found;
       }
       const all = repo.listVersions(scriptId);
@@ -840,7 +858,7 @@ export function createScriptService(deps: ScriptServiceDeps): ScriptService {
         .filter((v) => v.version < beforeVersion)
         .sort((a, b) => b.version - a.version);
       for (const row of earlier) {
-        const found = loadable(row.id);
+        const found = usable(row);
         if (found) return found;
       }
     } catch {
@@ -889,8 +907,8 @@ export function createScriptService(deps: ScriptServiceDeps): ScriptService {
     if (classes.isErr()) return err(classes.error);
     const spec = specOf(version);
     const baseline =
-      spec === undefined ? undefined : baselineVersion(version.scriptId, version.version);
-    const baselineSpec = baseline === undefined ? undefined : specOf(baseline);
+      spec === undefined ? undefined : baselineVersion(version.scriptId, version.version, chat);
+    const baselineSpec = baseline === undefined ? undefined : specOf(baseline.stored);
     let channelType: string | undefined;
     try {
       channelType = deps.channelTypeOf(chat.channelName);
@@ -910,7 +928,12 @@ export function createScriptService(deps: ScriptServiceDeps): ScriptService {
         ttlMinutes: config.approvalTtlMinutes,
         maxChars,
         ...(spec === undefined ? {} : { spec }),
-        ...(baselineSpec === undefined ? {} : { baselineSpec }),
+        ...(baselineSpec === undefined || baseline === undefined
+          ? {}
+          : {
+              baselineSpec,
+              baselineLabel: { version: baseline.stored.version, approved: baseline.approved },
+            }),
       });
     // A code always has 8 characters, so a probe with 8 characters has the final length.
     const probe = summaryOf('0'.repeat(CODE_CHARS));
@@ -1255,17 +1278,7 @@ export function createScriptService(deps: ScriptServiceDeps): ScriptService {
   }
 
   function inChat(event: InboundEvent, threadId: string | null): boolean {
-    if (threadId === null) return false;
-    try {
-      const chat = deps.resolveChat(threadId);
-      return (
-        chat !== undefined &&
-        chat.channelName === event.channelName &&
-        chat.externalThreadId === event.externalThreadId
-      );
-    } catch {
-      return false;
-    }
+    return threadInChat(threadId, event);
   }
 
   function loadFiles(
@@ -1288,11 +1301,11 @@ export function createScriptService(deps: ScriptServiceDeps): ScriptService {
     );
   }
 
-  /** The version that `/code` without a name means: the only open version approval of the chat. */
-  function onlyOpenVersion(event: InboundEvent): ScriptVersionRow | undefined {
+  /** The IDs of the versions with an open `version` approval in this chat. */
+  function openVersionIds(event: InboundEvent): Set<string> {
     const listed = repo.listOpenApprovals(now());
-    if (listed.isErr()) return undefined;
-    const ids = new Set(
+    if (listed.isErr()) return new Set();
+    return new Set(
       listed.value
         .filter(
           (a) =>
@@ -1302,14 +1315,21 @@ export function createScriptService(deps: ScriptServiceDeps): ScriptService {
         )
         .map((a) => a.version_id),
     );
+  }
+
+  /** The version that `/code` without a name means: the only open version approval of the chat. */
+  function onlyOpenVersion(event: InboundEvent): ScriptVersionRow | undefined {
+    const ids = openVersionIds(event);
     if (ids.size !== 1) return undefined;
     const row = repo.getVersion([...ids][0]);
     return row.isOk() && row.value ? row.value : undefined;
   }
 
   /**
-   * The newest loadable version of a script with this name that was made in
-   * this chat. Versions of other chats are never shown, also not of the same script.
+   * The version that `/code <name>` shows. Only versions made in this chat count,
+   * also for the same script name. If exactly one version of the name has an open
+   * approval in this chat, that is the one. Otherwise it is the newest version
+   * whose files load.
    */
   function newestInChat(
     event: InboundEvent,
@@ -1317,6 +1337,8 @@ export function createScriptService(deps: ScriptServiceDeps): ScriptService {
   ): { script: ScriptRow; row: ScriptVersionRow } | undefined {
     const scripts = repo.findScriptsByName(name);
     if (scripts.isErr()) return undefined;
+    const open = openVersionIds(event);
+    const openOnes: Array<{ script: ScriptRow; row: ScriptVersionRow }> = [];
     let best: { script: ScriptRow; row: ScriptVersionRow } | undefined;
     for (const script of scripts.value) {
       const versions = repo.listVersions(script.id);
@@ -1324,13 +1346,16 @@ export function createScriptService(deps: ScriptServiceDeps): ScriptService {
       const mine = versions.value
         .filter((v) => inChat(event, v.thread_id))
         .sort((a, b) => b.version - a.version);
+      for (const row of mine) {
+        if (open.has(row.id) && loadFiles(row.id) !== undefined) openOnes.push({ script, row });
+      }
       const row = mine.find((v) => loadFiles(v.id) !== undefined);
       if (!row) continue;
       if (!best || row.created_at >= best.row.created_at) {
         best = { script, row };
       }
     }
-    return best;
+    return openOnes.length === 1 ? openOnes[0] : best;
   }
 
   const CODE_NO_SCRIPT = 'No script with this name was made in this chat.';
@@ -1387,12 +1412,20 @@ export function createScriptService(deps: ScriptServiceDeps): ScriptService {
     const rules = rulesFor(channelType);
     const fence = (header: string, body: string): string => rules.codeBlock(header, body);
 
-    let baseline: { stored: StoredVersion; files: ScriptFile[] } | undefined;
+    let baseline: { stored: StoredVersion; files: ScriptFile[]; approved: boolean } | undefined;
     if (!parsed.full) {
-      const found = baselineVersion(target.row.script_id, target.row.version);
-      // A baseline made in another chat is not shown, not even as removed lines.
-      if (found && inChat(event, found.threadId)) baseline = loadFiles(found.versionId);
+      // A baseline made in another chat is never chosen, so it cannot show, not even as removed lines.
+      const found = baselineVersion(target.row.script_id, target.row.version, event);
+      const files = found === undefined ? undefined : loadFiles(found.stored.versionId);
+      if (found !== undefined && files !== undefined) {
+        baseline = { ...files, approved: found.approved };
+      }
     }
+    const header =
+      `Script ${name} v${target.row.version} (${target.row.state}), ` +
+      (baseline === undefined
+        ? 'full files.'
+        : `compared with v${baseline.stored.version} (${baseline.approved ? 'approved' : 'not approved'}).`);
 
     const blocks: string[] = [];
     let leadIn: string | undefined;
@@ -1422,10 +1455,11 @@ export function createScriptService(deps: ScriptServiceDeps): ScriptService {
       if (blocks.length === 0) leadIn = `No changes against v${baseline.stored.version}.`;
     }
 
-    const chunked = chunkBlocks(blocks, rules.maxChars, CODE_MAX_MESSAGES - 1, fence);
-    const replies: string[] = [];
+    // The header, one message, comes first and counts toward the cap.
+    const chunked = chunkBlocks(blocks, rules.maxChars, CODE_MAX_MESSAGES - 2, fence);
+    const replies: string[] = [header];
     if (leadIn !== undefined) replies.push(leadIn);
-    replies.push(...chunked.messages.slice(0, CODE_MAX_MESSAGES - 1));
+    replies.push(...chunked.messages.slice(0, CODE_MAX_MESSAGES - 2));
     if (chunked.truncated) {
       replies.push(CODE_TOO_LARGE);
     } else if (!parsed.full) {

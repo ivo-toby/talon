@@ -19,7 +19,7 @@ const MAX_DEPTH = 32;
 /** A run of whitespace, control and format characters in a string value of a write. */
 const BLANK_RUN = new RegExp(
   // eslint-disable-next-line no-control-regex
-  '[\\s\\p{Cf}\\u0000-\\u001F\\u007F-\\u009F]+',
+  '[\\s\\p{Cf}\\p{Default_Ignorable_Code_Point}\\u2800\\u0000-\\u001F\\u007F-\\u009F]+',
   'gu',
 );
 const CHANNEL_SEND = 'talon.channel_send';
@@ -207,6 +207,8 @@ export interface ApprovalSummaryInput {
   spec?: string;
   /** The spec of the baseline version. With it, only the changed lines show. */
   baselineSpec?: string;
+  /** Which version the baseline is, and whether it was approved. Named in the diff lines. */
+  baselineLabel?: { version: number; approved: boolean };
   /** The length limit of one message on the channel. */
   maxChars: number;
 }
@@ -231,7 +233,11 @@ const quoted = (line: string): string => `${SPEC_PREFIX}${line}`;
 const specLines = (text: string): string[] => text.split(/\r?\n/).map(normal).filter(isFilled);
 
 /** The lines of the spec part after the label: the whole spec, or only what changed. */
-function specBody(spec: string, baselineSpec: string | undefined): string[] {
+function specBody(
+  spec: string,
+  baselineSpec: string | undefined,
+  baselineLabel: { version: number; approved: boolean } | undefined,
+): string[] {
   if (baselineSpec === undefined) {
     return specLines(spec).map(quoted);
   }
@@ -240,6 +246,10 @@ function specBody(spec: string, baselineSpec: string | undefined): string[] {
   const english = englishHeadings(spec);
   const nameOf = (key: SpecKey, names: readonly string[]): string =>
     (english.has(key) ? names[1] : names[0]) ?? names[0] ?? key;
+  const since =
+    baselineLabel === undefined
+      ? ''
+      : ` since v${baselineLabel.version} (${baselineLabel.approved ? 'approved' : 'not approved'})`;
   const out: string[] = [];
   const unchanged: string[] = [];
   for (const { key, names } of SPEC_HEADINGS) {
@@ -255,7 +265,8 @@ function specBody(spec: string, baselineSpec: string | undefined): string[] {
     out.push(`${clean(name, NAME_MAX)}:`);
     changes.forEach(({ op, line }) => out.push(`${op} ${quoted(line)}`));
   }
-  if (unchanged.length > 0) out.push(`Unchanged: ${unchanged.join(', ')}`);
+  if (out.length > 0 && since !== '') out.unshift(`Changes${since}:`);
+  if (unchanged.length > 0) out.push(`Unchanged${since}: ${unchanged.join(', ')}`);
   return out;
 }
 
@@ -412,7 +423,10 @@ export function buildApprovalSummary(input: ApprovalSummaryInput): Result<string
   const facts = [...lines, ...closing].map((line) =>
     line.trimStart().startsWith('/') ? `· ${line}` : line,
   );
-  const body = input.spec === undefined ? undefined : specBody(input.spec, input.baselineSpec);
+  const body =
+    input.spec === undefined
+      ? undefined
+      : specBody(input.spec, input.baselineSpec, input.baselineLabel);
   const layout = (limit: number): Result<string[][], ScriptError> => {
     if ([header, ...facts, ...tail].some((line) => line.length > limit)) {
       return err(new ScriptError('RESULT_TOO_LARGE', 'a line does not fit in one message'));

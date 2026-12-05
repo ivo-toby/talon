@@ -517,7 +517,8 @@ describe('approval message with a spec', () => {
     expect(body).toContain("Agent's description:");
     expect(body).toContain('+ │ elke ochtend om 9:00');
     expect(body).toContain('- │ elke ochtend om 8:00');
-    expect(body).toContain('Unchanged:');
+    expect(body).toContain('Changes since v1 (approved):');
+    expect(body).toContain('Unchanged since v1 (approved):');
     expect(body).not.toContain('Haal de mails van de laatste 24 uur op');
   });
 
@@ -541,7 +542,57 @@ describe('approval message with a spec', () => {
     await s.toAwaiting(files({ extra: 'v3', spec: SPEC_V2 }));
     const body = s.sent.map((m) => m.body).join('\n');
     expect(body).toContain('+ │ elke ochtend om 9:00');
-    expect(body).toContain('Unchanged:');
+    expect(body).toContain('Unchanged since v1 (approved):');
+  });
+
+  it('names a baseline that was never approved', async () => {
+    const s = setup();
+    s.service
+      .save({ personaId: 'p1', threadId: 'th1', files: files({ extra: 'v1' }) })
+      ._unsafeUnwrap();
+    await s.toAwaiting(files({ extra: 'v2', spec: SPEC_V2 }));
+    const body = s.sent.map((m) => m.body).join('\n');
+    expect(body).toContain('Changes since v1 (not approved):');
+    expect(body).toContain('Unchanged since v1 (not approved):');
+  });
+
+  it('has only the Unchanged line when the spec did not change', async () => {
+    const s = setup();
+    await s.toApproved();
+    s.sent.length = 0;
+    await s.toAwaiting(files({ extra: 'v2' }));
+    const body = s.sent.map((m) => m.body).join('\n');
+    expect(body).toContain('Unchanged since v1 (approved): Wat, Waar, Wanneer, Wat niet, Stappen');
+    expect(body).not.toContain('Changes since');
+  });
+
+  it('ignores a baseline made in another chat, approved or not', async () => {
+    const s = setup();
+    const other = s.service
+      .save({ personaId: 'p1', threadId: 'th2', files: files({ extra: 'v1', spec: SPEC_V2 }) })
+      ._unsafeUnwrap();
+    s.db.prepare(`UPDATE script_versions SET state = 'approved' WHERE id = ?`).run(other.versionId);
+    await s.toAwaiting(files({ extra: 'v2' }));
+    const body = s.sent.map((m) => m.body).join('\n');
+    expect(body).toContain('│ 1. Haal de mails van de laatste 24 uur op');
+    expect(body).toContain('│ Wanneer: elke ochtend om 8:00');
+    expect(body).not.toContain('Unchanged');
+    expect(body).not.toContain('Changes since');
+    expect(body).not.toContain('- │');
+    expect(body).not.toContain('9:00');
+  });
+
+  it('takes the older baseline of this chat when the newer one is from another chat', async () => {
+    const s = setup();
+    await s.toApproved();
+    s.service
+      .save({ personaId: 'p1', threadId: 'th2', files: files({ extra: 'v2', spec: SPEC_V2 }) })
+      ._unsafeUnwrap();
+    s.sent.length = 0;
+    await s.toAwaiting(files({ extra: 'v3' }));
+    const body = s.sent.map((m) => m.body).join('\n');
+    expect(body).toContain('Unchanged since v1 (approved):');
+    expect(body).not.toContain('9:00');
   });
 
   it('diffs against the approved version, not against a draft in between', async () => {

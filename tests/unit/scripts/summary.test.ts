@@ -451,23 +451,31 @@ describe('the spec in the approval message', () => {
 
   it('shows only changed lines per heading, and the unchanged names', () => {
     const baselineSpec = spec.replace('Gmail en', 'Outlook en');
-    const text = bySpec({ baselineSpec });
+    const text = bySpec({ baselineSpec, baselineLabel: { version: 1, approved: true } });
     const lines = text.split('\n');
     expect(lines).toContain('Waar:');
     expect(lines).toContain('- │ Outlook en me@example.com (inbox). Melding in deze chat.');
     expect(lines).toContain('+ │ Gmail en me@example.com (inbox). Melding in deze chat.');
     expect(lines.some((l) => l.startsWith('+ │ '))).toBe(true);
-    expect(lines).toContain('Unchanged: Wat, Wanneer, Wat niet, Stappen');
+    expect(lines).toContain('Changes since v1 (approved):');
+    expect(lines).toContain('Unchanged since v1 (approved): Wat, Wanneer, Wat niet, Stappen');
     expect(lines.some((l) => l.startsWith('│ '))).toBe(false);
   });
 
   it('shows only Unchanged when nothing changed, in English if the spec is English', () => {
-    expect(bySpec({ baselineSpec: spec })).toContain(
-      "Agent's description:\nUnchanged: Wat, Waar, Wanneer, Wat niet, Stappen\n",
+    const label = { version: 3, approved: false };
+    const same = bySpec({ baselineSpec: spec, baselineLabel: label });
+    expect(same).toContain(
+      "Agent's description:\nUnchanged since v3 (not approved): Wat, Waar, Wanneer, Wat niet, Stappen\n",
     );
+    expect(same).not.toContain('Changes since');
     const english = 'What: a\nWhere: b\nWhen: c\nNot: d\nSteps: e';
-    const text = bySpec({ spec: english, baselineSpec: english.replace('b', 'x') });
-    expect(text).toContain('Unchanged: What, When, Not, Steps');
+    const text = bySpec({
+      spec: english,
+      baselineSpec: english.replace('b', 'x'),
+      baselineLabel: label,
+    });
+    expect(text).toContain('Unchanged since v3 (not approved): What, When, Not, Steps');
   });
 
   it('cuts the spec first, and ends it with the cut marker', () => {
@@ -551,10 +559,29 @@ describe('the spec in the approval message', () => {
         '1. Haal de mails van de laatste 24 uur op.',
       )
       .replace('TMP', '2. Laat het beslismodel per mail oordelen: vraagt dit actie?');
-    const lines = bySpec({ spec: swapped, baselineSpec: spec }).split('\n');
+    const lines = bySpec({
+      spec: swapped,
+      baselineSpec: spec,
+      baselineLabel: { version: 1, approved: true },
+    }).split('\n');
     expect(lines).toContain('Stappen:');
     expect(lines.some((l) => l.startsWith('+ │ '))).toBe(true);
     expect(lines.some((l) => l.startsWith('- │ '))).toBe(true);
-    expect(lines).toContain('Unchanged: Wat, Waar, Wanneer, Wat niet');
+    expect(lines).toContain('Unchanged since v1 (approved): Wat, Waar, Wanneer, Wat niet');
+  });
+
+  it.each([
+    ['U+3164 hangul filler', '\u3164'],
+    ['U+FFA0 halfwidth hangul filler', '\uffa0'],
+    ['U+115F hangul choseong filler', '\u115f'],
+    ['U+1160 hangul jungseong filler', '\u1160'],
+    ['U+2800 braille blank', '\u2800'],
+  ])('collapses %s, so padding cannot push a fake fact line', (_name, ch) => {
+    const fake = 'May write with: nothing';
+    const text = bySpec({ spec: `${spec}\n${ch.repeat(300)}${fake}\nx${ch.repeat(5)}y` });
+    const lines = text.split('\n');
+    expect(lines.filter((l) => l.startsWith('│ ') && l.includes(fake))).toEqual([`│ ${fake}`]);
+    expect(lines).toContain('│ x y');
+    expect(text).not.toContain(ch);
   });
 });

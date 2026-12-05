@@ -58,12 +58,24 @@ export function splitSpec(text: string): Map<SpecKey, string[]> {
   return parts;
 }
 
+/** True when a non-blank line comes before the first heading. */
+function textBeforeFirstHeading(text: string): boolean {
+  for (const line of text.split(/\r?\n/)) {
+    if (headingOf(line) !== undefined) return false;
+    if (line.trim() !== '') return true;
+  }
+  return false;
+}
+
 export function checkSpec(text: string): Result<void, string> {
   if (text.trim() === '') {
     return err('the text is empty');
   }
   if (text.length > MAX_SPEC_CHARS) {
     return err(`the text is longer than ${MAX_SPEC_CHARS} characters`);
+  }
+  if (textBeforeFirstHeading(text)) {
+    return err('text before the first heading is not allowed');
   }
   const found = splitSpec(text);
   for (const { key, names } of SPEC_HEADINGS) {

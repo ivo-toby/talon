@@ -2686,6 +2686,7 @@ npx talonctl remove-schedule abc123
 | ------- | ----------- |
 | `script list [--persona <name>]` | Each script with its newest version, the approved version and the last run |
 | `script show <persona> <name> [--version <n>] [--code]` | The versions with state and hash. With `--code`, the files of one version |
+| `script diff <persona> <name> [--from <n>] [--to <n>]` | The added and removed files and the diff of each file, fixtures included |
 | `script runs <persona> <name> [--limit <n>]` | The last runs: trigger, mode, result, error code and start time. Default 20 |
 
 ```bash
@@ -3408,13 +3409,13 @@ An agent writes the script with the `script_manage` tool and starts an approved 
 
 ### The specification and `/code`
 
-Every version has a `spec.md` file in plain language. It has five headings: What, Where, When, Not and Steps. Dutch headings (Wat, Waar, Wanneer, Wat niet and Stappen) also work. Talon refuses a version without it.
+Every version has a `spec.md` file in plain language. It has five headings: What, Where, When, Not and Steps. Dutch headings (Wat, Waar, Wanneer, Wat niet and Stappen) also work. Talon refuses a version without it. It also refuses a `spec.md` that has text before the first heading.
 
 Before it writes code, the agent asks you what the script should do, one question at a time. It shows the specification in the chat and waits for your yes.
 
-The approval message starts with `Agent's description:` and the specification. For a version with a baseline, it shows only the lines that changed. The baseline is the last approved version, else the newest earlier version whose files load, else none. Without a baseline, the full specification shows. Talon's facts follow: the writes, the model use, the channels and the planned dry-run writes. Talon writes these facts, not the agent. A long message is split into numbered parts that fit the channel.
+The approval message starts with `Agent's description:` and the specification. For a version with a baseline, it shows only the lines that changed. The message names the baseline, for example `Changes since v2 (approved):` and `Unchanged since v2 (approved): What, Where`. The baseline is the last approved version, else the newest earlier version whose files load, else none. A version made in another chat is never the baseline. Without a baseline, the full specification shows. Talon's facts follow: the writes, the model use, the channels and the planned dry-run writes. Talon writes these facts, not the agent. A long message is split into numbered parts that fit the channel.
 
-In the chat, `/code` shows the diff of the version against its baseline, without fixtures. `/code <name>` picks a script that was made in this chat. `/code <name> full` sends every file in full, fixtures included, with no diff. Without a baseline, `/code` sends the full files without fixtures. A bare `/code` works only when the chat has exactly one open approval. Otherwise it asks for a name. `/code` works only in the chat where the script was made. It sends at most 12 messages.
+In the chat, `/code` shows the diff of the version against its baseline, without fixtures. Talon answers every message that starts with `/code` itself. It never reaches the agent. The first message names the script, the version, its state and the baseline, for example `Script mail-intake v3 (awaiting-approval), compared with v2 (approved).` or `Script mail-intake v3 (awaiting-approval), full files.` `/code <name>` picks a script that was made in this chat. If exactly one version of that script awaits approval in the chat, it shows that version. Otherwise it shows the newest version. `/code <name> full` sends every file in full, fixtures included, with no diff. Without a baseline, `/code` sends the full files without fixtures. A bare `/code` works only when the chat has exactly one open approval. Otherwise it asks for a name. `/code` works only in the chat where the script was made. It sends at most 12 messages.
 
 On the host, `talonctl script diff <persona> <name> [--from <n>] [--to <n>]` prints the added and removed files and the diff of each file. It includes fixtures. `talonctl script show <persona> <name> --code` prints `spec.md` too.
 

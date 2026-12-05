@@ -159,3 +159,13 @@ export function unifiedDiff(
   );
   return [...header, ...hunks.flat()].join('\n');
 }
+
+/**
+ * Display order of the files of a version: spec, manifest, code, tests, then
+ * prompts and fixtures. Shared by `/code` and `talonctl script diff`.
+ */
+export function fileRank(path: string): number {
+  const fixed = ['spec.md', 'manifest.json', 'script.ts', 'tests.json'].indexOf(path);
+  if (fixed >= 0) return fixed;
+  return path.startsWith('prompts/') ? 4 : 5;
+}

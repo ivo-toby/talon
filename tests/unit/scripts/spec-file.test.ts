@@ -50,6 +50,13 @@ describe('checkSpec', () => {
     expect(checkSpec(padded(2001)).isErr()).toBe(true);
   });
 
+  it('refuses text before the first heading', () => {
+    expect(checkSpec(`Intro line.\n${EXAMPLE}`)._unsafeUnwrapErr()).toBe(
+      'text before the first heading is not allowed',
+    );
+    expect(checkSpec(`\n  \n${EXAMPLE}`).isOk()).toBe(true);
+  });
+
   it('fails on empty and whitespace-only text', () => {
     expect(checkSpec('').isErr()).toBe(true);
     expect(checkSpec('  \n\t \n').isErr()).toBe(true);

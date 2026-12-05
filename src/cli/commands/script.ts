@@ -24,8 +24,7 @@ import type {
   ScriptRunRow,
   ScriptVersionRow,
 } from '../../core/database/repositories/script-repository.js';
-import { fileRank } from '../../scripts/service.js';
-import { unifiedDiff } from '../../scripts/line-diff.js';
+import { fileRank, unifiedDiff } from '../../scripts/line-diff.js';
 import { createScriptStore, type ScriptStore } from '../../scripts/store.js';
 import type { VersionState } from '../../scripts/types.js';
 import { CliError } from '../cli-types.js';

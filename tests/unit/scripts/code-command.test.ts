@@ -338,7 +338,93 @@ describe('/code', () => {
     const out = await run(s, '/code mail-triage full');
     expect(out.replies).toHaveLength(12);
     expect(out.replies.at(-1)).toBe('Too large for the chat: use talonctl script show');
-    expect(out.replies[0]).toContain('(1/11)');
+    expect(out.replies[0]).toMatch(/^Script mail-triage v1 \(.+\), full files\.$/);
+    expect(out.replies[1]).toContain('(1/10)');
+  });
+
+  describe('header', () => {
+    const stateOf = (s: ReturnType<typeof setup>, id: string): string =>
+      s.repo.getVersion(id)._unsafeUnwrap()!.state;
+
+    it('names the version, its state and an unapproved baseline', async () => {
+      const s = setup();
+      const v1 = s.save(files({ extra: 'one' }));
+      const v2 = s.open(files({ extra: 'two' }));
+      const out = await run(s, '/code');
+      expect(out.replies[0]).toBe(
+        `Script mail-triage v2 (${stateOf(s, v2.versionId)}), compared with v1 (not approved).`,
+      );
+      expect(stateOf(s, v1.versionId)).not.toBe('approved');
+    });
+
+    it('names an approved baseline', async () => {
+      const s = setup();
+      const v1 = s.save(files({ extra: 'one' }));
+      s.db.prepare(`UPDATE script_versions SET state = 'approved' WHERE id = ?`).run(v1.versionId);
+      const v2 = s.open(files({ extra: 'two' }));
+      const out = await run(s, '/code');
+      expect(out.replies[0]).toBe(
+        `Script mail-triage v2 (${stateOf(s, v2.versionId)}), compared with v1 (approved).`,
+      );
+    });
+
+    it('says full files with no baseline and with the full form', async () => {
+      const s = setup();
+      const v1 = s.open(files());
+      const state = stateOf(s, v1.versionId);
+      expect((await run(s, '/code')).replies[0]).toBe(
+        `Script mail-triage v1 (${state}), full files.`,
+      );
+      expect((await run(s, '/code mail-triage full')).replies[0]).toBe(
+        `Script mail-triage v1 (${state}), full files.`,
+      );
+      s.open(files({ extra: 'two' }));
+      expect((await run(s, '/code mail-triage full')).replies[0]).toMatch(
+        /^Script mail-triage v2 \(.+\), full files\.$/,
+      );
+    });
+
+    it('comes first, before a no-change lead-in', async () => {
+      const s = setup();
+      s.save(files({ fixture: '{"a":1}' }));
+      s.open(files({ fixture: '{"a":2}' }));
+      const out = await run(s, '/code');
+      expect(out.replies[0]).toMatch(/^Script mail-triage v2 \(.+\), compared with v1/);
+      expect(out.replies[1]).toBe('No changes against v1.');
+    });
+
+    it('with a name and two open approvals shows the newest version, and names it', async () => {
+      const s = setup();
+      s.open(files({ extra: 'three' }));
+      s.open(files({ extra: 'four' }));
+      const out = await run(s, '/code mail-triage');
+      expect(out.replies[0]).toMatch(/^Script mail-triage v2 \(.+\), compared with v1/);
+      expect(out.replies.join('\n')).toContain('four');
+    });
+
+    it('with a name and one open approval shows that version, not a newer one', async () => {
+      const s = setup();
+      s.open(files({ extra: 'three' }));
+      s.save(files({ extra: 'four-newer' }));
+      const out = await run(s, '/code mail-triage');
+      expect(out.replies[0]).toMatch(/^Script mail-triage v1 \(/);
+      expect(out.replies.join('\n')).toContain('three');
+      expect(out.replies.join('\n')).not.toContain('four-newer');
+    });
+  });
+
+  describe('baseline chat check', () => {
+    it('ignores an approved baseline from another chat in /code', async () => {
+      const s = setup();
+      const other = s.save(files({ extra: 'elsewhere' }), 'th2');
+      s.db
+        .prepare(`UPDATE script_versions SET state = 'approved' WHERE id = ?`)
+        .run(other.versionId);
+      s.open(files({ extra: 'here' }));
+      const out = await run(s, '/code');
+      expect(out.replies[0]).toMatch(/full files\.$/);
+      expect(out.replies.join('\n')).not.toContain('elsewhere');
+    });
   });
 
   it('writes an audit entry without contents', async () => {
