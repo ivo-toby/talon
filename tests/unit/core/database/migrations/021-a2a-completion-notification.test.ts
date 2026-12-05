@@ -31,7 +31,8 @@ describe('migration 021: a2a completion notification', () => {
     expect(files).toContain(MIGRATION);
     db = new Database(':memory:');
     expect(runMigrations(db, realDir).isOk()).toBe(true);
-    expect(db.pragma('user_version', { simple: true })).toBe(21);
+    // Later migrations may follow; 021 must at least have been applied.
+    expect(db.pragma('user_version', { simple: true })).toBeGreaterThanOrEqual(21);
   });
 
   it('keeps existing rows at notify=none with notified_at NULL', () => {

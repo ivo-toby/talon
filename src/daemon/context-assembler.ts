@@ -6,12 +6,14 @@
  *   1. The latest session summary from memory items (type: 'summary')
  *   2. The most recent N messages from the messages table
  *
- * The result is a markdown section that gets appended to the system prompt,
+ * The result is a markdown section that AgentRunner puts at the start of the live
+ * prompt (after the stable system prompt, so it never moves prompt-prefix caches),
  * giving the agent compressed history + verbatim recent context.
  *
  * Returns an empty string if there's no prior context (first conversation).
  */
 
+import { MIN_OBSERVATION_REPLAY_CHARS } from '../core/config/context-budget.js';
 import type { MessageRepository, MessageRow } from '../core/database/repositories/message-repository.js';
 import type { MemoryRepository } from '../core/database/repositories/memory-repository.js';
 import {
@@ -387,6 +389,12 @@ export class ContextAssembler {
       excludeMessageId?: string;
       excludeVoiceSessionId?: string;
       images?: AssembleImageContext;
+      /**
+       * Chars of observations to replay. AgentRunner passes
+       * observationReplayBudgetChars(reflectionThresholdChars) so the prompt
+       * holds the whole log until the reflector consolidates it.
+       */
+      observationReplayBudgetChars?: number;
     } = {},
   ): AssembledContext {
     const sections: string[] = [];
@@ -426,7 +434,8 @@ export class ContextAssembler {
     // to newest-only would instead drop legitimate long-term history
     // between reflector runs. This bounded window keeps recent history
     // while guaranteeing prompt size stays flat over the thread lifetime.
-    const OBSERVATION_REPLAY_CHAR_BUDGET = 20_000;
+    const OBSERVATION_REPLAY_CHAR_BUDGET =
+      options.observationReplayBudgetChars ?? MIN_OBSERVATION_REPLAY_CHARS;
     const observationsResult = this.deps.memoryRepo.findByThread(threadId, 'observation');
     if (observationsResult.isOk() && observationsResult.value.length > 0) {
       // Ordered DESC by created_at → [0] is newest.
@@ -571,7 +580,7 @@ export class ContextAssembler {
       'The block below is a compressed state snapshot of the conversation up',
       'to the most recent rotation. It is historical context, not a live',
       'dialogue to continue. Do NOT answer, restate, or re-enter any earlier',
-      'turn. Only act on the NEW user message that follows this system prompt.',
+      'turn. Only act on the NEW user message that follows this block.',
       '',
       ...sections,
     ].join('\n');

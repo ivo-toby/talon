@@ -33,7 +33,7 @@ export async function run(
       'preamble — the output must start directly with "Date:".',
     ].join('\n');
 
-    const { text, usage } = await generateText({
+    const { text, usage, finishReason } = await generateText({
       model: ctx.model,
       system: ctx.systemPrompt,
       prompt: userPrompt,
@@ -45,7 +45,7 @@ export async function run(
 
     return ok({
       summary: 'Observations consolidated',
-      data: { consolidatedLog: text },
+      data: { consolidatedLog: text, finishReason },
       usage: {
         inputTokens: usage?.inputTokens ?? 0,
         outputTokens: usage?.outputTokens ?? 0,

@@ -365,6 +365,7 @@ Once boot is verified, anything else uses `talonctl`:
   per-image limit. Changing `images` needs a container restart — `talonctl
   reload` keeps the running values.
 - **Schedule tasks** — `talonctl add-schedule …` (see `/manage-schedules`).
+- **Scripts** (an agent writes a routine once, a schedule runs it with no model step) — the starter bundle does not set this up. A script runs in a container that Talon starts through the Docker socket, and Docker mounts the scripts root by its path on the host. Talon has no setting that maps a path in its own container to a host path. For scripts, the `talond` container therefore needs the host's `/var/run/docker.sock` and must see `data/scripts` at the same path as the host. Mounting the Docker socket gives the container root access to the host. If the user wants scripts, recommend a host install with `/talon.setup` and see the Scripts section of README.md.
 - **Use GitHub CLI** — the image includes `gh`; set `GH_TOKEN` in `.env` only
   when authenticated GitHub access is needed. Use a fine-grained token with
   only the required repository permissions. After changing `.env`, run
@@ -413,6 +414,36 @@ After `add-channel` or `add-provider`, also run:
 talonctl env-check       # confirm any new ${ENV_VAR} placeholders are set in .env
 talonctl test-provider --name <n>   # if a provider was added
 ```
+
+## Context management budget
+
+Use this section when the operator configures `contextManagement`, adds a
+provider, or asks about a context-budget warning at startup.
+
+Ask for four values and explain each one:
+
+1. The provider `contextWindowTokens`. Advise the size that the model handles
+   well, not the vendor maximum. A 1M-token model can use 256,000.
+2. `thresholdRatio`. Rotation runs at `contextWindowTokens × thresholdRatio`.
+   Higher gives fewer rotations and better prompt caching, but longer and slower
+   turns. Advise 0.7 to 0.8, never above 0.85.
+3. `contextWindowTokens` on each `session-observer` and `session-reflector`
+   model under `subagents`. Without it, Talon uses a fixed 100,000-char observer
+   transcript.
+4. `reflectionThresholdChars`. Lower gives a smaller memory block, but each
+   consolidation loses more detail. It must fit in the reflector input budget:
+   the smallest reflector window × 3 × 0.75 chars.
+
+Check the values before you write the configuration:
+
+- If `reflectionThresholdChars` is larger than the reflector input budget, the
+  daemon does not start. Lower the value or choose a reflector model with a
+  larger window.
+- If the rotation point (`contextWindowTokens × thresholdRatio × 3` chars) is
+  more than 4× the observer input budget, the observer needs several rotations
+  to catch up. Advise a larger observer window or a lower rotation point.
+
+The full rules are in `docs/context-management.md#context-budget`.
 
 ## Rules
 

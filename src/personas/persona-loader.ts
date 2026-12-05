@@ -275,6 +275,14 @@ export class PersonaLoader {
           'persona combines channel.attach with nativeTools: true, so it can send any host file it can read as an attachment; only expose it to trusted users',
         );
       }
+      if (hasCapabilityPrefix(resolvedCapabilities, 'script.manage')) {
+        // A host shell can write the database, so the agent can mark its own
+        // script version approved. Scripts still work and save tokens.
+        this.logger.warn(
+          { persona: config.name },
+          'persona combines script.manage with nativeTools: true; script approval is not a security boundary for it, because the agent can change the database',
+        );
+      }
     }
 
     return ok(loadedPersona);
