@@ -29,8 +29,14 @@ function toLines(text: string | undefined): string[] {
   return lines;
 }
 
-/** Walk the LCS table forward, emitting one edit per line. */
-function editScript(before: string[], after: string[]): Edit[] {
+/** One line of an ordered line diff: unchanged (' '), removed ('-') or added ('+'). */
+export interface LineOp {
+  op: EditOp;
+  line: string;
+}
+
+/** Ordered line diff by longest common subsequence: one op per line, in order. */
+export function diffLines(before: string[], after: string[]): LineOp[] {
   const n = before.length;
   const m = after.length;
   const width = m + 1;
@@ -45,31 +51,37 @@ function editScript(before: string[], after: string[]): Edit[] {
     }
   }
 
-  const edits: Edit[] = [];
+  const ops: LineOp[] = [];
   let i = 0;
   let j = 0;
   while (i < n && j < m) {
     if (before[i] === after[j]) {
-      edits.push({ op: ' ', text: before[i], oldLine: i + 1, newLine: j + 1 });
+      ops.push({ op: ' ', line: before[i] });
       i++;
       j++;
     } else if (suffix[(i + 1) * width + j] >= suffix[i * width + j + 1]) {
-      edits.push({ op: '-', text: before[i], oldLine: i + 1, newLine: j + 1 });
+      ops.push({ op: '-', line: before[i] });
       i++;
     } else {
-      edits.push({ op: '+', text: after[j], oldLine: i + 1, newLine: j + 1 });
+      ops.push({ op: '+', line: after[j] });
       j++;
     }
   }
-  while (i < n) {
-    edits.push({ op: '-', text: before[i], oldLine: i + 1, newLine: j + 1 });
-    i++;
-  }
-  while (j < m) {
-    edits.push({ op: '+', text: after[j], oldLine: i + 1, newLine: j + 1 });
-    j++;
-  }
-  return edits;
+  while (i < n) ops.push({ op: '-', line: before[i++] });
+  while (j < m) ops.push({ op: '+', line: after[j++] });
+  return ops;
+}
+
+/** The ops of `diffLines`, with the 1-based line numbers of each side. */
+function editScript(before: string[], after: string[]): Edit[] {
+  let oldLine = 1;
+  let newLine = 1;
+  return diffLines(before, after).map(({ op, line }) => {
+    const edit: Edit = { op, text: line, oldLine, newLine };
+    if (op !== '+') oldLine++;
+    if (op !== '-') newLine++;
+    return edit;
+  });
 }
 
 /** Inclusive edit-index ranges around each changed edit, merged where they overlap or touch. */

@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { err, ok, type Result } from 'neverthrow';
+import { diffLines } from './line-diff.js';
 import { SPEC_HEADINGS, splitSpec, type SpecKey } from './spec-file.js';
 import { ScriptError, type CallRecord, type ScriptRunReport, type ToolClass } from './types.js';
 
@@ -36,6 +37,8 @@ const DECIDE = 'model.decide';
 const SPEC_LABEL = "Agent's description:";
 const SPEC_CUT = '… (full text: /code)';
 const SPEC_PREFIX = '│ ';
+/** Room kept in every message of a numbered set for the "(i/n)\n" label. */
+const LABEL_RESERVE = 12;
 
 // Control characters, line and paragraph separators, bidirectional overrides and isolates.
 const UNSAFE = new RegExp(
@@ -221,13 +224,16 @@ function englishHeadings(spec: string): Set<SpecKey> {
   return english;
 }
 
-const isFilled = (line: string): boolean => line.trim() !== '';
-const quoted = (line: string): string => `${SPEC_PREFIX}${clean(line, Number.POSITIVE_INFINITY)}`;
+/** One spec line, with each run of whitespace, control and format characters made one space. */
+const normal = (line: string): string => flatten(line);
+const isFilled = (line: string): boolean => line !== '';
+const quoted = (line: string): string => `${SPEC_PREFIX}${line}`;
+const specLines = (text: string): string[] => text.split(/\r?\n/).map(normal).filter(isFilled);
 
 /** The lines of the spec part after the label: the whole spec, or only what changed. */
 function specBody(spec: string, baselineSpec: string | undefined): string[] {
   if (baselineSpec === undefined) {
-    return spec.split(/\r?\n/).filter(isFilled).map(quoted);
+    return specLines(spec).map(quoted);
   }
   const now = splitSpec(spec);
   const before = splitSpec(baselineSpec);
@@ -237,18 +243,17 @@ function specBody(spec: string, baselineSpec: string | undefined): string[] {
   const out: string[] = [];
   const unchanged: string[] = [];
   for (const { key, names } of SPEC_HEADINGS) {
-    const a = (before.get(key) ?? []).filter(isFilled);
-    const b = (now.get(key) ?? []).filter(isFilled);
-    const removed = a.filter((line) => !b.includes(line));
-    const added = b.filter((line) => !a.includes(line));
+    const a = (before.get(key) ?? []).map(normal).filter(isFilled);
+    const b = (now.get(key) ?? []).map(normal).filter(isFilled);
+    // An ordered diff: the order of the steps matters.
+    const changes = diffLines(a, b).filter(({ op }) => op !== ' ');
     const name = nameOf(key, names);
-    if (removed.length === 0 && added.length === 0) {
+    if (changes.length === 0) {
       unchanged.push(name);
       continue;
     }
     out.push(`${clean(name, NAME_MAX)}:`);
-    removed.forEach((line) => out.push(`- ${quoted(line)}`));
-    added.forEach((line) => out.push(`+ ${quoted(line)}`));
+    changes.forEach(({ op, line }) => out.push(`${op} ${quoted(line)}`));
   }
   if (unchanged.length > 0) out.push(`Unchanged: ${unchanged.join(', ')}`);
   return out;
@@ -407,25 +412,43 @@ export function buildApprovalSummary(input: ApprovalSummaryInput): Result<string
   const facts = [...lines, ...closing].map((line) =>
     line.trimStart().startsWith('/') ? `· ${line}` : line,
   );
-  const { maxChars } = input;
   const body = input.spec === undefined ? undefined : specBody(input.spec, input.baselineSpec);
-  // The spec is cut first, and only as far as needed for one message.
-  const room = maxChars - sizeOf([header, '', ...facts, ...tail]) - 1;
-  const specPart = body === undefined ? [] : fitSpec(body, room);
-  const top = specPart.length === 0 ? [header] : [header, ...specPart, ''];
-  const all = [...top, ...facts];
-  if (all.concat(tail).some((line) => line.length > maxChars)) {
-    return err(new ScriptError('RESULT_TOO_LARGE', 'a line does not fit in one message'));
+  const layout = (limit: number): Result<string[][], ScriptError> => {
+    if ([header, ...facts, ...tail].some((line) => line.length > limit)) {
+      return err(new ScriptError('RESULT_TOO_LARGE', 'a line does not fit in one message'));
+    }
+    // The spec is cut first, and only as far as needed for one message.
+    const room = limit - sizeOf([header, '', ...facts, ...tail]) - 1;
+    const single = body === undefined ? [] : fitSpec(body, room);
+    const oneMessage = [header, ...(body === undefined ? [] : [...single, '']), ...facts, ...tail];
+    if (sizeOf(oneMessage) <= limit) return ok([oneMessage]);
+    // The facts do not fit with the spec: message 1 holds the header and the spec part,
+    // cut only to what fits there, and the facts follow, split at line ends.
+    const specPart = body === undefined ? [] : fitSpec(body, limit - header.length - 2);
+    const top = specPart.length === 0 ? [header] : [header, ...specPart, ''];
+    const messages = pack([...top, ...facts], limit);
+    const last = messages[messages.length - 1];
+    if (sizeOf([...last, ...tail]) > limit) messages.push([...tail]);
+    else last.push(...tail);
+    return ok(messages);
+  };
+  const first = layout(input.maxChars);
+  if (first.isErr()) return err(first.error);
+  let messages = first.value;
+  // With more than one message each starts with "(i/n)", and keeps room for it.
+  let numbered = false;
+  if (messages.length > 1) {
+    const again = layout(input.maxChars - LABEL_RESERVE);
+    if (again.isErr()) return err(again.error);
+    messages = again.value;
+    numbered = messages.length > 1;
   }
-  const messages = pack(all, maxChars);
-  const last = messages[messages.length - 1];
-  if (sizeOf([...last, ...tail]) > maxChars) messages.push(tail);
-  else last.push(...tail);
-  // A continuation starts at a fact line, not at a blank one.
   return ok(
-    messages.map((message) => {
+    messages.map((message, i) => {
+      // A continuation starts at a fact line, not at a blank one.
       while (message[0] === '') message.shift();
-      return message.join('\n');
+      const text = message.join('\n');
+      return numbered ? `(${i + 1}/${messages.length})\n${text}` : text;
     }),
   );
 }

@@ -32,6 +32,7 @@ import { ScriptRunHandler } from '../../src/tools/host-tools/script-run.js';
 import type { ToolCallResult } from '../../src/tools/tool-types.js';
 import type { ResolvedCapabilities } from '../../src/personas/persona-types.js';
 import { createTestDb } from '../unit/core/database/repositories/helpers.js';
+import { SPEC } from '../unit/scripts/fixtures/spec.js';
 
 const TEST_APPROVAL_KEY = Buffer.alloc(32, 7);
 
@@ -138,7 +139,6 @@ function scriptFiles(): ScriptFile[] {
 
 const FLAGGER = `
 import { tools } from 'talon';
-import { SPEC } from '../unit/scripts/fixtures/spec.js';
 export default async function (input: { quiet: boolean }): Promise<unknown> {
   await tools.mailbox.list({ limit: 1 });
   if (!input.quiet) {

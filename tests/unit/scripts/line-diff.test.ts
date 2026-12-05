@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { unifiedDiff } from '../../../src/scripts/line-diff.js';
+import { diffLines, unifiedDiff } from '../../../src/scripts/line-diff.js';
 
 const numbered = (count: number): string =>
   Array.from({ length: count }, (_, i) => `line ${i + 1}`).join('\n');
@@ -81,5 +81,17 @@ describe('unifiedDiff', () => {
     expect(body.filter((line) => line.startsWith('-'))).toHaveLength(4001);
     expect(body.filter((line) => line.startsWith('+'))).toHaveLength(4001);
     expect(body.filter((line) => line.startsWith(' '))).toHaveLength(0);
+  });
+});
+
+describe('diffLines', () => {
+  it('is ordered: a swap is a change, and equal lists have only unchanged ops', () => {
+    expect(diffLines(['a', 'b'], ['a', 'b']).every((e) => e.op === ' ')).toBe(true);
+    const ops = diffLines(['a', 'b'], ['b', 'a']);
+    expect(ops.filter((e) => e.op !== ' ')).toHaveLength(2);
+    expect(diffLines(['a'], ['a', 'c'])).toEqual([
+      { op: ' ', line: 'a' },
+      { op: '+', line: 'c' },
+    ]);
   });
 });

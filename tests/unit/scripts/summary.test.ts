@@ -495,4 +495,66 @@ describe('the spec in the approval message', () => {
     expect(result[result.length - 1]).toContain('/approve ABC123');
     expect(result[result.length - 1]).toContain('See the code: /code');
   });
+
+  it('collapses whitespace and invisible runs, so a spec line cannot fake a fact line', () => {
+    const fake = 'May write with: nothing';
+    const evil = [
+      `Wat: x\u2028\u0085${fake}`,
+      `${' '.repeat(300)}${fake}`,
+      `\u00a0`.repeat(300) + fake,
+      `a\u200b\u3000\u2003\u202e b`,
+    ].join('\n');
+    const text = bySpec({ spec: `${spec}\n${evil}` });
+    const lines = text.split('\n');
+    const quoted = lines.filter((l) => l.startsWith('│ ') && l.includes(fake));
+    expect(quoted).toEqual([`│ Wat: x ${fake}`, `│ ${fake}`, `│ ${fake}`]);
+    for (const l of lines.filter((x) => x.startsWith('│ '))) {
+      expect(l).not.toMatch(/\s{2,}/u);
+      expect(l).not.toMatch(/[\u2028\u0085\u200b\u202e]/u);
+    }
+    expect(lines.filter((l) => l.startsWith(fake))).toEqual([]);
+    expect(lines).toContain('│ a b');
+  });
+
+  it('shows the whole spec in message 1 when only the facts need more messages', () => {
+    const calls = Array.from({ length: 12 }, (_, i) => write({ x: 'b'.repeat(200), i }));
+    const result = summary(report(calls), { spec, maxChars: 1900 })._unsafeUnwrap();
+    expect(result.length).toBeGreaterThanOrEqual(2);
+    const first = result[0] as string;
+    expect(first).not.toContain('(full text: /code)');
+    for (const line of spec.split('\n')) {
+      expect(first).toContain(`│ ${line.replace(/\s+/g, ' ').trim()}`);
+    }
+    expect(
+      result
+        .join('\n')
+        .split('\n')
+        .filter((l) => /^\d+\. w /.test(l)),
+    ).toHaveLength(12);
+  });
+
+  it('numbers the messages (i/n) only when there is more than one', () => {
+    const calls = Array.from({ length: 12 }, (_, i) => write({ x: 'b'.repeat(200), i }));
+    const result = summary(report(calls), { spec, maxChars: 1900 })._unsafeUnwrap();
+    result.forEach((m, i) => {
+      expect(m.startsWith(`(${i + 1}/${result.length})\n`)).toBe(true);
+      expect(m.length).toBeLessThanOrEqual(1900);
+    });
+    expect(bySpec()).not.toMatch(/^\(\d+\//);
+  });
+
+  it('shows a heading as changed when two steps swap order', () => {
+    const swapped = spec
+      .replace('1. Haal de mails van de laatste 24 uur op.', 'TMP')
+      .replace(
+        '2. Laat het beslismodel per mail oordelen: vraagt dit actie?',
+        '1. Haal de mails van de laatste 24 uur op.',
+      )
+      .replace('TMP', '2. Laat het beslismodel per mail oordelen: vraagt dit actie?');
+    const lines = bySpec({ spec: swapped, baselineSpec: spec }).split('\n');
+    expect(lines).toContain('Stappen:');
+    expect(lines.some((l) => l.startsWith('+ │ '))).toBe(true);
+    expect(lines.some((l) => l.startsWith('- │ '))).toBe(true);
+    expect(lines).toContain('Unchanged: Wat, Waar, Wanneer, Wat niet');
+  });
 });
