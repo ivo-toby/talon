@@ -15,11 +15,17 @@ import type { InboundEvent } from '../channels/channel-types.js';
 import type { ScriptsConfig } from '../core/config/config-schema.js';
 import type {
   ScriptRepository,
+  ScriptRow,
   ScriptVersionRow,
 } from '../core/database/repositories/script-repository.js';
 import { createLogger } from '../core/logging/index.js';
 import { ExecutionBrokerError, type ExecutionBroker } from '../execution-broker/index.js';
-import type { ApprovalService, CancelOutcome, Decision } from './approval.js';
+import {
+  parseCodeCommand,
+  type ApprovalService,
+  type CancelOutcome,
+  type Decision,
+} from './approval.js';
 import { SCRIPT_NETWORK_PROFILE, SCRIPT_PROFILE, SCRIPT_WORKSPACE } from './config.js';
 import type { ResolvedCapabilities } from '../personas/persona-types.js';
 import { runScript } from './runner.js';
@@ -33,6 +39,8 @@ import {
 import { scriptRunAccess } from './run-policy.js';
 import type { ScriptStore, ScriptFile, StoredVersion } from './store.js';
 import { resolveRunInput } from './run-input.js';
+import { chunkBlocks, rulesFor } from './chat-format.js';
+import { fileRank, unifiedDiff } from './line-diff.js';
 import { buildApprovalSummary, clean } from './summary.js';
 import {
   runDryRun,
@@ -74,6 +82,8 @@ export interface ScriptServiceDeps {
   ): Promise<Result<void, ScriptError>>;
   /** The chat that a thread belongs to, or `undefined`. Synchronous. */
   resolveChat(threadId: string): { channelName: string; externalThreadId: string } | undefined;
+  /** The channel type (`telegram`, `discord`, ...) of a channel by name, or `undefined`. */
+  channelTypeOf(channelName: string): string | undefined;
   audit(entry: {
     action: string;
     personaId: string;
@@ -118,8 +128,8 @@ export interface ScriptService {
    * never throws.
    */
   matchesInbound(event: InboundEvent): boolean;
-  /** An object means the event is consumed. Never rejects. */
-  handleInbound(event: InboundEvent): Promise<{ reply?: string } | undefined>;
+  /** An object means the event is consumed. `replies` are sent in order, after `reply`. Never rejects. */
+  handleInbound(event: InboundEvent): Promise<{ reply?: string; replies?: string[] } | undefined>;
   runScheduled(input: {
     personaId: string;
     threadId: string;
@@ -697,7 +707,8 @@ export function createScriptService(deps: ScriptServiceDeps): ScriptService {
     }
     const script = repo.findScript(personaId, scriptName);
     if (script.isErr()) return err(sandbox(script.error));
-    if (!script.value) return err(new ScriptError('INVALID_ARGUMENT', 'no approved script with this name'));
+    if (!script.value)
+      return err(new ScriptError('INVALID_ARGUMENT', 'no approved script with this name'));
     const saved = repo.setPinned(script.value.id, pinned ? now() : null);
     if (saved.isErr()) return err(sandbox(saved.error));
     return ok({ pinned, pinnedCount: pinned ? count + 1 : count - 1 });
@@ -781,6 +792,81 @@ export function createScriptService(deps: ScriptServiceDeps): ScriptService {
     }
   }
 
+  /** The text of `spec.md` of a version, or `undefined` when it is missing or unreadable. */
+  function specOf(version: StoredVersion): string | undefined {
+    try {
+      const files = store.readFiles(version);
+      if (files.isErr()) return undefined;
+      return files.value.find((f) => f.path === 'spec.md')?.content;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** True when the thread resolves to this chat. */
+  function threadInChat(
+    threadId: string | null,
+    chat: { channelName: string; externalThreadId: string },
+  ): boolean {
+    if (threadId === null) return false;
+    try {
+      const found = deps.resolveChat(threadId);
+      return (
+        found !== undefined &&
+        found.channelName === chat.channelName &&
+        found.externalThreadId === chat.externalThreadId
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * The version to diff against, for the approval message and for `/code`: the
+   * latest approved version if it is older, else the newest earlier version whose
+   * files load. A version made in another chat, or whose files fail to load, is
+   * skipped, so no text of another chat can reach this one. `undefined` means
+   * no baseline.
+   */
+  function baselineVersion(
+    scriptId: string,
+    beforeVersion: number,
+    chat: { channelName: string; externalThreadId: string },
+  ): { stored: StoredVersion; approved: boolean } | undefined {
+    const usable = (
+      row: ScriptVersionRow,
+    ): { stored: StoredVersion; approved: boolean } | undefined => {
+      if (!threadInChat(row.thread_id, chat)) return undefined;
+      try {
+        const stored = store.load(row.id);
+        if (stored.isErr()) return undefined;
+        if (store.readFiles(stored.value).isErr()) return undefined;
+        return { stored: stored.value, approved: row.state === 'approved' };
+      } catch {
+        return undefined;
+      }
+    };
+    try {
+      const approved = repo.latestApproved(scriptId);
+      if (approved.isOk() && approved.value && approved.value.version < beforeVersion) {
+        const found = usable(approved.value);
+        if (found) return found;
+      }
+      const all = repo.listVersions(scriptId);
+      if (all.isErr()) return undefined;
+      const earlier = all.value
+        .filter((v) => v.version < beforeVersion)
+        .sort((a, b) => b.version - a.version);
+      for (const row of earlier) {
+        const found = usable(row);
+        if (found) return found;
+      }
+    } catch {
+      return undefined;
+    }
+    return undefined;
+  }
+
   async function requestApprovalImpl(input: {
     personaId: string;
     versionId: string;
@@ -819,7 +905,18 @@ export function createScriptService(deps: ScriptServiceDeps): ScriptService {
 
     const classes = await describeTools(input.personaId, version);
     if (classes.isErr()) return err(classes.error);
-    const summaryOf = (code: string): Result<string, ScriptError> =>
+    const spec = specOf(version);
+    const baseline =
+      spec === undefined ? undefined : baselineVersion(version.scriptId, version.version, chat);
+    const baselineSpec = baseline === undefined ? undefined : specOf(baseline.stored);
+    let channelType: string | undefined;
+    try {
+      channelType = deps.channelTypeOf(chat.channelName);
+    } catch {
+      channelType = undefined;
+    }
+    const maxChars = rulesFor(channelType).maxChars;
+    const summaryOf = (code: string): Result<string[], ScriptError> =>
       buildApprovalSummary({
         name: version.manifest.name,
         version: version.version,
@@ -829,13 +926,22 @@ export function createScriptService(deps: ScriptServiceDeps): ScriptService {
         report,
         code,
         ttlMinutes: config.approvalTtlMinutes,
+        maxChars,
+        ...(spec === undefined ? {} : { spec }),
+        ...(baselineSpec === undefined || baseline === undefined
+          ? {}
+          : {
+              baselineSpec,
+              baselineLabel: { version: baseline.stored.version, approved: baseline.approved },
+            }),
       });
     // A code always has 8 characters, so a probe with 8 characters has the final length.
-    if (summaryOf('0'.repeat(CODE_CHARS)).isErr()) {
+    const probe = summaryOf('0'.repeat(CODE_CHARS));
+    if (probe.isErr()) {
       return err(
         new ScriptError(
           'RESULT_TOO_LARGE',
-          'the dry-run writes do not fit in the approval message',
+          `the approval message cannot be built: ${probe.error.message}`,
         ),
       );
     }
@@ -849,10 +955,16 @@ export function createScriptService(deps: ScriptServiceDeps): ScriptService {
 
     const summary = summaryOf(requested.value.code);
     let sent: Result<void, ScriptError>;
+    let partsSent = 0;
     try {
-      sent = summary.isErr()
-        ? err(summary.error)
-        : await deps.send(chat.channelName, chat.externalThreadId, summary.value);
+      sent = summary.isErr() ? err(summary.error) : ok(undefined);
+      if (summary.isOk()) {
+        for (const message of summary.value) {
+          sent = await deps.send(chat.channelName, chat.externalThreadId, message);
+          if (sent.isErr()) break;
+          partsSent++;
+        }
+      }
     } catch {
       sent = err(new ScriptError('TOOL_FAILED', 'send threw'));
     }
@@ -864,6 +976,18 @@ export function createScriptService(deps: ScriptServiceDeps): ScriptService {
           { versionId: version.versionId },
           'could not roll back a failed approval request',
         );
+      }
+      if (partsSent > 0) {
+        // The chat saw part of a message whose code is dead now. Say so; the result does not matter.
+        try {
+          await deps.send(
+            chat.channelName,
+            chat.externalThreadId,
+            'The approval request failed. Ask the agent to try again.',
+          );
+        } catch {
+          // ignored
+        }
       }
       return err(new ScriptError('TOOL_FAILED', 'the approval message could not be sent'));
     }
@@ -1148,7 +1272,218 @@ export function createScriptService(deps: ScriptServiceDeps): ScriptService {
     return isBlocked ? {} : { reply };
   }
 
-  function handleInboundImpl(event: InboundEvent): { reply?: string } | undefined {
+  /** The text of a `/code` command, or `undefined` when the event is none. */
+  function codeCommandOf(event: InboundEvent): ReturnType<typeof parseCodeCommand> {
+    return typeof event.content === 'string' ? parseCodeCommand(event.content) : undefined;
+  }
+
+  function inChat(event: InboundEvent, threadId: string | null): boolean {
+    return threadInChat(threadId, event);
+  }
+
+  function loadFiles(
+    versionId: string,
+  ): { stored: StoredVersion; files: ScriptFile[] } | undefined {
+    try {
+      const stored = store.load(versionId);
+      if (stored.isErr()) return undefined;
+      const files = store.readFiles(stored.value);
+      return files.isOk() ? { stored: stored.value, files: files.value } : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  function orderedFiles(files: ScriptFile[]): ScriptFile[] {
+    return [...files].sort(
+      (a, b) =>
+        fileRank(a.path) - fileRank(b.path) || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0),
+    );
+  }
+
+  /** The IDs of the versions with an open `version` approval in this chat. */
+  function openVersionIds(event: InboundEvent): Set<string> {
+    const listed = repo.listOpenApprovals(now());
+    if (listed.isErr()) return new Set();
+    return new Set(
+      listed.value
+        .filter(
+          (a) =>
+            a.purpose === 'version' &&
+            a.channel_name === event.channelName &&
+            a.external_thread_id === event.externalThreadId,
+        )
+        .map((a) => a.version_id),
+    );
+  }
+
+  /** The version that `/code` without a name means: the only open version approval of the chat. */
+  function onlyOpenVersion(event: InboundEvent): ScriptVersionRow | undefined {
+    const ids = openVersionIds(event);
+    if (ids.size !== 1) return undefined;
+    const row = repo.getVersion([...ids][0]);
+    return row.isOk() && row.value ? row.value : undefined;
+  }
+
+  /**
+   * The version that `/code <name>` shows. Only versions made in this chat count,
+   * also for the same script name. If exactly one version of the name has an open
+   * approval in this chat, that is the one. Otherwise it is the newest version
+   * whose files load.
+   */
+  function newestInChat(
+    event: InboundEvent,
+    name: string,
+  ): { script: ScriptRow; row: ScriptVersionRow } | undefined {
+    const scripts = repo.findScriptsByName(name);
+    if (scripts.isErr()) return undefined;
+    const open = openVersionIds(event);
+    const openOnes: Array<{ script: ScriptRow; row: ScriptVersionRow }> = [];
+    let best: { script: ScriptRow; row: ScriptVersionRow } | undefined;
+    for (const script of scripts.value) {
+      const versions = repo.listVersions(script.id);
+      if (versions.isErr()) continue;
+      const mine = versions.value
+        .filter((v) => inChat(event, v.thread_id))
+        .sort((a, b) => b.version - a.version);
+      for (const row of mine) {
+        if (open.has(row.id) && loadFiles(row.id) !== undefined) openOnes.push({ script, row });
+      }
+      const row = mine.find((v) => loadFiles(v.id) !== undefined);
+      if (!row) continue;
+      if (!best || row.created_at >= best.row.created_at) {
+        best = { script, row };
+      }
+    }
+    return openOnes.length === 1 ? openOnes[0] : best;
+  }
+
+  const CODE_NO_SCRIPT = 'No script with this name was made in this chat.';
+  const CODE_NAME_NEEDED = 'Name the script: /code <name>';
+  const CODE_TOO_LARGE = 'Too large for the chat: use talonctl script show';
+  /** One message is kept for the footer or the truncation line. */
+  const CODE_MAX_MESSAGES = 12;
+
+  function codeCommand(
+    event: InboundEvent,
+    parsed: { name?: string; full: boolean; invalid?: true },
+  ): { reply?: string; replies?: string[] } {
+    let target: { script: ScriptRow; row: ScriptVersionRow } | undefined;
+    let reply: string | undefined;
+    if (parsed.invalid) {
+      reply = CODE_NO_SCRIPT;
+    } else if (parsed.name === undefined) {
+      const row = onlyOpenVersion(event);
+      const script = row ? repo.getScript(row.script_id) : undefined;
+      if (row && script && script.isOk() && script.value) {
+        target = { script: script.value, row };
+      } else {
+        reply = CODE_NAME_NEEDED;
+      }
+    } else {
+      target = newestInChat(event, parsed.name);
+      if (!target) reply = CODE_NO_SCRIPT;
+    }
+    const loaded = target ? loadFiles(target.row.id) : undefined;
+    if (target && !loaded) reply = CODE_NO_SCRIPT;
+
+    audit({
+      action: 'script.code_view',
+      personaId: target?.script.persona_id ?? '',
+      threadId: target?.row.thread_id ?? '',
+      runId: randomUUID(),
+      details: {
+        // A typed name that did not resolve may be anything, even a code: never record it.
+        script: target?.script.name ?? null,
+        version: target?.row.version ?? null,
+        full: parsed.full,
+        found: target !== undefined && loaded !== undefined,
+      },
+    });
+    if (!target || !loaded) return { reply: reply ?? CODE_NO_SCRIPT };
+
+    const name = target.script.name;
+    let channelType: string | undefined;
+    try {
+      channelType = deps.channelTypeOf(event.channelName);
+    } catch {
+      channelType = undefined;
+    }
+    const rules = rulesFor(channelType);
+    const fence = (header: string, body: string): string => rules.codeBlock(header, body);
+
+    let baseline: { stored: StoredVersion; files: ScriptFile[]; approved: boolean } | undefined;
+    if (!parsed.full) {
+      // A baseline made in another chat is never chosen, so it cannot show, not even as removed lines.
+      const found = baselineVersion(target.row.script_id, target.row.version, event);
+      const files = found === undefined ? undefined : loadFiles(found.stored.versionId);
+      if (found !== undefined && files !== undefined) {
+        baseline = { ...files, approved: found.approved };
+      }
+    }
+    const header =
+      `Script ${name} v${target.row.version} (${target.row.state}), ` +
+      (baseline === undefined
+        ? 'full files.'
+        : `compared with v${baseline.stored.version} (${baseline.approved ? 'approved' : 'not approved'}).`);
+
+    const blocks: string[] = [];
+    let leadIn: string | undefined;
+    if (baseline === undefined) {
+      // Fixtures can hold real tool data: only `full` shows them.
+      for (const f of orderedFiles(loaded.files)) {
+        if (parsed.full || !f.path.startsWith('fixtures/')) blocks.push(`${f.path}\n${f.content}`);
+      }
+    } else {
+      const before = new Map(baseline.files.map((f) => [f.path, f.content]));
+      const after = new Map(loaded.files.map((f) => [f.path, f.content]));
+      const paths = orderedFiles(
+        [...new Set([...before.keys(), ...after.keys()])].map((path) => ({ path, content: '' })),
+      )
+        .map((f) => f.path)
+        .filter((path) => !path.startsWith('fixtures/'));
+      const listing: string[] = [];
+      for (const path of paths) {
+        if (!before.has(path)) listing.push(`new file: ${path}`);
+        if (!after.has(path)) listing.push(`removed file: ${path}`);
+      }
+      if (listing.length > 0) blocks.push(`changes\n${listing.join('\n')}`);
+      for (const path of paths) {
+        const diff = unifiedDiff(path, before.get(path), after.get(path));
+        if (diff !== '') blocks.push(`${path}\n${diff}`);
+      }
+      if (blocks.length === 0) leadIn = `No changes against v${baseline.stored.version}.`;
+    }
+
+    // The header, one message, comes first and counts toward the cap.
+    const chunked = chunkBlocks(blocks, rules.maxChars, CODE_MAX_MESSAGES - 2, fence);
+    const replies: string[] = [header];
+    if (leadIn !== undefined) replies.push(leadIn);
+    replies.push(...chunked.messages.slice(0, CODE_MAX_MESSAGES - 2));
+    if (chunked.truncated) {
+      replies.push(CODE_TOO_LARGE);
+    } else if (!parsed.full) {
+      replies.push(`Full code: /code ${name} full`);
+    }
+    return { replies: replies.slice(0, CODE_MAX_MESSAGES) };
+  }
+
+  function handleInboundImpl(
+    event: InboundEvent,
+  ): { reply?: string; replies?: string[] } | undefined {
+    const code = codeCommandOf(event);
+    if (code !== undefined) {
+      // A `/code` message that holds an open code of this chat is a leak, whatever its case.
+      if (approval.classify(event) === 'leak') {
+        return cancelReply(
+          event,
+          approval.cancelLeaked(event),
+          'leak',
+          'The code was not in a valid command, so I cancelled it. Ask for a new approval.',
+        );
+      }
+      return codeCommand(event, code);
+    }
     switch (approval.classify(event)) {
       case 'command':
         return decideCommand(event);
@@ -1688,13 +2023,13 @@ export function createScriptService(deps: ScriptServiceDeps): ScriptService {
 
     matchesInbound(event): boolean {
       try {
-        return approval.classify(event) !== 'none';
+        return codeCommandOf(event) !== undefined || approval.classify(event) !== 'none';
       } catch {
         return false;
       }
     },
 
-    handleInbound(event): Promise<{ reply?: string } | undefined> {
+    handleInbound(event): Promise<{ reply?: string; replies?: string[] } | undefined> {
       try {
         return Promise.resolve(handleInboundImpl(event));
       } catch (error) {
@@ -1778,7 +2113,11 @@ export function createScriptService(deps: ScriptServiceDeps): ScriptService {
       }
     },
 
-    setPinned(personaId, scriptName, pinned): Result<{ pinned: boolean; pinnedCount: number }, ScriptError> {
+    setPinned(
+      personaId,
+      scriptName,
+      pinned,
+    ): Result<{ pinned: boolean; pinnedCount: number }, ScriptError> {
       try {
         return setPinnedImpl(personaId, scriptName, pinned);
       } catch (error) {

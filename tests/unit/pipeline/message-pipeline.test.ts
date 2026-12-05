@@ -806,3 +806,66 @@ describe('MessagePipeline steering offers', () => {
     expect(result._unsafeUnwrap()).toBe('enqueued');
   });
 });
+
+// ---------------------------------------------------------------------------
+// Early commands with several replies (`/code`)
+// ---------------------------------------------------------------------------
+
+describe('MessagePipeline early command with replies', () => {
+  function makePipeline(handle: ReturnType<typeof vi.fn>, sendReply: ReturnType<typeof vi.fn>) {
+    const mocks = makeMocks();
+    const pipeline = new MessagePipeline(
+      mocks.messageRepo,
+      mocks.threadRepo,
+      mocks.channelRepo,
+      mocks.queueManager,
+      mocks.router,
+      mocks.auditLogger,
+      silentLogger(),
+    );
+    pipeline.setInboundCommandHandler({ matches: () => true, handle }, sendReply);
+    vi.mocked(mocks.channelRepo.findByName).mockReturnValue(ok(makeChannelRow()));
+    return { mocks, pipeline };
+  }
+
+  it('sends reply first, then every reply in order, and enqueues nothing', async () => {
+    const handle = vi.fn().mockResolvedValue({ reply: 'r0', replies: ['a', 'b'] });
+    const sendReply = vi.fn().mockResolvedValue(ok(undefined));
+    const { mocks, pipeline } = makePipeline(handle, sendReply);
+
+    await pipeline.handleInboundEvent(makeEvent({ content: '/code' }));
+
+    expect(sendReply.mock.calls.map((c) => c[2])).toEqual(['r0', 'a', 'b']);
+    expect(mocks.queueManager.enqueue).not.toHaveBeenCalled();
+    expect(mocks.messageRepo.insert).not.toHaveBeenCalled();
+  });
+
+  it('sends only replies when there is no reply', async () => {
+    const handle = vi.fn().mockResolvedValue({ replies: ['a', 'b'] });
+    const sendReply = vi.fn().mockResolvedValue(ok(undefined));
+    const { pipeline } = makePipeline(handle, sendReply);
+    await pipeline.handleInboundEvent(makeEvent({ content: '/code' }));
+    expect(sendReply.mock.calls.map((c) => c[2])).toEqual(['a', 'b']);
+  });
+
+  it('stops at the first failed send', async () => {
+    const handle = vi.fn().mockResolvedValue({ replies: ['a', 'b', 'c'] });
+    const sendReply = vi
+      .fn()
+      .mockResolvedValueOnce(ok(undefined))
+      .mockResolvedValueOnce(err(new ChannelError('x')))
+      .mockResolvedValue(ok(undefined));
+    const { mocks, pipeline } = makePipeline(handle, sendReply);
+    await pipeline.handleInboundEvent(makeEvent({ content: '/code' }));
+    expect(sendReply).toHaveBeenCalledTimes(2);
+    expect(mocks.queueManager.enqueue).not.toHaveBeenCalled();
+  });
+
+  it('stops when a send throws', async () => {
+    const handle = vi.fn().mockResolvedValue({ replies: ['a', 'b'] });
+    const sendReply = vi.fn().mockRejectedValue(new Error('boom'));
+    const { pipeline } = makePipeline(handle, sendReply);
+    await pipeline.handleInboundEvent(makeEvent({ content: '/code' }));
+    expect(sendReply).toHaveBeenCalledTimes(1);
+  });
+});

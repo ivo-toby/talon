@@ -158,7 +158,7 @@ export class MessagePipeline {
     const sendReply = this.sendReply;
     if (handler === null || sendReply === null) return false;
 
-    let handled: { reply?: string } | undefined;
+    let handled: { reply?: string; replies?: string[] } | undefined;
     try {
       handled = await handler.handle(event);
     } catch (cause) {
@@ -172,22 +172,29 @@ export class MessagePipeline {
       return false;
     }
     if (handled === undefined || handled === null) return false;
-    const reply = handled.reply;
-    if (typeof reply !== 'string') return true;
-
-    try {
-      const sent = await sendReply(event.channelName, event.externalThreadId, reply);
-      if (sent.isErr()) {
+    const texts: string[] = [];
+    if (typeof handled.reply === 'string') texts.push(handled.reply);
+    if (Array.isArray(handled.replies)) {
+      for (const text of handled.replies) if (typeof text === 'string') texts.push(text);
+    }
+    // One failed send stops the rest: later parts would arrive without the earlier ones.
+    for (const text of texts) {
+      try {
+        const sent = await sendReply(event.channelName, event.externalThreadId, text);
+        if (sent.isErr()) {
+          this.logger.warn(
+            { channelName: event.channelName },
+            'pipeline: command reply could not be sent',
+          );
+          break;
+        }
+      } catch {
         this.logger.warn(
           { channelName: event.channelName },
           'pipeline: command reply could not be sent',
         );
+        break;
       }
-    } catch {
-      this.logger.warn(
-        { channelName: event.channelName },
-        'pipeline: command reply could not be sent',
-      );
     }
     return true;
   }

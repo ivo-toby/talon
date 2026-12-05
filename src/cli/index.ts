@@ -41,6 +41,7 @@ import { listSchedulesCommand } from './commands/list-schedules.js';
 import {
   DEFAULT_RUN_LIMIT,
   SCRIPT_NAME_PATTERN,
+  scriptDiffCommand,
   scriptListCommand,
   scriptRunsCommand,
   scriptShowCommand,
@@ -1028,6 +1029,17 @@ program
 // Script commands (read-only)
 // ---------------------------------------------------------------------------
 
+/** Parses an optional version number option. Exits with an error when it is not a positive integer. */
+function parseVersionOption(flag: string, value: string | undefined): number | undefined {
+  if (value === undefined) return undefined;
+  const parsed = Number(value);
+  if (!Number.isInteger(parsed) || parsed < 1) {
+    console.error(`${flag} must be a positive integer`);
+    process.exit(1);
+  }
+  return parsed;
+}
+
 const script = program
   .command('script')
   .description('Show stored scripts, their versions and runs (read-only)');
@@ -1068,6 +1080,26 @@ script
         name,
         ...(version !== undefined ? { version } : {}),
         ...(opts.code !== undefined ? { code: opts.code } : {}),
+      });
+    },
+  );
+
+script
+  .command('diff <persona> <name>')
+  .description('Show the added and removed files and the diff between two versions of a script')
+  .option('--from <n>', 'Older version to compare against (default: its baseline)')
+  .option('--to <n>', 'Newer version (default: the newest)')
+  .option('--config <path>', 'Path to talond.yaml', DEFAULT_CONFIG_PATH)
+  .action(
+    async (persona: string, name: string, opts: { from?: string; to?: string; config: string }) => {
+      const from = parseVersionOption('--from', opts.from);
+      const to = parseVersionOption('--to', opts.to);
+      await scriptDiffCommand({
+        configPath: opts.config,
+        persona,
+        name,
+        ...(from !== undefined ? { from } : {}),
+        ...(to !== undefined ? { to } : {}),
       });
     },
   );

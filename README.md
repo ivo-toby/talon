@@ -2686,6 +2686,7 @@ npx talonctl remove-schedule abc123
 | ------- | ----------- |
 | `script list [--persona <name>]` | Each script with its newest version, the approved version and the last run |
 | `script show <persona> <name> [--version <n>] [--code]` | The versions with state and hash. With `--code`, the files of one version |
+| `script diff <persona> <name> [--from <n>] [--to <n>]` | The added and removed files and the diff of each file, fixtures included |
 | `script runs <persona> <name> [--limit <n>]` | The last runs: trigger, mode, result, error code and start time. Default 20 |
 
 ```bash
@@ -3399,12 +3400,24 @@ An agent writes the script with the `script_manage` tool and starts an approved 
 
 ### How a script becomes active
 
-1. Talon stores the script as a version with a SHA-256 hash of its files. A version has three files: `script.ts`, `manifest.json` and `tests.json`.
+1. Talon stores the script as a version with a SHA-256 hash of its files. A version has at least four files (up to 20): `spec.md`, `script.ts`, `manifest.json` and `tests.json`.
 2. Talon runs the unit cases of `tests.json`. No tool runs in this step. Each tool call gets a fixed answer from the test case, and Talon compares the result on the host.
 3. Talon runs the script one time as a dry run on real data. Read tools run. Write tools do not run: Talon records each write and skips it.
-4. Talon sends a message to the chat. The message lists the write tools of the manifest, the use of the model, the channels, the tools that the script read, each write that the script wanted to do, and a one-time code. If the scheduled input is not the same as the dry-run input, the message says so. The message shows the recipient of each channel send in full. In the other writes, the short values come first at each level. Talon changes each run of blank, control and format characters in a text value to one space, and then cuts the value at 120 characters. If Talon cannot show the message in full, Talon sends no message and the version stays `tested`. This happens in these cases: not every write fits, a recipient is longer than 80 characters, holds a space or a control character, or is not text, a write line is longer than 600 characters, a write tool or channel name is longer than 60 characters, or the manifest lists more than 50 write tools or channels.
+4. Talon sends a message to the chat. The message starts with the specification of the script, and then lists the write tools of the manifest, the use of the model, the channels, the tools that the script read, each write that the script wanted to do, and a one-time code. If the scheduled input is not the same as the dry-run input, the message says so. The message shows the recipient of each channel send in full. In the other writes, the short values come first at each level. Talon changes each run of blank, control and format characters in a text value to one space, and then cuts the value at 120 characters. If Talon cannot show the message in full, Talon sends no message and the version stays `tested`. This happens in these cases: not every write fits, a recipient is longer than 80 characters, holds a space or a control character, or is not text, a write line is longer than 600 characters, a write tool or channel name is longer than 60 characters, or the manifest lists more than 50 write tools or channels.
 5. You answer `/approve <code>` or `/reject <code>` in the same chat. The message pipeline handles this answer before a thread or an agent sees it, so a model cannot approve a script.
 6. A schedule that names the script runs the approved version.
+
+### The specification and `/code`
+
+Every version has a `spec.md` file in plain language. It has five headings: What, Where, When, Not and Steps. Dutch headings (Wat, Waar, Wanneer, Wat niet and Stappen) also work. Talon refuses a version without it. It also refuses a `spec.md` that has text before the first heading.
+
+Before it writes code, the agent asks you what the script should do, one question at a time. It shows the specification in the chat and waits for your yes.
+
+The approval message starts with `Agent's description:` and the specification. For a version with a baseline, it shows only the lines that changed. The message names the baseline, for example `Changes since v2 (approved):` and `Unchanged since v2 (approved): What, Where`. The baseline is the last approved version, else the newest earlier version whose files load, else none. A version made in another chat is never the baseline. Without a baseline, the full specification shows. Talon's facts follow: the writes, the model use, the channels and the planned dry-run writes. Talon writes these facts, not the agent. A long message is split into numbered parts that fit the channel.
+
+In the chat, `/code` shows the diff of the version against its baseline, without fixtures. Talon answers every message that starts with `/code` itself. It never reaches the agent. The first message names the script, the version, its state and the baseline, for example `Script mail-intake v3 (awaiting-approval), compared with v2 (approved).` or `Script mail-intake v3 (awaiting-approval), full files.` `/code <name>` picks a script that was made in this chat. If exactly one version of that script awaits approval in the chat, it shows that version. Otherwise it shows the newest version. `/code <name> full` sends every file in full, fixtures included, with no diff. Without a baseline, `/code` sends the full files without fixtures. A bare `/code` works only when the chat has exactly one open approval. Otherwise it asks for a name. `/code` works only in the chat where the script was made. It sends at most 12 messages.
+
+On the host, `talonctl script diff <persona> <name> [--from <n>] [--to <n>]` prints the added and removed files and the diff of each file. It includes fixtures. `talonctl script show <persona> <name> --code` prints `spec.md` too.
 
 Talon keeps a key in the file `script-approval.key` next to the database file. The database holds only a keyed hash of each code, so a reader of the database cannot find a code. If you move the database, move the key file too. If the key file is lost, open approval codes stop working and you ask for approval again.
 

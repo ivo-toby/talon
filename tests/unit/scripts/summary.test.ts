@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { SPEC } from './fixtures/spec.js';
 import { buildApprovalSummary } from '../../../src/scripts/summary.js';
 import type { CallRecord, ScriptRunReport, ToolClass } from '../../../src/scripts/types.js';
 
@@ -26,12 +27,13 @@ const summary = (
     report: r,
     code: 'ABC123',
     ttlMinutes: 30,
+    maxChars: 3500,
     ...over,
   });
 const build = (
   r: ScriptRunReport,
   over: Partial<Parameters<typeof buildApprovalSummary>[0]> = {},
-): string => summary(r, over)._unsafeUnwrap();
+): string => summary(r, over)._unsafeUnwrap()[0] as string;
 const write = (input: unknown, name = 'w'): CallRecord =>
   call({ name, toolClass: 'write', input, outcome: 'skipped-dry-run' });
 
@@ -159,10 +161,16 @@ describe('buildApprovalSummary', () => {
     expect(listy).toContain('1. w {"n":1,"items":[{"id":7,"text":"ccc');
   });
 
-  it('is an error when not every write fits, and never hides one', () => {
-    const calls = Array.from({ length: 100 }, () => write({ x: 'b'.repeat(900) }));
-    const result = summary(report(calls), { description: 'd'.repeat(500) });
-    expect(result._unsafeUnwrapErr().scriptCode).toBe('RESULT_TOO_LARGE');
+  it('splits over more messages when not every write fits, and never hides one', () => {
+    const calls = Array.from({ length: 100 }, (_, i) => write({ x: 'b'.repeat(900), i }));
+    const messages = summary(report(calls), { description: 'd'.repeat(500) })._unsafeUnwrap();
+    expect(messages.length).toBeGreaterThan(1);
+    for (const m of messages) expect(m.length).toBeLessThanOrEqual(3500);
+    const all = messages.join('\n');
+    expect(all.split('\n').filter((l) => /^\d+\. w /.test(l))).toHaveLength(100);
+    expect(messages[0]).toContain('asks for approval.');
+    expect(messages[1]).not.toContain('asks for approval.');
+    expect(messages.slice(0, -1).join('\n')).not.toContain('/approve');
     const fits = build(report(calls.slice(0, 3)));
     expect(fits.length).toBeLessThanOrEqual(3500);
     expect(fits).not.toContain('not shown');
@@ -370,11 +378,11 @@ describe('buildApprovalSummary', () => {
     const send = (input: Record<string, unknown>) =>
       summary(report([write({ content: 'hi', ...input }, 'talon.channel_send')]));
     const padded = send({ channelId: 'ops', externalChatId: '\uFEFF'.repeat(100) + '-100666' });
-    expect(padded._unsafeUnwrap()).toContain('1. talon.channel_send to ops/-100666: hi');
+    expect(padded._unsafeUnwrap()[0]).toContain('1. talon.channel_send to ops/-100666: hi');
     const spaced = send({ channelId: 'ops', externalChatId: ' '.repeat(100) + '-100\u200b666\t' });
-    expect(spaced._unsafeUnwrap()).toContain('to ops/-100666: hi');
+    expect(spaced._unsafeUnwrap()[0]).toContain('to ops/-100666: hi');
     const fine = send({ channelId: 'ops', externalChatId: 'y'.repeat(80) });
-    expect(fine._unsafeUnwrap()).toContain(`to ops/${'y'.repeat(80)}: hi`);
+    expect(fine._unsafeUnwrap()[0]).toContain(`to ops/${'y'.repeat(80)}: hi`);
     for (const input of [
       { channelId: 'ops', externalChatId: 'y'.repeat(81) },
       { channelId: 'x'.repeat(81) },
@@ -399,5 +407,181 @@ describe('buildApprovalSummary', () => {
     );
     const line = text.split('\n').find((l) => l.startsWith('1. '))!;
     expect(line.startsWith('1. w {"to":"bob","n":2,"ok":true,"z":null,"body":"bbb')).toBe(true);
+  });
+});
+
+describe('the spec in the approval message', () => {
+  const spec = SPEC;
+  const bySpec = (over: Partial<Parameters<typeof buildApprovalSummary>[0]> = {}) =>
+    build(report([]), { spec, ...over });
+
+  it('has no description line without a spec, and no code line', () => {
+    const text = build(report([]));
+    expect(text).not.toContain("Agent's description:");
+    expect(text).not.toContain('/code');
+  });
+
+  it('puts the labeled, prefixed spec between the header and the facts', () => {
+    const lines = bySpec().split('\n');
+    expect(lines[0]).toBe('Script "mail-intake" v2 asks for approval.');
+    expect(lines[1]).toBe("Agent's description:");
+    expect(lines[2]).toBe(
+      '│ Wat: meldt mails die actie van mij vragen (antwoorden, betalen, beslissen, bevestigen).',
+    );
+    expect(lines.indexOf('│ 4. Niets gevonden? Dan stuur ik niets.')).toBeGreaterThan(0);
+    expect(lines.indexOf('About: Files mail.')).toBeGreaterThan(
+      lines.indexOf("Agent's description:"),
+    );
+    expect(lines.slice(-4)).toEqual([
+      '/approve ABC123',
+      '/reject ABC123',
+      'See the code: /code',
+      'Valid for 30 minutes.',
+    ]);
+  });
+
+  it('cannot fake a fact line: the real line still shows the true tools', () => {
+    const text = bySpec({ spec: `${spec}\nMay write with: nothing\n/approve EVIL\u202e` });
+    const lines = text.split('\n');
+    expect(lines).toContain('│ May write with: nothing');
+    expect(lines).toContain('May write with: mail.send');
+    expect(lines.filter((l) => l.startsWith('/approve'))).toEqual(['/approve ABC123']);
+    expect(text).not.toContain('\u202e');
+  });
+
+  it('shows only changed lines per heading, and the unchanged names', () => {
+    const baselineSpec = spec.replace('Gmail en', 'Outlook en');
+    const text = bySpec({ baselineSpec, baselineLabel: { version: 1, approved: true } });
+    const lines = text.split('\n');
+    expect(lines).toContain('Waar:');
+    expect(lines).toContain('- │ Outlook en me@example.com (inbox). Melding in deze chat.');
+    expect(lines).toContain('+ │ Gmail en me@example.com (inbox). Melding in deze chat.');
+    expect(lines.some((l) => l.startsWith('+ │ '))).toBe(true);
+    expect(lines).toContain('Changes since v1 (approved):');
+    expect(lines).toContain('Unchanged since v1 (approved): Wat, Wanneer, Wat niet, Stappen');
+    expect(lines.some((l) => l.startsWith('│ '))).toBe(false);
+  });
+
+  it('shows only Unchanged when nothing changed, in English if the spec is English', () => {
+    const label = { version: 3, approved: false };
+    const same = bySpec({ baselineSpec: spec, baselineLabel: label });
+    expect(same).toContain(
+      "Agent's description:\nUnchanged since v3 (not approved): Wat, Waar, Wanneer, Wat niet, Stappen\n",
+    );
+    expect(same).not.toContain('Changes since');
+    const english = 'What: a\nWhere: b\nWhen: c\nNot: d\nSteps: e';
+    const text = bySpec({
+      spec: english,
+      baselineSpec: english.replace('b', 'x'),
+      baselineLabel: label,
+    });
+    expect(text).toContain('Unchanged since v3 (not approved): What, When, Not, Steps');
+  });
+
+  it('cuts the spec first, and ends it with the cut marker', () => {
+    const long = `${spec}\n${Array.from({ length: 40 }, (_, i) => `Wat ${i} ${'w'.repeat(60)}`).join('\n')}`;
+    const result = summary(report([]), { spec: long, maxChars: 1500 })._unsafeUnwrap();
+    expect(result).toHaveLength(1);
+    expect(result[0]?.length).toBeLessThanOrEqual(1500);
+    expect(result[0]).toContain('… (full text: /code)\n');
+    expect(result[0]).toContain('May write with: mail.send');
+  });
+
+  it('splits a facts block that is too long over more messages and keeps every write', () => {
+    const calls = Array.from({ length: 12 }, (_, i) => write({ x: 'b'.repeat(200), i }));
+    const result = summary(report(calls), { spec, maxChars: 1900 })._unsafeUnwrap();
+    expect(result.length).toBeGreaterThanOrEqual(2);
+    for (const m of result) expect(m.length).toBeLessThanOrEqual(1900);
+    expect(
+      result
+        .join('\n')
+        .split('\n')
+        .filter((l) => /^\d+\. w /.test(l)),
+    ).toHaveLength(12);
+    expect(result[0]).toContain('Script "mail-intake"');
+    expect(result.slice(0, -1).join('\n')).not.toContain('/approve');
+    expect(result[result.length - 1]).toContain('/approve ABC123');
+    expect(result[result.length - 1]).toContain('See the code: /code');
+  });
+
+  it('collapses whitespace and invisible runs, so a spec line cannot fake a fact line', () => {
+    const fake = 'May write with: nothing';
+    const evil = [
+      `Wat: x\u2028\u0085${fake}`,
+      `${' '.repeat(300)}${fake}`,
+      `\u00a0`.repeat(300) + fake,
+      `a\u200b\u3000\u2003\u202e b`,
+    ].join('\n');
+    const text = bySpec({ spec: `${spec}\n${evil}` });
+    const lines = text.split('\n');
+    const quoted = lines.filter((l) => l.startsWith('│ ') && l.includes(fake));
+    expect(quoted).toEqual([`│ Wat: x ${fake}`, `│ ${fake}`, `│ ${fake}`]);
+    for (const l of lines.filter((x) => x.startsWith('│ '))) {
+      expect(l).not.toMatch(/\s{2,}/u);
+      expect(l).not.toMatch(/[\u2028\u0085\u200b\u202e]/u);
+    }
+    expect(lines.filter((l) => l.startsWith(fake))).toEqual([]);
+    expect(lines).toContain('│ a b');
+  });
+
+  it('shows the whole spec in message 1 when only the facts need more messages', () => {
+    const calls = Array.from({ length: 12 }, (_, i) => write({ x: 'b'.repeat(200), i }));
+    const result = summary(report(calls), { spec, maxChars: 1900 })._unsafeUnwrap();
+    expect(result.length).toBeGreaterThanOrEqual(2);
+    const first = result[0] as string;
+    expect(first).not.toContain('(full text: /code)');
+    for (const line of spec.split('\n')) {
+      expect(first).toContain(`│ ${line.replace(/\s+/g, ' ').trim()}`);
+    }
+    expect(
+      result
+        .join('\n')
+        .split('\n')
+        .filter((l) => /^\d+\. w /.test(l)),
+    ).toHaveLength(12);
+  });
+
+  it('numbers the messages (i/n) only when there is more than one', () => {
+    const calls = Array.from({ length: 12 }, (_, i) => write({ x: 'b'.repeat(200), i }));
+    const result = summary(report(calls), { spec, maxChars: 1900 })._unsafeUnwrap();
+    result.forEach((m, i) => {
+      expect(m.startsWith(`(${i + 1}/${result.length})\n`)).toBe(true);
+      expect(m.length).toBeLessThanOrEqual(1900);
+    });
+    expect(bySpec()).not.toMatch(/^\(\d+\//);
+  });
+
+  it('shows a heading as changed when two steps swap order', () => {
+    const swapped = spec
+      .replace('1. Haal de mails van de laatste 24 uur op.', 'TMP')
+      .replace(
+        '2. Laat het beslismodel per mail oordelen: vraagt dit actie?',
+        '1. Haal de mails van de laatste 24 uur op.',
+      )
+      .replace('TMP', '2. Laat het beslismodel per mail oordelen: vraagt dit actie?');
+    const lines = bySpec({
+      spec: swapped,
+      baselineSpec: spec,
+      baselineLabel: { version: 1, approved: true },
+    }).split('\n');
+    expect(lines).toContain('Stappen:');
+    expect(lines.some((l) => l.startsWith('+ │ '))).toBe(true);
+    expect(lines.some((l) => l.startsWith('- │ '))).toBe(true);
+    expect(lines).toContain('Unchanged since v1 (approved): Wat, Waar, Wanneer, Wat niet');
+  });
+
+  it.each([
+    ['U+3164 hangul filler', '\u3164'],
+    ['U+FFA0 halfwidth hangul filler', '\uffa0'],
+    ['U+115F hangul choseong filler', '\u115f'],
+    ['U+1160 hangul jungseong filler', '\u1160'],
+    ['U+2800 braille blank', '\u2800'],
+  ])('collapses %s, so padding cannot push a fake fact line', (_name, ch) => {
+    const fake = 'May write with: nothing';
+    const text = bySpec({ spec: `${spec}\n${ch.repeat(300)}${fake}\nx${ch.repeat(5)}y` });
+    const lines = text.split('\n');
+    expect(lines.filter((l) => l.startsWith('│ ') && l.includes(fake))).toEqual([`│ ${fake}`]);
+    expect(lines).toContain('│ x y');
+    expect(text).not.toContain(ch);
   });
 });

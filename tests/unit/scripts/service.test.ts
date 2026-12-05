@@ -18,6 +18,7 @@ import type { ScriptFile } from '../../../src/scripts/store.js';
 import { ScriptError } from '../../../src/scripts/types.js';
 import type { RunProvider, ToolClass } from '../../../src/scripts/types.js';
 import { createTestDb } from '../core/database/repositories/helpers.js';
+import { SPEC } from './fixtures/spec.js';
 
 const TEST_APPROVAL_KEY = Buffer.alloc(32, 7);
 
@@ -62,6 +63,7 @@ function files(
     inputSchema?: object;
     liveInput?: unknown;
     network?: boolean;
+    spec?: string;
   } = {},
 ): ScriptFile[] {
   return [
@@ -79,6 +81,7 @@ function files(
         ...(opts.network !== undefined ? { network: opts.network } : {}),
       }),
     },
+    { path: 'spec.md', content: opts.spec ?? SPEC },
     {
       path: 'tests.json',
       content: JSON.stringify({
@@ -205,6 +208,7 @@ function setup(over: Partial<ScriptServiceDeps> = {}) {
     createProvider,
     send,
     resolveChat,
+    channelTypeOf: () => 'telegram',
     audit: (e) => audits.push(e),
     capabilities: () => ({ allow: ['script.run:*'], requireApproval: [] }),
     applyScheduleChange,
@@ -483,6 +487,175 @@ describe('test outcomes', () => {
   });
 });
 
+describe('approval message with a spec', () => {
+  const SPEC_V2 = SPEC.replace('elke ochtend om 8:00', 'elke ochtend om 9:00');
+  const bigDryRun = (backend: InMemoryContainerBackend): void => {
+    const big = Object.fromEntries(['a', 'b', 'c', 'd', 'e'].map((k) => [k, 'x'.repeat(100)]));
+    let phase = 0;
+    backend.setExecStreamHandler((c) => {
+      const unit = phase++ === 0;
+      let next = 0;
+      c.onStdin(() => {
+        if (unit && next < SCRIPT_CALLS.length) {
+          c.emitStdout(line({ t: 'call', id: ++next, ...SCRIPT_CALLS[next - 1] }));
+        } else if (!unit && next < 10) {
+          c.emitStdout(line({ t: 'call', id: ++next, name: 'mail.send', input: big }));
+        } else {
+          c.emitStdout(line({ t: 'done', ok: true, result: { sent: 1 } }));
+        }
+      });
+      return new Promise(() => {});
+    });
+  };
+
+  it('shows only the changed spec lines against the approved version', async () => {
+    const s = setup();
+    await s.toApproved();
+    s.sent.length = 0;
+    await s.toAwaiting(files({ extra: 'v2', spec: SPEC_V2 }));
+    const body = s.sent.map((m) => m.body).join('\n');
+    expect(body).toContain("Agent's description:");
+    expect(body).toContain('+ │ elke ochtend om 9:00');
+    expect(body).toContain('- │ elke ochtend om 8:00');
+    expect(body).toContain('Changes since v1 (approved):');
+    expect(body).toContain('Unchanged since v1 (approved):');
+    expect(body).not.toContain('Haal de mails van de laatste 24 uur op');
+  });
+
+  it('shows the whole spec when there is no earlier version', async () => {
+    const s = setup();
+    await s.toAwaiting();
+    const body = s.sent.map((m) => m.body).join('\n');
+    expect(body).toContain('│ 1. Haal de mails van de laatste 24 uur op');
+    expect(body).not.toContain('Unchanged:');
+  });
+
+  it('uses the approved version as baseline when the version between has no files', async () => {
+    const s = setup();
+    await s.toApproved();
+    const v2 = s.service
+      .save({ personaId: 'p1', threadId: 'th1', files: files({ extra: 'v2' }) })
+      ._unsafeUnwrap();
+    s.db.prepare(`UPDATE script_versions SET state = 'retired' WHERE id = ?`).run(v2.versionId);
+    rmSync(s.store.load(v2.versionId)._unsafeUnwrap().dir, { recursive: true, force: true });
+    s.sent.length = 0;
+    await s.toAwaiting(files({ extra: 'v3', spec: SPEC_V2 }));
+    const body = s.sent.map((m) => m.body).join('\n');
+    expect(body).toContain('+ │ elke ochtend om 9:00');
+    expect(body).toContain('Unchanged since v1 (approved):');
+  });
+
+  it('names a baseline that was never approved', async () => {
+    const s = setup();
+    s.service
+      .save({ personaId: 'p1', threadId: 'th1', files: files({ extra: 'v1' }) })
+      ._unsafeUnwrap();
+    await s.toAwaiting(files({ extra: 'v2', spec: SPEC_V2 }));
+    const body = s.sent.map((m) => m.body).join('\n');
+    expect(body).toContain('Changes since v1 (not approved):');
+    expect(body).toContain('Unchanged since v1 (not approved):');
+  });
+
+  it('has only the Unchanged line when the spec did not change', async () => {
+    const s = setup();
+    await s.toApproved();
+    s.sent.length = 0;
+    await s.toAwaiting(files({ extra: 'v2' }));
+    const body = s.sent.map((m) => m.body).join('\n');
+    expect(body).toContain('Unchanged since v1 (approved): Wat, Waar, Wanneer, Wat niet, Stappen');
+    expect(body).not.toContain('Changes since');
+  });
+
+  it('ignores a baseline made in another chat, approved or not', async () => {
+    const s = setup();
+    const other = s.service
+      .save({ personaId: 'p1', threadId: 'th2', files: files({ extra: 'v1', spec: SPEC_V2 }) })
+      ._unsafeUnwrap();
+    s.db.prepare(`UPDATE script_versions SET state = 'approved' WHERE id = ?`).run(other.versionId);
+    await s.toAwaiting(files({ extra: 'v2' }));
+    const body = s.sent.map((m) => m.body).join('\n');
+    expect(body).toContain('│ 1. Haal de mails van de laatste 24 uur op');
+    expect(body).toContain('│ Wanneer: elke ochtend om 8:00');
+    expect(body).not.toContain('Unchanged');
+    expect(body).not.toContain('Changes since');
+    expect(body).not.toContain('- │');
+    expect(body).not.toContain('9:00');
+  });
+
+  it('takes the older baseline of this chat when the newer one is from another chat', async () => {
+    const s = setup();
+    await s.toApproved();
+    s.service
+      .save({ personaId: 'p1', threadId: 'th2', files: files({ extra: 'v2', spec: SPEC_V2 }) })
+      ._unsafeUnwrap();
+    s.sent.length = 0;
+    await s.toAwaiting(files({ extra: 'v3' }));
+    const body = s.sent.map((m) => m.body).join('\n');
+    expect(body).toContain('Unchanged since v1 (approved):');
+    expect(body).not.toContain('9:00');
+  });
+
+  it('diffs against the approved version, not against a draft in between', async () => {
+    const s = setup();
+    await s.toApproved();
+    const SPEC_DRAFT = SPEC.replace('elke ochtend om 8:00', 'elke ochtend om 7:00');
+    s.service
+      .save({ personaId: 'p1', threadId: 'th1', files: files({ extra: 'v2', spec: SPEC_DRAFT }) })
+      ._unsafeUnwrap();
+    s.sent.length = 0;
+    await s.toAwaiting(files({ extra: 'v3', spec: SPEC_V2 }));
+    const body = s.sent.map((m) => m.body).join('\n');
+    expect(body).toContain('- │ elke ochtend om 8:00');
+    expect(body).toContain('+ │ elke ochtend om 9:00');
+    expect(body).not.toContain('7:00');
+  });
+
+  it('skips an earlier version without files when nothing is approved', async () => {
+    const s = setup();
+    s.service.save({ personaId: 'p1', threadId: 'th1', files: files() })._unsafeUnwrap();
+    const v2 = s.service
+      .save({ personaId: 'p1', threadId: 'th1', files: files({ extra: 'v2' }) })
+      ._unsafeUnwrap();
+    rmSync(s.store.load(v2.versionId)._unsafeUnwrap().dir, { recursive: true, force: true });
+    await s.toAwaiting(files({ extra: 'v3', spec: SPEC_V2 }));
+    const body = s.sent.map((m) => m.body).join('\n');
+    expect(body).toContain('+ │ elke ochtend om 9:00');
+  });
+
+  it('splits a large approval into messages of at most 1,900 characters on discord', async () => {
+    const s = setup({ channelTypeOf: () => 'discord' });
+    bigDryRun(s.backend);
+    const v = s.service.save({ personaId: 'p1', threadId: 'th1', files: files() })._unsafeUnwrap();
+    await s.service.test({ personaId: 'p1', versionId: v.versionId });
+    const r = await s.service.requestApproval({ personaId: 'p1', versionId: v.versionId });
+    expect(r.isOk()).toBe(true);
+    expect(s.send.mock.calls.length).toBeGreaterThan(1);
+    for (const m of s.sent) expect(m.body.length).toBeLessThanOrEqual(1900);
+  });
+
+  it('sends a short failure notice after a part was sent and a later send failed', async () => {
+    const bodies: string[] = [];
+    const s = setup({
+      channelTypeOf: () => 'discord',
+      send: (_c, _t, b) => {
+        bodies.push(b);
+        return Promise.resolve(
+          bodies.length === 2 ? err(new ScriptError('TOOL_FAILED', 'x')) : ok(undefined),
+        );
+      },
+    });
+    bigDryRun(s.backend);
+    const v = s.service.save({ personaId: 'p1', threadId: 'th1', files: files() })._unsafeUnwrap();
+    await s.service.test({ personaId: 'p1', versionId: v.versionId });
+    const r = await s.service.requestApproval({ personaId: 'p1', versionId: v.versionId });
+    expect(r.isErr()).toBe(true);
+    expect(s.stateOf(v.versionId)).toBe('tested');
+    expect(bodies.slice(0, 2).join('\n')).not.toContain('/approve');
+    expect(bodies.at(-1)).toBe('The approval request failed. Ask the agent to try again.');
+    expect(bodies).toHaveLength(3);
+  });
+});
+
 describe('approval', () => {
   it('rolls back to tested when send fails, and the code dies', async () => {
     let body = '';
@@ -521,9 +694,9 @@ describe('approval', () => {
     expect(s.providers.at(-1)!.close).toHaveBeenCalledTimes(1);
   });
 
-  it('refuses a dry run whose writes do not fit, keeps tested and sends nothing', async () => {
+  it('sends a dry run whose writes do not fit in one message as several messages, in order', async () => {
     const s = setup();
-    // Each line fits (about 550 characters), but ten of them do not fit in one message.
+    // Each line fits (about 550 characters), but ten of them do not fit in one message of 3500.
     const big = Object.fromEntries(['a', 'b', 'c', 'd', 'e'].map((k) => [k, 'x'.repeat(100)]));
     let phase = 0;
     s.backend.setExecStreamHandler((c) => {
@@ -548,11 +721,17 @@ describe('approval', () => {
       personaId: 'p1',
       versionId: v.versionId,
     });
-    expect(r._unsafeUnwrapErr().scriptCode).toBe('RESULT_TOO_LARGE');
-    expect(r._unsafeUnwrapErr().message).toContain('do not fit in the approval message');
-    expect(s.stateOf(v.versionId)).toBe('tested');
-    expect(s.sent).toHaveLength(0);
-    expect(s.db.prepare(`SELECT COUNT(*) AS n FROM script_approvals`).get()).toEqual({ n: 0 });
+    expect(r.isOk()).toBe(true);
+    expect(s.sent.length).toBeGreaterThan(1);
+    expect(s.sent.filter((m) => m.body.includes('/approve ')).map((m) => m.body)).toHaveLength(1);
+    expect(s.sent[s.sent.length - 1]!.body).toContain('/approve ');
+    expect(
+      s.sent
+        .map((m) => m.body)
+        .join('\n')
+        .match(/mail\.send/g)?.length,
+    ).toBeGreaterThanOrEqual(10);
+    expect(s.stateOf(v.versionId)).toBe('awaiting-approval');
   });
 
   it('cancels a valid code sent as a command in a chat with no open approval', async () => {
@@ -1788,9 +1967,12 @@ describe('search and pins', () => {
     expect(all).toEqual([
       { name: 'mail-intake', description: 'Reads mail and sends a reply.', pinned: false },
     ]);
-    expect(s.service.search('p1', 'reply')._unsafeUnwrap().map((x) => x.name)).toEqual([
-      'mail-intake',
-    ]);
+    expect(
+      s.service
+        .search('p1', 'reply')
+        ._unsafeUnwrap()
+        .map((x) => x.name),
+    ).toEqual(['mail-intake']);
     expect(s.service.search('p1', 'agenda')._unsafeUnwrap()).toEqual([]);
     expect(s.service.search('p2')._unsafeUnwrap()).toEqual([]);
   });
@@ -1831,7 +2013,9 @@ describe('search and pins', () => {
     for (let i = 0; i < 10; i++) {
       const name = `other-${i}`;
       s.db
-        .prepare(`INSERT INTO scripts (id, persona_id, name, created_at, pinned_at) VALUES (?, 'p1', ?, 0, 1)`)
+        .prepare(
+          `INSERT INTO scripts (id, persona_id, name, created_at, pinned_at) VALUES (?, 'p1', ?, 0, 1)`,
+        )
         .run(`sid-${i}`, name);
       s.db
         .prepare(

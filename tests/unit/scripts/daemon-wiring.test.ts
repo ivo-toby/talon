@@ -12,6 +12,7 @@ import {
   createChannelSender,
   createCapabilityResolver,
   createCapabilityResolver,
+  createChannelTypeResolver,
   createChatResolver,
   reapScriptContainers,
 } from '../../../src/scripts/daemon-wiring.js';
@@ -50,6 +51,22 @@ describe('createChannelSender', () => {
     const error = (await throwing('tg', 'c', 'x'))._unsafeUnwrapErr();
     expect(error.scriptCode).toBe('TOOL_FAILED');
     expect(error.message).not.toContain('secret detail');
+  });
+});
+
+describe('createChannelTypeResolver', () => {
+  it('returns the connector type by name, undefined when unknown, and never throws', () => {
+    const resolve = createChannelTypeResolver({
+      get: (name: string) => (name === 'wa' ? ({ type: 'whatsappBaileys' } as never) : undefined),
+    });
+    expect(resolve('wa')).toBe('whatsappBaileys');
+    expect(resolve('nope')).toBeUndefined();
+    const boom = createChannelTypeResolver({
+      get: () => {
+        throw new Error('x');
+      },
+    });
+    expect(boom('wa')).toBeUndefined();
   });
 });
 

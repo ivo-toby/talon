@@ -87,10 +87,10 @@ export interface EarlyCommandHandler {
   matches(event: InboundEvent): boolean;
   /**
    * Called only after matches() returned true. An object means the event is
-   * consumed: the pipeline sends `reply` if present and stops. `undefined`
+   * consumed: the pipeline sends `reply` if present, then each of `replies` in order, and stops. `undefined`
    * means not handled: the event continues as a normal message. Never throws.
    */
-  handle(event: InboundEvent): Promise<{ reply?: string } | undefined>;
+  handle(event: InboundEvent): Promise<{ reply?: string; replies?: string[] } | undefined>;
 }
 
 /**
