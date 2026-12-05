@@ -6188,6 +6188,54 @@ describe('AgentRunner image-aware context (ADR-0002)', () => {
     });
   });
 
+  it('replays observations up to the reflection threshold with observational memory', async () => {
+    ctx.providerRegistry = new ProviderRegistry(
+      {
+        'claude-code': makeAgentRunnerProviderConfig({
+          contextManagement: makeContextManagement({
+            summarizer: 'session-observer',
+            reflectionThresholdChars: 45_000,
+          }),
+        }) as any,
+      },
+      { 'claude-code': (config) => new ClaudeCodeProvider(config) },
+    ) as any;
+
+    await new AgentRunner(ctx).run(makeQueueItem({ messageId: 'msg-001' }));
+
+    expect(ctx.contextAssembler.assemble).toHaveBeenCalledWith('thread-001', 200, {
+      excludeMessageId: 'msg-001',
+      observationReplayBudgetChars: 45_000,
+    });
+  });
+
+  it('warns once when the fixed system prompt uses more than half of the rotation point', async () => {
+    ctx.providerRegistry = new ProviderRegistry(
+      {
+        // Rotation point: 1,000 × 0.4 = 400 tokens; the test persona prompt
+        // plus channel context is far above 200 tokens.
+        'claude-code': makeAgentRunnerProviderConfig({ contextWindowTokens: 1_000 }) as any,
+      },
+      { 'claude-code': (config) => new ClaudeCodeProvider(config) },
+    ) as any;
+    (ctx.personaLoader.getByName as any).mockReturnValue(
+      ok({
+        config: { name: 'main', model: 'claude-sonnet-4-20250514', skills: [], capabilities: { allow: [] } },
+        systemPromptContent: 'p'.repeat(2_000),
+        resolvedCapabilities: { allow: [], requireApproval: [] },
+      }),
+    );
+    const runner = new AgentRunner(ctx);
+
+    await runner.run(makeQueueItem({ messageId: 'msg-001' }));
+    await runner.run(makeQueueItem({ messageId: 'msg-002' }));
+
+    const warnings = (ctx.logger.warn as any).mock.calls.filter(
+      (call: unknown[]) => typeof call[1] === 'string' && call[1].includes('fixed system prompt'),
+    );
+    expect(warnings).toHaveLength(1);
+  });
+
   it('keeps the recentMessageCount window when rotation is disabled', async () => {
     ctx.providerRegistry = new ProviderRegistry(
       {

@@ -8,6 +8,7 @@
  * The daemon orchestrator calls start methods after receiving the context.
  */
 
+import { checkContextBudget, observerTranscriptMaxChars } from '../core/config/context-budget.js';
 import { join, resolve } from 'node:path';
 import { createRequire } from 'node:module';
 import { ok, err, type Result } from 'neverthrow';
@@ -170,6 +171,9 @@ export async function bootstrap(
   }
 
   logger.info({ logLevel: config.logLevel }, 'bootstrap: config loaded');
+  for (const warning of checkContextBudget(config).warnings) {
+    logger.warn({ path: warning.path.join('.') }, `bootstrap: context budget: ${warning.message}`);
+  }
 
   // OAuth token store for HTTP MCP servers. Created early so it can be
   // handed to both the foreground agent-runner path (via DaemonContext)
@@ -702,6 +706,8 @@ export async function bootstrap(
           name: string,
         ): import('./context-roller.js').SummarizerRunFn | null =>
           boundSummarizers.get(name) ?? null,
+        transcriptMaxCharsFor: (observerName: string): number =>
+          observerTranscriptMaxChars(config.subagents, observerName),
         logger,
       });
 

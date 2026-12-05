@@ -38,6 +38,11 @@ import {
 import { getProviderAffinityResetAt } from '../threads/thread-metadata.js';
 import { resolveThreadRecipient } from './schedule-thread-utils.js';
 import { buildTimeContext } from '../core/time-context.js';
+import {
+  CHARS_PER_TOKEN,
+  OBSERVER_SUBAGENT,
+  observationReplayBudgetChars,
+} from '../core/config/context-budget.js';
 import { formatToolCall } from './tool-name-formatter.js';
 import { RunDelivery } from './run-delivery.js';
 import type {
@@ -101,6 +106,8 @@ export interface AgentRunnerOptions {
  */
 export class AgentRunner {
   private readonly ctx: DaemonContext;
+  /** Persona/provider pairs already warned about a large fixed prompt. */
+  private readonly fixedPromptWarnings = new Set<string>();
   private readonly queryTimeoutMs: number;
   private readonly voiceOutputSink?: VoiceOutputSink;
   private readonly voiceExecutionGate?: VoiceExecutionGate;
@@ -130,6 +137,32 @@ export class AgentRunner {
    * never predicted from a hardcoded capability string. Personas without the
    * capability receive neutral omission notices everywhere.
    */
+  /**
+   * Warn once per persona and provider when the fixed system prompt alone uses
+   * more than half of the rotation point: each rotation then frees little
+   * room. Estimated from the system prompt text; tool definitions that the
+   * provider adds are not counted, so the real share is higher.
+   */
+  private warnOnLargeFixedPrompt(
+    systemPrompt: string,
+    personaName: string,
+    providerName: string,
+    contextWindowTokens: number | undefined,
+    thresholdRatio: number | undefined,
+  ): void {
+    if (contextWindowTokens === undefined || thresholdRatio === undefined) return;
+    const key = `${personaName}\u0000${providerName}`;
+    if (this.fixedPromptWarnings.has(key)) return;
+    const rotationTokens = contextWindowTokens * thresholdRatio;
+    const fixedTokens = Math.round(systemPrompt.length / CHARS_PER_TOKEN);
+    if (fixedTokens <= rotationTokens / 2) return;
+    this.fixedPromptWarnings.add(key);
+    this.ctx.logger.warn(
+      { persona: personaName, provider: providerName, fixedTokens, rotationTokens },
+      'agent-runner: the fixed system prompt uses more than half of the rotation point; rotations free little room',
+    );
+  }
+
   private imageLookupExposure(allowedMcpTools: readonly string[]): boolean {
     const entry = HOST_TOOL_REGISTRY.find((toolEntry) => toolEntry.internalName === 'image.lookup');
     return entry !== undefined && allowedMcpTools.includes(entry.mcpName);
@@ -901,6 +934,13 @@ export class AgentRunner {
                         excludeMessageId: item.messageId,
                         ...(isVoiceTask ? { excludeVoiceSessionId: voiceRequest.sessionId } : {}),
                         ...(images ? { images } : {}),
+                        ...(enabledContextManagement?.summarizer === OBSERVER_SUBAGENT
+                          ? {
+                              observationReplayBudgetChars: observationReplayBudgetChars(
+                                enabledContextManagement.reflectionThresholdChars,
+                              ),
+                            }
+                          : {}),
                       },
                     );
                     retrieverObservation.update({
@@ -1044,6 +1084,13 @@ export class AgentRunner {
                     .join('\n\n');
 
               const systemPrompt = systemPromptParts.filter(Boolean).join('\n\n');
+              this.warnOnLargeFixedPrompt(
+                systemPrompt,
+                personaName,
+                providerEntry.name,
+                providerEntry.config.contextWindowTokens,
+                enabledContextManagement?.thresholdRatio,
+              );
 
               return await observeRun(
                 {

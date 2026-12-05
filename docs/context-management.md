@@ -129,6 +129,55 @@ The effective threshold is:
 selected_metric / contextWindowTokens >= thresholdRatio
 ```
 
+## Context budget
+
+With `enabled: true`, rotation bounds the replayed history. Talon derives the
+other compression values from the context windows, so they fit together.
+
+You set four values:
+
+1. `contextWindowTokens` on the agent-runner provider.
+2. `thresholdRatio`: rotation runs at `contextWindowTokens × thresholdRatio`.
+3. `contextWindowTokens` on each `session-observer` and `session-reflector`
+   model under `subagents` (optional).
+4. `reflectionThresholdChars`: the observation-log size at which the reflector
+   runs.
+
+Talon derives these values. It counts 3 chars per token.
+
+- Observer transcript cap: the smallest observer window × 3 × 0.75 chars. If no
+  observer model declares a window, the cap is 100,000 chars.
+- Observation replay budget: `reflectionThresholdChars`, at least 20,000 chars.
+  The prompt holds the whole observation log until the reflector consolidates it.
+
+The observer reads the oldest messages since the last rotation first. If they do
+not all fit, the rotation boundary moves to the last message that fits. The rest
+stays in the replayed history and goes into the next rotation. The reflector
+output replaces the observations only if it starts with `Date:` and the model
+did not stop at its token limit.
+
+At startup Talon checks the values:
+
+| Check | Result |
+| --- | --- |
+| `reflectionThresholdChars` is larger than the reflector input budget | configuration error |
+| `thresholdRatio` is above 0.85 | warning |
+| The rotation point is more than 4× the observer input budget | warning |
+| No observer or reflector model declares `contextWindowTokens` | warning |
+
+After a run, Talon warns once per persona and provider if the system prompt
+alone uses more than half of the rotation point. Tool definitions are not
+counted in this estimate.
+
+Rules for each choice:
+
+- Set `contextWindowTokens` to what the model handles well, not to the vendor
+  maximum. A 1M-token model can use 256,000 here.
+- A higher `thresholdRatio` gives fewer rotations and better prompt caching, but
+  longer and slower turns.
+- A lower `reflectionThresholdChars` gives a smaller memory block, but each
+  consolidation loses more detail.
+
 ## Summarizer
 
 The default summarizer is `session-summarizer`. Its manifest now uses

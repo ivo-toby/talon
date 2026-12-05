@@ -1428,6 +1428,7 @@ subagents:
 | `provider`        | Provider slot: `anthropic`, `openai`, `google`, `ollama`, `claude-code`, or `codex-sandbox` (required)                    |
 | `name`            | Model name as the provider expects it (required)                                                                         |
 | `maxTokens`       | Max output tokens; falls back to the manifest value. Advisory for subscription-backed adapters                          |
+| `contextWindowTokens` | Context window of this model. On `session-observer` and `session-reflector` models it sets the observer transcript cap and the reflector input check (see [Context budget](docs/context-management.md#context-budget)) |
 | `timeoutMs`       | Per-model wall-clock timeout. On expiry the runner aborts the in-flight AI SDK call and fails over to the next model     |
 | `providerOptions` | Free-form record forwarded to the AI SDK call. Use this for vendor-specific knobs (see `providerOptions` below)         |
 
@@ -1839,6 +1840,8 @@ contextManagement:
   recentMessageCount: 10
   summarizer: session-observer # enables observational memory
   reflectionThresholdChars: 40000 # observation-log size that triggers session-reflector (default 40000)
+  # Rotation bounds the replayed history. Talon derives the observer transcript cap and the
+  # observation replay budget from these values: see docs/context-management.md#context-budget
 
 # 2. Add the observer and reflector to the persona's subagents list
 personas:

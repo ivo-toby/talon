@@ -182,6 +182,11 @@ export interface ContextRollerDeps {
   logger: pino.Logger;
   /** Optional fallback context ratio threshold. */
   thresholdRatio?: number;
+  /**
+   * Observer transcript cap in chars for the named observer sub-agent,
+   * derived from its model's context window. Defaults to MAX_TRANSCRIPT_CHARS.
+   */
+  transcriptMaxCharsFor?: (observerName: string) => number;
 }
 
 // ---------------------------------------------------------------------------
@@ -475,17 +480,40 @@ export class ContextRoller {
       return noRotation;
     }
 
-    const messages = messagesResult.value;
-    if (messages.length === 0) {
+    const allMessages = messagesResult.value;
+    if (allMessages.length === 0) {
       logger.warn({ threadId }, 'context-roller-om: no messages found, skipping rotation');
       return noRotation;
+    }
+
+    // Image section first — see the budget note in checkAndRotate above.
+    const imageSection = await this.imageContextSection(threadId, imageContext);
+    const transcriptMaxChars = Math.max(
+      1,
+      (this.deps.transcriptMaxCharsFor?.(observerName) ?? MAX_TRANSCRIPT_CHARS) - imageSection.length,
+    );
+
+    // Observe the OLDEST messages that fit and move the boundary to the last
+    // one included. Messages that do not fit stay after the boundary, so they
+    // remain in the replayed history and go into the next rotation. Filling
+    // newest-first while moving the boundary to the newest message would
+    // drop the oldest messages from both the observations and the prompt.
+    const messages = this.selectOldestFittingMessages(allMessages, transcriptMaxChars);
+    if (messages.length < allMessages.length) {
+      logger.warn(
+        {
+          threadId,
+          observedMessages: messages.length,
+          pendingMessages: allMessages.length - messages.length,
+          transcriptMaxChars,
+        },
+        'context-roller-om: messages since the last rotation exceed the observer budget; the rest waits for the next rotation',
+      );
     }
 
     // Snapshot boundary — see comment in checkAndRotate above.
     const rotatedThroughTs = messages[messages.length - 1].created_at;
 
-    // Image section first — see the budget note in checkAndRotate above.
-    const imageSection = await this.imageContextSection(threadId, imageContext);
     const transcript =
       this.buildObservationTranscriptWithDiagnostics(
         threadId,
@@ -494,7 +522,7 @@ export class ContextRoller {
         channelId,
         resolvedDiagnostics,
         logger,
-        Math.max(1, MAX_TRANSCRIPT_CHARS - imageSection.length),
+        transcriptMaxChars,
       ) + imageSection;
 
     // 2. Resolve and call the observer.
@@ -773,9 +801,28 @@ export class ContextRoller {
       return;
     }
 
-    const consolidated = (reflectorResult.value.data as { consolidatedLog?: string })?.consolidatedLog;
-    if (!consolidated || consolidated.trim().length === 0) {
+    const reflectorData = reflectorResult.value.data as
+      | { consolidatedLog?: string; finishReason?: string }
+      | undefined;
+    const consolidated = reflectorData?.consolidatedLog?.trim();
+    if (!consolidated) {
       logger.warn({ threadId }, 'context-roller-om: reflector returned empty output');
+      return;
+    }
+    // The consolidated log replaces every observation, so reject output that
+    // was cut off or is not in the observation-log format.
+    if (reflectorData?.finishReason === 'length') {
+      logger.warn(
+        { threadId, consolidatedChars: consolidated.length },
+        'context-roller-om: reflector output hit the token limit, keeping current observations',
+      );
+      return;
+    }
+    if (!consolidated.startsWith('Date:')) {
+      logger.warn(
+        { threadId, consolidatedChars: consolidated.length },
+        'context-roller-om: reflector output does not start with "Date:", keeping current observations',
+      );
       return;
     }
 
@@ -1081,6 +1128,35 @@ export class ContextRoller {
    * capped at `maxChars` characters. Takes the newest messages first
    * so recent context is always preserved.
    */
+  /** Body text of a stored message (JSON envelope or raw content). */
+  private messageBody(msg: MessageRow): string {
+    try {
+      const parsed = JSON.parse(msg.content) as Record<string, unknown>;
+      return typeof parsed.body === 'string' ? parsed.body : msg.content;
+    } catch {
+      return msg.content;
+    }
+  }
+
+  /**
+   * The longest chronological prefix of `messages` whose transcript lines fit
+   * in `maxChars`, measured exactly as buildTranscript projects them. Always
+   * keeps at least the first message so rotation can make progress.
+   */
+  private selectOldestFittingMessages(messages: MessageRow[], maxChars: number): MessageRow[] {
+    let used = 0;
+    let count = 0;
+    for (const msg of messages) {
+      const role = msg.direction === 'inbound' ? 'user' : 'assistant';
+      const line = `[turn ${count + 1}, ${role}, ${this.formatTurnTime(msg.created_at)}]: ${this.messageBody(msg)}`;
+      const next = used + line.length + (count > 0 ? 1 : 0);
+      if (next > maxChars && count > 0) break;
+      used = next;
+      count++;
+    }
+    return messages.slice(0, Math.max(1, count));
+  }
+
   /**
    * Local `YYYY-MM-DD HH:MM` of a message. The observer must copy dates and
    * times from the transcript; without them it invents a date and time.
@@ -1104,13 +1180,7 @@ export class ContextRoller {
     for (let i = messages.length - 1; i >= 0; i--) {
       const msg = messages[i];
       const role = msg.direction === 'inbound' ? 'user' : 'assistant';
-      let body: string;
-      try {
-        const parsed = JSON.parse(msg.content) as Record<string, unknown>;
-        body = typeof parsed.body === 'string' ? parsed.body : msg.content;
-      } catch {
-        body = msg.content;
-      }
+      const body = this.messageBody(msg);
       const at = this.formatTurnTime(msg.created_at);
       const projected = `[turn ${turnNumber}, ${role}, ${at}]: ${body}`;
 

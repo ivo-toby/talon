@@ -500,6 +500,11 @@ langfuse:
 #                     filesystem-read boundary.
 #   maxTokens       — optional; defaults to the subagent.yaml value. Advisory
 #                     only for subscription-backed providers.
+#   contextWindowTokens — optional context window of this model. On
+#                     session-observer and session-reflector models, Talon
+#                     derives the observer transcript cap and checks
+#                     reflectionThresholdChars from it. See
+#                     docs/context-management.md#context-budget.
 #   timeoutMs       — optional per-model wall-clock timeout (min 1000).
 #                     On timeout the runner aborts the in-flight call and
 #                     fails over to the next model in the chain.

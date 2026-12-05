@@ -1,6 +1,6 @@
 # Context budget: derive the compression values from one set of inputs
 
-Status: draft, 2026-12-05
+Status: implemented, 2026-12-05
 
 ## Problem
 

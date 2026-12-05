@@ -19,6 +19,7 @@ import {
   isInferenceProvider,
 } from '../../subagents/model-resolver.js';
 import { VISION_SUBAGENT_NAME } from '../../subagents/subagent-model-chain.js';
+import { checkContextBudget } from './context-budget.js';
 
 import {
   MAX_HOPS,
@@ -548,6 +549,12 @@ export const SubAgentModelOverrideSchema = z.object({
   provider: SubAgentModelProviderSchema,
   name: z.string().min(1),
   maxTokens: z.number().int().positive().optional(),
+  /**
+   * Context window of this model. On session-observer and session-reflector
+   * models, Talon derives the observer transcript cap and checks the
+   * reflection threshold from it (smallest window in the chain).
+   */
+  contextWindowTokens: z.number().int().positive().optional(),
   timeoutMs: z.number().int().min(1000).optional(),
   providerOptions: z.record(z.string(), z.unknown()).optional(),
 });
@@ -676,6 +683,10 @@ export const TalondConfigSchema = z
           });
         }
       });
+    }
+
+    for (const issue of checkContextBudget(value).errors) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: issue.path, message: issue.message });
     }
 
     for (const [subAgentName, override] of Object.entries(value.subagents)) {
