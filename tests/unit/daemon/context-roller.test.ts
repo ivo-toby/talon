@@ -1455,6 +1455,21 @@ describe('ContextRoller', () => {
         expect(result.hasOpenThreads).toBe(true);
       });
 
+      it('does not continue when the question shares the newest timestamp with a user message', async () => {
+        const deps = makeOmDeps(openWork(), {
+          messageRepo: {
+            findLatestByThread: vi.fn().mockReturnValue(ok([
+              { direction: 'outbound', content: JSON.stringify({ body: 'Is deze spec goed?' }), created_at: 5000 },
+              { direction: 'inbound', content: JSON.stringify({ body: 'continue' }), created_at: 5000 },
+            ])),
+            findLatestByThreadSince: vi.fn().mockReturnValue(ok([])),
+          } as any,
+        });
+        const result = await new ContextRoller(deps).checkAndRotateOM('thread-1', 'persona-1', usage);
+
+        expect(result.hasOpenThreads).toBe(false);
+      });
+
       it('still continues when the last agent message announces work without asking', async () => {
         const deps = makeOmDeps(openWork(), withMessages([
           ['inbound', 'bouw het script'],

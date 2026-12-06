@@ -584,7 +584,7 @@ export class ContextRoller {
       !appended.taskComplete &&
       !appended.waitingForUser &&
       appended.suggestedContinuation.length > 0;
-    if (appended.waitingForUser && !appended.taskComplete) {
+    if (appended.waitingForUser) {
       logger.info(
         { threadId },
         'context-roller-om: agent waits for the user, no continuation',
@@ -1384,22 +1384,22 @@ export class ContextRoller {
   }
 
   /**
-   * Reconstruct a human-readable transcript from stored messages,
-   * capped at `maxChars` characters. Takes the newest messages first
-   * so recent context is always preserved.
-   */
-  /**
    * Whether the newest message is from the agent and ends with a question,
    * so the agent waits for the user. Trailing markdown and quotes are
-   * ignored: "…of wil je iets anders?**" counts.
+   * ignored: "…of wil je iets anders?**" counts. Messages that share the
+   * newest timestamp have no reliable order, so a question among them
+   * counts: waiting for nothing costs one message from the user, a wrong
+   * "continue" lets the agent answer its own question.
    */
   private endsWithQuestionToUser(messages: MessageRow[]): boolean {
-    let newest: MessageRow | undefined;
-    for (const msg of messages) {
-      if (newest === undefined || msg.created_at >= newest.created_at) newest = msg;
-    }
-    if (newest === undefined || newest.direction !== 'outbound') return false;
-    return /\?[\s*_`'"’”)\]»]*$/u.test(this.messageBody(newest));
+    let newestTs = -Infinity;
+    for (const msg of messages) newestTs = Math.max(newestTs, msg.created_at);
+    return messages.some(
+      (msg) =>
+        msg.created_at === newestTs &&
+        msg.direction === 'outbound' &&
+        /\?[\s*_`'"’”)\]»]*$/u.test(this.messageBody(msg)),
+    );
   }
 
   /** Body text of a stored message (JSON envelope or raw content). */
