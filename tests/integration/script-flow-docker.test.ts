@@ -32,6 +32,7 @@ import { ScriptRunHandler } from '../../src/tools/host-tools/script-run.js';
 import type { ToolCallResult } from '../../src/tools/tool-types.js';
 import type { ResolvedCapabilities } from '../../src/personas/persona-types.js';
 import { createTestDb } from '../unit/core/database/repositories/helpers.js';
+import { SPEC } from '../unit/scripts/fixtures/spec.js';
 
 const TEST_APPROVAL_KEY = Buffer.alloc(32, 7);
 
@@ -108,6 +109,7 @@ function scriptFiles(): ScriptFile[] {
         liveInput: { limit: 5 },
       }),
     },
+    { path: 'spec.md', content: SPEC },
     {
       path: 'tests.json',
       content: JSON.stringify({
@@ -167,6 +169,7 @@ function flaggerFiles(): ScriptFile[] {
         liveInput: { quiet: true },
       }),
     },
+    { path: 'spec.md', content: SPEC },
     {
       path: 'tests.json',
       content: JSON.stringify({
@@ -637,6 +640,7 @@ describe.skipIf(!enabled)('script flow against a real Docker daemon', () => {
               dryRunInput: null,
             }),
           },
+          { path: 'spec.md', content: SPEC },
           {
             path: 'tests.json',
             content: JSON.stringify({

@@ -1,8 +1,9 @@
 import { isDeepStrictEqual } from 'node:util';
 import { err, ok, type Result } from 'neverthrow';
+import { diffLines } from './line-diff.js';
+import { SPEC_HEADINGS, splitSpec, type SpecKey } from './spec-file.js';
 import { ScriptError, type CallRecord, type ScriptRunReport, type ToolClass } from './types.js';
 
-const MAX_TOTAL = 3500;
 const NAME_MAX = 60;
 const DESCRIPTION_MAX = 500;
 const TOOL_MAX = 100;
@@ -18,7 +19,7 @@ const MAX_DEPTH = 32;
 /** A run of whitespace, control and format characters in a string value of a write. */
 const BLANK_RUN = new RegExp(
   // eslint-disable-next-line no-control-regex
-  '[\\s\\p{Cf}\\u0000-\\u001F\\u007F-\\u009F]+',
+  '[\\s\\p{Cf}\\p{Default_Ignorable_Code_Point}\\u2800\\u0000-\\u001F\\u007F-\\u009F]+',
   'gu',
 );
 const CHANNEL_SEND = 'talon.channel_send';
@@ -29,9 +30,15 @@ const DECIDE = 'model.decide';
  * Nothing that the user approves is hidden or cut so that it changes meaning.
  * Every write tool and every channel is listed (at most 50 each), each recipient
  * of a channel send is shown in full, and each write is shown. If that does not
- * fit in one message, the summary is an error and the version cannot be put up
- * for approval.
+ * fit in one message, the facts go over more messages, split at line ends. Only
+ * the agent's description (the spec) is ever cut, and it is labeled and prefixed
+ * so it cannot pass for a fact line.
  */
+const SPEC_LABEL = "Agent's description:";
+const SPEC_CUT = '… (full text: /code)';
+const SPEC_PREFIX = '│ ';
+/** Room kept in every message of a numbered set for the "(i/n)\n" label. */
+const LABEL_RESERVE = 12;
 
 // Control characters, line and paragraph separators, bidirectional overrides and isolates.
 const UNSAFE = new RegExp(
@@ -196,15 +203,110 @@ export interface ApprovalSummaryInput {
   report: ScriptRunReport;
   code: string;
   ttlMinutes: number;
+  /** The agent's spec.md. Only version approvals have one, and only they get `/code`. */
+  spec?: string;
+  /** The spec of the baseline version. With it, only the changed lines show. */
+  baselineSpec?: string;
+  /** Which version the baseline is, and whether it was approved. Named in the diff lines. */
+  baselineLabel?: { version: number; approved: boolean };
+  /** The length limit of one message on the channel. */
+  maxChars: number;
+}
+
+/** True for each heading that the spec text names in English. */
+function englishHeadings(spec: string): Set<SpecKey> {
+  const english = new Set<SpecKey>();
+  for (const line of spec.split(/\r?\n/)) {
+    const name = /^#*\s*([^:]+?)\s*(?::|$)/.exec(line.trim())?.[1]?.toLowerCase();
+    if (name === undefined) continue;
+    for (const { key, names } of SPEC_HEADINGS) {
+      if (names[1]?.toLowerCase() === name) english.add(key);
+    }
+  }
+  return english;
+}
+
+/** One spec line, with each run of whitespace, control and format characters made one space. */
+const normal = (line: string): string => flatten(line);
+const isFilled = (line: string): boolean => line !== '';
+const quoted = (line: string): string => `${SPEC_PREFIX}${line}`;
+const specLines = (text: string): string[] => text.split(/\r?\n/).map(normal).filter(isFilled);
+
+/** The lines of the spec part after the label: the whole spec, or only what changed. */
+function specBody(
+  spec: string,
+  baselineSpec: string | undefined,
+  baselineLabel: { version: number; approved: boolean } | undefined,
+): string[] {
+  if (baselineSpec === undefined) {
+    return specLines(spec).map(quoted);
+  }
+  const now = splitSpec(spec);
+  const before = splitSpec(baselineSpec);
+  const english = englishHeadings(spec);
+  const nameOf = (key: SpecKey, names: readonly string[]): string =>
+    (english.has(key) ? names[1] : names[0]) ?? names[0] ?? key;
+  const since =
+    baselineLabel === undefined
+      ? ''
+      : ` since v${baselineLabel.version} (${baselineLabel.approved ? 'approved' : 'not approved'})`;
+  const out: string[] = [];
+  const unchanged: string[] = [];
+  for (const { key, names } of SPEC_HEADINGS) {
+    const a = (before.get(key) ?? []).map(normal).filter(isFilled);
+    const b = (now.get(key) ?? []).map(normal).filter(isFilled);
+    // An ordered diff: the order of the steps matters.
+    const changes = diffLines(a, b).filter(({ op }) => op !== ' ');
+    const name = nameOf(key, names);
+    if (changes.length === 0) {
+      unchanged.push(name);
+      continue;
+    }
+    out.push(`${clean(name, NAME_MAX)}:`);
+    changes.forEach(({ op, line }) => out.push(`${op} ${quoted(line)}`));
+  }
+  if (out.length > 0 && since !== '') out.unshift(`Changes${since}:`);
+  if (unchanged.length > 0) out.push(`Unchanged${since}: ${unchanged.join(', ')}`);
+  return out;
+}
+
+const sizeOf = (lines: string[]): number =>
+  lines.reduce((sum, line) => sum + line.length + 1, 0) - 1;
+
+/**
+ * The spec part, cut at line ends so that `room` characters are enough, and ended
+ * with the cut marker if lines were left out. Never empty of the label.
+ */
+function fitSpec(body: string[], room: number): string[] {
+  const full = [SPEC_LABEL, ...body];
+  if (sizeOf(full) <= room) return full;
+  const kept: string[] = [SPEC_LABEL];
+  for (const line of body) {
+    if (sizeOf([...kept, line, SPEC_CUT]) > room) break;
+    kept.push(line);
+  }
+  return [...kept, SPEC_CUT];
+}
+
+/** Packs lines into messages of at most `max` characters, split at line ends. */
+function pack(lines: string[], max: number): string[][] {
+  const messages: string[][] = [[]];
+  for (const line of lines) {
+    const current = messages[messages.length - 1];
+    if (current.length > 0 && sizeOf([...current, line]) > max) messages.push([line]);
+    else current.push(line);
+  }
+  return messages;
 }
 
 /** `err` when not every write of the dry run fits in the message. */
-export function buildApprovalSummary(input: ApprovalSummaryInput): Result<string, ScriptError> {
+export function buildApprovalSummary(input: ApprovalSummaryInput): Result<string[], ScriptError> {
   const tail = [
     `/approve ${input.code}`,
     `/reject ${input.code}`,
+    ...(input.spec === undefined ? [] : ['See the code: /code']),
     `Valid for ${ttlText(input.ttlMinutes)}.`,
-  ].join('\n');
+  ];
 
   const reads = new Map<string, number>();
   let models = 0;
@@ -271,8 +373,8 @@ export function buildApprovalSummary(input: ApprovalSummaryInput): Result<string
     }
     inputLine = `Accepts input: ${nameList}`;
   }
+  const header = `Script "${clean(input.name, NAME_MAX)}" v${input.version} asks for approval.`;
   const head = [
-    `Script "${clean(input.name, NAME_MAX)}" v${input.version} asks for approval.`,
     `About: ${clean(input.description, DESCRIPTION_MAX)}`,
     writeTools.length === 0 ? 'May write with: nothing' : `May write with: ${writeList}`,
   ];
@@ -317,12 +419,50 @@ export function buildApprovalSummary(input: ApprovalSummaryInput): Result<string
     // A skipped call returns nothing, so text built from its result is empty here.
     lines.push('Skipped calls return no data in this dry run.');
   }
-  // Final guard: no body line can look like a command line.
-  const body = [...lines, ...closing]
-    .map((line) => (line.trimStart().startsWith('/') ? `· ${line}` : line))
-    .join('\n');
-  if (body.length > MAX_TOTAL - tail.length - 1) {
-    return err(new ScriptError('RESULT_TOO_LARGE', 'the dry-run writes do not fit in one message'));
+  // Final guard: no fact line can look like a command line.
+  const facts = [...lines, ...closing].map((line) =>
+    line.trimStart().startsWith('/') ? `· ${line}` : line,
+  );
+  const body =
+    input.spec === undefined
+      ? undefined
+      : specBody(input.spec, input.baselineSpec, input.baselineLabel);
+  const layout = (limit: number): Result<string[][], ScriptError> => {
+    if ([header, ...facts, ...tail].some((line) => line.length > limit)) {
+      return err(new ScriptError('RESULT_TOO_LARGE', 'a line does not fit in one message'));
+    }
+    // The spec is cut first, and only as far as needed for one message.
+    const room = limit - sizeOf([header, '', ...facts, ...tail]) - 1;
+    const single = body === undefined ? [] : fitSpec(body, room);
+    const oneMessage = [header, ...(body === undefined ? [] : [...single, '']), ...facts, ...tail];
+    if (sizeOf(oneMessage) <= limit) return ok([oneMessage]);
+    // The facts do not fit with the spec: message 1 holds the header and the spec part,
+    // cut only to what fits there, and the facts follow, split at line ends.
+    const specPart = body === undefined ? [] : fitSpec(body, limit - header.length - 2);
+    const top = specPart.length === 0 ? [header] : [header, ...specPart, ''];
+    const messages = pack([...top, ...facts], limit);
+    const last = messages[messages.length - 1];
+    if (sizeOf([...last, ...tail]) > limit) messages.push([...tail]);
+    else last.push(...tail);
+    return ok(messages);
+  };
+  const first = layout(input.maxChars);
+  if (first.isErr()) return err(first.error);
+  let messages = first.value;
+  // With more than one message each starts with "(i/n)", and keeps room for it.
+  let numbered = false;
+  if (messages.length > 1) {
+    const again = layout(input.maxChars - LABEL_RESERVE);
+    if (again.isErr()) return err(again.error);
+    messages = again.value;
+    numbered = messages.length > 1;
   }
-  return ok(`${body}\n${tail}`);
+  return ok(
+    messages.map((message, i) => {
+      // A continuation starts at a fact line, not at a blank one.
+      while (message[0] === '') message.shift();
+      const text = message.join('\n');
+      return numbered ? `(${i + 1}/${messages.length})\n${text}` : text;
+    }),
+  );
 }

@@ -273,6 +273,19 @@ export class ScriptRepository extends BaseRepository {
     }
   }
 
+  /** The scripts with this name, of every persona. */
+  findScriptsByName(name: string): Result<ScriptRow[], DbError> {
+    try {
+      return ok(
+        this.db
+          .prepare(`SELECT * FROM scripts WHERE name = ? ORDER BY persona_id ASC, id ASC`)
+          .all(name) as ScriptRow[],
+      );
+    } catch (cause) {
+      return err(this.fail('find scripts by name', cause));
+    }
+  }
+
   getScript(id: string): Result<ScriptRow | null, DbError> {
     try {
       return ok((this.getScriptStmt.get(id) as ScriptRow | undefined) ?? null);

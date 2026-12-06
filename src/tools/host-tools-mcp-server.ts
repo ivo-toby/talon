@@ -373,7 +373,7 @@ const TOOLS = [
           type: 'array' as const,
           maxItems: 20,
           description:
-            'save: the files of the script, for example script.ts, manifest.json, tests.json.',
+            'save: the files of the script, for example script.ts, manifest.json, tests.json, spec.md.',
           items: {
             type: 'object' as const,
             properties: {
