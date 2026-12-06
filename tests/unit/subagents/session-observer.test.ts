@@ -214,6 +214,45 @@ describe('session-observer', () => {
     expect(data.suggestedContinuation).toBe('');
   });
 
+  it('keeps hints and normalizes waitingForUser when the agent asked the user something', async () => {
+    (generateText as any).mockResolvedValueOnce({
+      text: JSON.stringify({
+        observations: [baseObservation],
+        taskComplete: false,
+        waitingForUser: 'true',
+        currentTask: 'waiting for approval of the spec',
+        suggestedContinuation: 'write the script after approval',
+        memoryUpdates: [],
+      }),
+      usage: { inputTokens: 500, outputTokens: 200 },
+    });
+
+    const data = (await run(makeCtx(), { transcript: 'Assistant: Is this spec right?' }))._unsafeUnwrap().data as any;
+    expect(data.waitingForUser).toBe(true);
+    expect(data.currentTask).toBe('waiting for approval of the spec');
+  });
+
+  it('defaults waitingForUser to false when the field is missing', async () => {
+    (generateText as any).mockResolvedValueOnce({
+      text: JSON.stringify({ observations: [baseObservation], taskComplete: true, memoryUpdates: [] }),
+      usage: { inputTokens: 500, outputTokens: 200 },
+    });
+
+    const data = (await run(makeCtx(), { transcript: 'User: hi' }))._unsafeUnwrap().data as any;
+    expect(data.waitingForUser).toBe(false);
+  });
+
+  it('asks the model for waitingForUser in the prompt', async () => {
+    (generateText as any).mockResolvedValueOnce({
+      text: JSON.stringify({ observations: [baseObservation], taskComplete: true, memoryUpdates: [] }),
+      usage: { inputTokens: 500, outputTokens: 200 },
+    });
+
+    await run(makeCtx(), { transcript: 'User: hi' });
+    const prompt = (generateText as any).mock.calls.at(-1)[0].prompt as string;
+    expect(prompt).toContain('"waitingForUser"');
+  });
+
   it('returns error for empty transcript', async () => {
     const result = await run(makeCtx(), { transcript: '' });
     expect(result.isErr()).toBe(true);

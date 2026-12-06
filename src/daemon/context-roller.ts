@@ -148,6 +148,8 @@ interface AppendedObservations {
   /** The boundary of the observation: the timestamp of the last observed message. */
   rotatedThroughTs: number;
   taskComplete: boolean;
+  /** The agent's last message waits for the user: never auto-continue. */
+  waitingForUser: boolean;
   suggestedContinuation: string;
   stats: {
     observationCount: number;
@@ -576,7 +578,18 @@ export class ContextRoller {
     // taskComplete === false AND a non-empty suggestedContinuation. The
     // `taskComplete` local declared earlier (persisted to metadata) carries
     // the same semantics — reuse it here.
-    const hasOpenThreads = !appended.taskComplete && appended.suggestedContinuation.length > 0;
+    // A run that ended by asking the user something waits for them: a
+    // "continue" would let the agent answer its own question.
+    const hasOpenThreads =
+      !appended.taskComplete &&
+      !appended.waitingForUser &&
+      appended.suggestedContinuation.length > 0;
+    if (appended.waitingForUser && !appended.taskComplete) {
+      logger.info(
+        { threadId },
+        'context-roller-om: agent waits for the user, no continuation',
+      );
+    }
     return { rotated: true, hasOpenThreads };
   }
 
@@ -814,6 +827,7 @@ export class ContextRoller {
     const observerData = observerResult.value.data as {
       observations?: Array<{ date: string; time: string; priority: string; text: string }>;
       taskComplete?: boolean;
+      waitingForUser?: boolean;
       currentTask?: string;
       suggestedContinuation?: string;
       memoryUpdates?: Array<{ key: string; value: string; mode: 'append' | 'replace' }>;
@@ -880,6 +894,10 @@ export class ContextRoller {
     // in the fresh-session prompt even though the prior turn completed
     // (issue #197).
     const taskComplete = observerData?.taskComplete !== false;
+    // The observer is a small model and can miss that the agent asked
+    // something, so the newest message is also checked directly.
+    const waitingForUser =
+      observerData?.waitingForUser === true || this.endsWithQuestionToUser(candidateMessages);
     const metadata: Record<string, unknown> = {
       source: 'context-roller-om',
       trigger: args.trigger ?? 'threshold',
@@ -889,6 +907,9 @@ export class ContextRoller {
       ...(contextUsage !== null ? { contextUsage } : {}),
       createdAt: new Date().toISOString(),
     };
+    if (waitingForUser) {
+      metadata.waitingForUser = true;
+    }
     if (!taskComplete && observerData?.currentTask) {
       metadata.currentTask = observerData.currentTask;
     }
@@ -967,6 +988,7 @@ export class ContextRoller {
       observedMessages: messages,
       rotatedThroughTs,
       taskComplete,
+      waitingForUser,
       suggestedContinuation: (observerData?.suggestedContinuation ?? '').trim(),
       stats: {
         observationCount: observations.length,
@@ -1366,6 +1388,20 @@ export class ContextRoller {
    * capped at `maxChars` characters. Takes the newest messages first
    * so recent context is always preserved.
    */
+  /**
+   * Whether the newest message is from the agent and ends with a question,
+   * so the agent waits for the user. Trailing markdown and quotes are
+   * ignored: "…of wil je iets anders?**" counts.
+   */
+  private endsWithQuestionToUser(messages: MessageRow[]): boolean {
+    let newest: MessageRow | undefined;
+    for (const msg of messages) {
+      if (newest === undefined || msg.created_at >= newest.created_at) newest = msg;
+    }
+    if (newest === undefined || newest.direction !== 'outbound') return false;
+    return /\?[\s*_`'"’”)\]»]*$/u.test(this.messageBody(newest));
+  }
+
   /** Body text of a stored message (JSON envelope or raw content). */
   private messageBody(msg: MessageRow): string {
     try {

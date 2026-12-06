@@ -21,15 +21,19 @@ A list of observations, each with:
 
 Default to `true` when in doubt. Do not mark `false` just because work happened — mark `false` only when work was interrupted.
 
-### 3. Current task
+### 3. Waiting for user
+`true` if the agent's last response asked the user a question, proposed something for the user to confirm (a plan, a specification, a choice), or asked for approval, and no user answer follows it in the transcript. Talon never resumes such work without the user, so a waiting agent is not interrupted.
+`false` otherwise. Current task and suggested continuation may still describe what the agent will do once the user answers.
+
+### 4. Current task
 What the agent was actively working on when the conversation was interrupted. One sentence.
 **MUST be empty string (`""`) when `taskComplete` is `true`.**
 
-### 4. Suggested continuation
+### 5. Suggested continuation
 What the agent should do next to resume the interrupted work. One sentence.
 **MUST be empty string (`""`) when `taskComplete` is `true`.**
 
-### 5. Memory updates
+### 6. Memory updates
 Persistent facts that should also be written to the durable memory system. The memory groomer will later promote these to long-term storage (Postgram). **Keep these facts in the observation log as well** — removing them from the log would cause them to disappear from the agent's active context after a fresh session (the context assembler only injects observations, not memory items).
 
 Write a memory update when a fact is:
