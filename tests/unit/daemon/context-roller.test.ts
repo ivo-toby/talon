@@ -1393,6 +1393,94 @@ describe('ContextRoller', () => {
       expect(result.hasOpenThreads).toBe(false);
     });
 
+    describe('when the agent waits for the user', () => {
+      const openWork = (extra: Record<string, unknown> = {}) => vi.fn().mockResolvedValueOnce(ok({
+        summary: 'Observations recorded',
+        data: {
+          observations: [
+            { date: '2026-12-06', time: '20:34', priority: 'high', text: 'agent showed a spec' },
+          ],
+          taskComplete: false,
+          currentTask: 'waiting for approval of the spec',
+          suggestedContinuation: 'write the script once the user approves',
+          memoryUpdates: [],
+          ...extra,
+        },
+      }));
+      const usage = {
+        ratio: 0.84,
+        inputTokens: 110_000,
+        rawMetric: 110_000,
+        rawMetricName: 'input_tokens',
+      };
+      const withMessages = (bodies: Array<[string, string]>) => ({
+        messageRepo: {
+          findLatestByThread: vi.fn().mockReturnValue(ok(bodies.map(([direction, body], i) => ({
+            direction,
+            content: JSON.stringify({ body }),
+            created_at: 1000 * (i + 1),
+          })))),
+          findLatestByThreadSince: vi.fn().mockReturnValue(ok([])),
+        } as any,
+      });
+
+      it('does not continue when the observer flags waitingForUser', async () => {
+        const deps = makeOmDeps(openWork({ waitingForUser: true }));
+        const result = await new ContextRoller(deps).checkAndRotateOM('thread-1', 'persona-1', usage);
+
+        expect(result.rotated).toBe(true);
+        expect(result.hasOpenThreads).toBe(false);
+        const meta = JSON.parse((deps.memoryRepo.insert as any).mock.calls[0][0].metadata);
+        expect(meta.waitingForUser).toBe(true);
+        expect(meta.currentTask).toBe('waiting for approval of the spec');
+      });
+
+      it('does not continue when the last agent message ends with a question, even if the observer missed it', async () => {
+        const deps = makeOmDeps(openWork(), withMessages([
+          ['inbound', 'maak een mail-script'],
+          ['outbound', 'Wat: ...\nIs deze spec goed, of wil je iets anders?**'],
+        ]));
+        const result = await new ContextRoller(deps).checkAndRotateOM('thread-1', 'persona-1', usage);
+
+        expect(result.hasOpenThreads).toBe(false);
+      });
+
+      it('still continues when the user answered after the question', async () => {
+        const deps = makeOmDeps(openWork(), withMessages([
+          ['outbound', 'Is deze spec goed?'],
+          ['inbound', 'ja, bouw maar'],
+        ]));
+        const result = await new ContextRoller(deps).checkAndRotateOM('thread-1', 'persona-1', usage);
+
+        expect(result.hasOpenThreads).toBe(true);
+      });
+
+      it('does not continue when the question shares the newest timestamp with a user message', async () => {
+        const deps = makeOmDeps(openWork(), {
+          messageRepo: {
+            findLatestByThread: vi.fn().mockReturnValue(ok([
+              { direction: 'outbound', content: JSON.stringify({ body: 'Is deze spec goed?' }), created_at: 5000 },
+              { direction: 'inbound', content: JSON.stringify({ body: 'continue' }), created_at: 5000 },
+            ])),
+            findLatestByThreadSince: vi.fn().mockReturnValue(ok([])),
+          } as any,
+        });
+        const result = await new ContextRoller(deps).checkAndRotateOM('thread-1', 'persona-1', usage);
+
+        expect(result.hasOpenThreads).toBe(false);
+      });
+
+      it('still continues when the last agent message announces work without asking', async () => {
+        const deps = makeOmDeps(openWork(), withMessages([
+          ['inbound', 'bouw het script'],
+          ['outbound', 'Ik schrijf nu het script.'],
+        ]));
+        const result = await new ContextRoller(deps).checkAndRotateOM('thread-1', 'persona-1', usage);
+
+        expect(result.hasOpenThreads).toBe(true);
+      });
+    });
+
     it('does not persist currentTask/suggestedContinuation in observation metadata when taskComplete=true', async () => {
       const observerRun = vi.fn().mockResolvedValueOnce(ok({
         summary: 'Observations recorded',
