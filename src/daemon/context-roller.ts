@@ -546,8 +546,14 @@ export class ContextRoller {
 
     const windowTokens = options.statelessContextWindowTokens;
     if (windowTokens !== undefined) {
+      // A rotation replaces the pre-roll tail too, so a large tail counts.
+      const tails = this.deps.memoryRepo.findByThread(threadId, 'pre-roll-tail');
+      const tailChars = tails.isOk()
+        ? tails.value.reduce((sum, item) => sum + item.content.length, 0)
+        : 0;
       const historyTokens = Math.round(
-        messages.reduce((sum, msg) => sum + this.messageBody(msg).length, 0) / CHARS_PER_TOKEN,
+        (messages.reduce((sum, msg) => sum + this.messageBody(msg).length, 0) + tailChars) /
+          CHARS_PER_TOKEN,
       );
       const minHistoryTokens = Math.round(windowTokens * STATELESS_MIN_HISTORY_RATIO);
       if (historyTokens < minHistoryTokens) {

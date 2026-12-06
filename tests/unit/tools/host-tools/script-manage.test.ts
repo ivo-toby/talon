@@ -141,10 +141,43 @@ describe('ScriptManageHandler', () => {
       query: 'gmail',
     });
     const tooMany = Array.from({ length: 11 }, (_, i) => `t.n${i}`);
-    for (const names of [[], tooMany, [42], 'a.b']) {
+    for (const names of [tooMany, [42], 'a.b']) {
       const r = await h.execute({ action: 'tools', names } as never, context);
       expect(r).toMatchObject({ status: 'error', error: expect.stringContaining('names must be') });
     }
+    const wrongQuery = await h.execute({ action: 'tools', query: 5 } as never, context);
+    expect(wrongQuery).toMatchObject({ status: 'error', error: 'query must be text' });
+  });
+
+  it('treats an empty names list and an empty query as absent', async () => {
+    const service = makeService();
+    const r = await makeHandler(service).execute(
+      { action: 'tools', names: [], query: '' } as never,
+      context,
+    );
+    expect(r.status).toBe('success');
+    expect(service.listTools).toHaveBeenCalledWith({ personaId: 'persona-ctx', threadId: 'thread-ctx' });
+  });
+
+  it('keeps whole tool entries and lists the rest as omitted when the schemas do not fit', async () => {
+    const big = (i: number) => ({
+      name: `gw.tool_${i}`,
+      toolClass: 'read',
+      inputSchema: { type: 'object', description: 'd'.repeat(2000) },
+    });
+    const tools = Array.from({ length: 6 }, (_, i) => big(i));
+    const service = makeService({ listTools: vi.fn(() => Promise.resolve(ok(tools))) });
+    const r = await makeHandler(service).execute(
+      { action: 'tools', names: tools.map((t) => t.name) },
+      context,
+    );
+    expect(r.status).toBe('success');
+    const result = r.result as { tools: typeof tools; omitted: string[]; note: string };
+    expect(result.tools.length).toBeGreaterThan(0);
+    expect(result.tools).toEqual(tools.slice(0, result.tools.length));
+    expect(result.omitted).toEqual(tools.slice(result.tools.length).map((t) => t.name));
+    expect(result.note).toContain('names or query');
+    expect(JSON.stringify(result).length).toBeLessThanOrEqual(8000);
   });
 
   it('saves files and returns the version summary', async () => {

@@ -73,13 +73,24 @@ function boundedString(value: unknown, message: string): string {
   return value;
 }
 
+/** Small models send empty optional fields: `[]` means no names. */
 function parseToolNames(value: unknown): string[] | undefined {
-  if (value === undefined) return undefined;
+  if (value === undefined || value === null || (Array.isArray(value) && value.length === 0)) {
+    return undefined;
+  }
   const message = `names must be a list of 1 to ${MAX_TOOL_NAMES} tool names`;
-  if (!Array.isArray(value) || value.length === 0 || value.length > MAX_TOOL_NAMES) {
+  if (!Array.isArray(value) || value.length > MAX_TOOL_NAMES) {
     throw new ArgumentError(message);
   }
   return value.map((entry: unknown) => boundedString(entry, message));
+}
+
+/** `""` means no query. */
+function parseToolQuery(value: unknown): string | undefined {
+  if (value === undefined || value === null || value === '') return undefined;
+  if (typeof value !== 'string') throw new ArgumentError('query must be text');
+  if (value.length > MAX_ID_CHARS) throw new ArgumentError('query is too long');
+  return value;
 }
 
 function parseFiles(value: unknown): ScriptFile[] {
@@ -153,7 +164,7 @@ export class ScriptManageHandler {
         requestId,
         tool: 'script.manage',
         status: 'success',
-        result: cutResult(outcome.value),
+        result: action === 'tools' ? fitTools(outcome.value) : cutResult(outcome.value),
       };
     } catch (cause) {
       if (cause instanceof ArgumentError) return fail(cause.message);
@@ -173,8 +184,7 @@ export class ScriptManageHandler {
         const name =
           args.name === undefined ? undefined : boundedString(args.name, 'name is required');
         const names = parseToolNames(args.names);
-        const query =
-          args.query === undefined ? undefined : boundedString(args.query, 'query is too long');
+        const query = parseToolQuery(args.query);
         const r = await service.listTools({
           personaId,
           threadId,
@@ -271,6 +281,37 @@ export class ScriptManageHandler {
         throw new ArgumentError('script.manage: invalid action');
     }
   }
+}
+
+const TOOLS_NOTE = 'Not every tool fit. Call tools again with names or query for the omitted ones.';
+
+/**
+ * A tool list that does not fit is never cut inside an entry: whole entries
+ * are kept in order and the names of the rest are listed as `omitted`, so the
+ * agent can ask for them instead of guessing their fields.
+ */
+function fitTools(value: unknown): unknown {
+  if (!Array.isArray(value)) return cutResult(value);
+  if (JSON.stringify(value).length <= MAX_RESULT_CHARS) return value;
+  const entries = value as { name?: unknown }[];
+  const kept: unknown[] = [];
+  for (let i = 0; i < entries.length; i++) {
+    const shaped = {
+      tools: [...kept, entries[i]],
+      omitted: entries.slice(i + 1).map((t) => t.name),
+      note: TOOLS_NOTE,
+    };
+    if (JSON.stringify(shaped).length > MAX_RESULT_CHARS) break;
+    kept.push(entries[i]);
+  }
+  // A first entry that alone does not fit would be omitted on every call:
+  // cut it as text instead, as for other results.
+  if (kept.length === 0) return cutResult(value);
+  return cutResult({
+    tools: kept,
+    omitted: entries.slice(kept.length).map((t) => t.name),
+    note: TOOLS_NOTE,
+  });
 }
 
 /** Returns the value as is when its JSON fits, else a cut text ending in `[cut]`. */
