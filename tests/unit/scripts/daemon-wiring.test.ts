@@ -11,7 +11,6 @@ import {
   buildScriptRuntime,
   createChannelSender,
   createCapabilityResolver,
-  createCapabilityResolver,
   createChannelTypeResolver,
   createChatResolver,
   reapScriptContainers,
