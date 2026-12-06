@@ -28,6 +28,8 @@ export interface ScriptManageArgs {
     | 'unpin';
   /** `tools` (tool name), `show`, `pin` and `unpin` (script name). */
   name?: string;
+  /** `tools`: several tool names, for their input schemas in one call. */
+  names?: string[];
   /** `save`. */
   files?: { path: string; content: string }[];
   /** `test` and `request_approval`. */
@@ -47,6 +49,7 @@ const MAX_RESULT_CHARS = 8000;
 const CUT_MARKER = '\n[cut]';
 const MAX_FILES = 20;
 const MAX_ID_CHARS = 100;
+const MAX_TOOL_NAMES = 10;
 
 const ACTIONS = new Set([
   'guide',
@@ -68,6 +71,15 @@ function boundedString(value: unknown, message: string): string {
     throw new ArgumentError(message);
   }
   return value;
+}
+
+function parseToolNames(value: unknown): string[] | undefined {
+  if (value === undefined) return undefined;
+  const message = `names must be a list of 1 to ${MAX_TOOL_NAMES} tool names`;
+  if (!Array.isArray(value) || value.length === 0 || value.length > MAX_TOOL_NAMES) {
+    throw new ArgumentError(message);
+  }
+  return value.map((entry: unknown) => boundedString(entry, message));
 }
 
 function parseFiles(value: unknown): ScriptFile[] {
@@ -160,10 +172,15 @@ export class ScriptManageHandler {
       case 'tools': {
         const name =
           args.name === undefined ? undefined : boundedString(args.name, 'name is required');
+        const names = parseToolNames(args.names);
+        const query =
+          args.query === undefined ? undefined : boundedString(args.query, 'query is too long');
         const r = await service.listTools({
           personaId,
           threadId,
           ...(name !== undefined ? { name } : {}),
+          ...(names !== undefined ? { names } : {}),
+          ...(query !== undefined ? { query } : {}),
         });
         return r.isErr() ? { error: r.error } : { value: r.value };
       }

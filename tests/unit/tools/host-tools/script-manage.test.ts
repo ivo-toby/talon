@@ -128,6 +128,25 @@ describe('ScriptManageHandler', () => {
     expect(r.result).toEqual([{ name: 'mailbox.list', toolClass: 'read' }]);
   });
 
+  it('passes names and a query for tools, and refuses a bad names list', async () => {
+    const service = makeService();
+    const h = makeHandler(service);
+    expect(
+      (await h.execute({ action: 'tools', names: ['a.b', 'c.d'], query: 'gmail' }, context)).status,
+    ).toBe('success');
+    expect(service.listTools).toHaveBeenCalledWith({
+      personaId: 'persona-ctx',
+      threadId: 'thread-ctx',
+      names: ['a.b', 'c.d'],
+      query: 'gmail',
+    });
+    const tooMany = Array.from({ length: 11 }, (_, i) => `t.n${i}`);
+    for (const names of [[], tooMany, [42], 'a.b']) {
+      const r = await h.execute({ action: 'tools', names } as never, context);
+      expect(r).toMatchObject({ status: 'error', error: expect.stringContaining('names must be') });
+    }
+  });
+
   it('saves files and returns the version summary', async () => {
     const service = makeService();
     const r = await makeHandler(service).execute(
