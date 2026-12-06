@@ -305,8 +305,19 @@ function fitTools(value: unknown): unknown {
     kept.push(entries[i]);
   }
   // A first entry that alone does not fit would be omitted on every call:
-  // cut it as text instead, as for other results.
-  if (kept.length === 0) return cutResult(value);
+  // cut it as text instead, and still name the rest.
+  if (kept.length === 0) {
+    if (entries.length === 1) return cutResult(value);
+    const omitted = entries.slice(1).map((t) => t.name);
+    const room = MAX_RESULT_CHARS - JSON.stringify({ tools: [''], omitted, note: TOOLS_NOTE }).length;
+    const first = JSON.stringify(entries[0]);
+    return cutResult({
+      // Escaping in the outer JSON can double a character: keep half the room.
+      tools: [first.slice(0, Math.max(0, Math.floor(room / 2) - CUT_MARKER.length)) + CUT_MARKER],
+      omitted,
+      note: TOOLS_NOTE,
+    });
+  }
   return cutResult({
     tools: kept,
     omitted: entries.slice(kept.length).map((t) => t.name),

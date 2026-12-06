@@ -159,6 +159,23 @@ describe('ScriptManageHandler', () => {
     expect(service.listTools).toHaveBeenCalledWith({ personaId: 'persona-ctx', threadId: 'thread-ctx' });
   });
 
+  it('cuts an oversized first entry and still names the other tools', async () => {
+    const tools = [
+      { name: 'gw.huge', toolClass: 'read', inputSchema: { d: 'x'.repeat(20_000) } },
+      { name: 'gw.a', toolClass: 'read' },
+      { name: 'gw.b', toolClass: 'read' },
+    ];
+    const service = makeService({ listTools: vi.fn(() => Promise.resolve(ok(tools))) });
+    const r = await makeHandler(service).execute(
+      { action: 'tools', names: tools.map((t) => t.name) },
+      context,
+    );
+    const result = r.result as { tools: string[]; omitted: string[] };
+    expect(result.omitted).toEqual(['gw.a', 'gw.b']);
+    expect(result.tools[0]!.endsWith('[cut]')).toBe(true);
+    expect(JSON.stringify(result).length).toBeLessThanOrEqual(8000);
+  });
+
   it('keeps whole tool entries and lists the rest as omitted when the schemas do not fit', async () => {
     const big = (i: number) => ({
       name: `gw.tool_${i}`,

@@ -369,7 +369,7 @@ const TOOLS = [
           type: 'array' as const,
           maxItems: 10,
           items: { type: 'string' as const },
-          description: 'tools: up to 10 tool names, for all their input schemas in one call. Takes the place of name and query.',
+          description: 'tools: up to 10 tool names, for all their input schemas in one call. Takes the place of name and query. A result too large for one reply comes back as { tools, omitted, note }: ask again for the omitted names.',
         },
         query: {
           type: 'string' as const,
