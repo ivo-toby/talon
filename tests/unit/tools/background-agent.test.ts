@@ -1655,13 +1655,28 @@ describe('BackgroundAgentHandler built-in profiles', () => {
     backgroundAgentManager.waitForTask.mockResolvedValue(
       makeTask({ status: 'completed', output: 'a'.repeat(5_000) }),
     );
-    const r = await handler.execute({ action: 'spawn', prompt: 'x', wait: true }, waitCtx);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    let r;
+    try {
+      r = await handler.execute({ action: 'spawn', prompt: 'x', wait: true }, waitCtx);
+    } finally {
+      clock.mockRestore();
+    }
     expect(r.status).toBe('success');
     const res = r.result as { result: string; cut: boolean; status: string; taskId: string };
     expect(res.result).toHaveLength(4_000);
     expect(res.cut).toBe(true);
     expect(res.status).toBe('completed');
     expect(backgroundAgentManager.spawn.mock.calls[0][0].waitForSlotMs).toBe(30 * 60_000);
+  });
+
+  it('shows the error, not partial output, for a failed waited task', async () => {
+    const { handler, backgroundAgentManager } = createHandler();
+    backgroundAgentManager.waitForTask.mockResolvedValue(
+      makeTask({ status: 'failed', output: 'partial text', error: 'provider crashed' }),
+    );
+    const r = await handler.execute({ action: 'spawn', prompt: 'x', wait: true }, waitCtx);
+    expect(r.result).toMatchObject({ status: 'failed', result: 'provider crashed' });
   });
 
   it('cuts a built-in result at the profile limit', async () => {
@@ -1772,6 +1787,38 @@ describe('BackgroundAgentHandler built-in profiles', () => {
     expect(backgroundAgentManager.spawn).toHaveBeenCalledTimes(1);
     expect(backgroundAgentManager.spawn.mock.calls[0][0].waitForSlotMs).toBeUndefined();
     expect(backgroundAgentManager.waitForTask).not.toHaveBeenCalled();
+  });
+
+  it('counts the researcher pre-check against the wait bound', async () => {
+    let now = 1_000_000;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const { handler, backgroundAgentManager } = createHandler({
+      builtinProfiles,
+      getScriptService: () => ({
+        listTools: vi.fn().mockImplementation((input: { name: string }) => {
+          now += 9_000;
+          return Promise.resolve(ok([{ name: input.name, toolClass: 'read' }]));
+        }),
+      }),
+    });
+    try {
+      await handler.execute(
+        {
+          action: 'spawn',
+          prompt: 'x',
+          profile: 'researcher',
+          tools: ['perplexity.search'],
+          wait: true,
+          timeoutMinutes: 5,
+        },
+        waitCtx,
+      );
+    } finally {
+      clock.mockRestore();
+    }
+    const bound = 5 * 60_000 - 9_000;
+    expect(backgroundAgentManager.spawn.mock.calls[0][0].waitForSlotMs).toBe(bound);
+    expect(backgroundAgentManager.waitForTask.mock.calls[0][1]).toBe(bound);
   });
 
   it('gives a researcher the servers of the caller persona skills', async () => {

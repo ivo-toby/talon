@@ -18,9 +18,17 @@ describe('warnIfDefaultBackgroundProviderDisabled', () => {
     );
     expect(warned).toBe(true);
     expect(logger.warn).toHaveBeenCalledWith(
-      { defaultProvider: 'openai-compatible', enabledProviders: ['claude-code'] },
+      {
+        defaultProvider: 'openai-compatible',
+        enabledProviders: ['claude-code'],
+        fallbackProvider: 'claude-code',
+      },
       expect.stringContaining('backgroundAgent.defaultProvider'),
     );
+    const message = logger.warn.mock.calls[0][1] as string;
+    expect(message).toContain('first enabled provider (claude-code)');
+    expect(message).toContain('built-in profiles fail unless');
+    expect(message).not.toContain('will fail');
   });
 
   it('stays quiet when the default provider is enabled', () => {

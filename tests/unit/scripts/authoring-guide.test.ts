@@ -79,6 +79,7 @@ describe('script authoring guide', () => {
     const guide = read('templates/script-authoring.md');
     expect(guide).toContain('researcher');
     expect(guide).toContain('script-writer');
+    expect(guide).toContain('If a built-in spawn returns an error, do that step yourself.');
     expect(guide.length).toBeLessThanOrEqual(8000);
   });
 

@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { ok, err } from 'neverthrow';
 import type { ScriptToolInfo } from '../../../../src/scripts/types.js';
 import { ScriptError } from '../../../../src/scripts/types.js';
@@ -64,6 +64,15 @@ describe('checkResearcherTools', () => {
     expect(r._unsafeUnwrapErr()).toBe(
       'mailbox.send_email is not a read tool; a researcher can only call read tools',
     );
+  });
+
+  it('refuses a tool name that would act as an allowedTools pattern', async () => {
+    const describe = vi.fn(async (n: string) => ok([readTool(n)]));
+    for (const name of ['mailbox.*', 'mailbox.get?', 'mailbox.!x', 'mailbox.a*b']) {
+      const r = await checkResearcherTools({ names: [name], serverNames: servers, describe });
+      expect(r._unsafeUnwrapErr()).toBe(`${name} is not a valid tool name for a researcher`);
+    }
+    expect(describe).not.toHaveBeenCalled();
   });
 
   it('refuses 11 names and 0 names', async () => {

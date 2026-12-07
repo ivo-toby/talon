@@ -36,9 +36,9 @@ clarification.
 
 Two profiles ship with Talon. Spawn them with `action: "spawn"` and `wait: true`.
 
-- `researcher`: finds out what a tool returns before you promise it. Set `tools` to 1 to 10 read tools in `<server>.<tool>` form. Put one question in `prompt`. It returns `result`, at most 4000 characters.
+- `researcher`: finds out what a tool returns before you promise it. Set `tools` to 1 to 10 read tools in `<server>.<tool>` form. Put one question in `prompt`. It returns `result`, at most 4000 characters. It needs the script runtime. If scripts are off, the spawn returns an error.
 - `script-writer`: writes and tests one script from an approved specification. Put the full `spec.md` and the research answers in `prompt`. It returns the script name, the `versionId`, the test result and unfinished parts. It never requests approval, so you request it after it returns.
 
-A built-in agent sees only your task. Put everything it needs in the task: the question, or the full `spec.md` and the research answers.
+If a built-in spawn returns an error, do the step yourself. A built-in agent sees only your task. Put everything it needs in the task: the question, or the full `spec.md` and the research answers.
 
 A wait lasts at most 30 minutes, and it ends before your own run times out. On timeout you get `status: "running"`, and the result arrives later as a message. If you get `status: "running"` with a `note`, the call did not wait. The result then also arrives as a message. Do not poll for it.

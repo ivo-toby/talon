@@ -364,6 +364,7 @@ export async function bootstrap(
     join(process.cwd(), 'templates/background-profiles'),
   ]);
   if (builtinProfilesResult.isErr()) {
+    await cleanupBootstrapFailure(db, observability, logger);
     return err(
       new DaemonError(
         `Failed to load built-in background profiles: ${builtinProfilesResult.error.message}`,

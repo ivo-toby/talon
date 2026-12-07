@@ -126,6 +126,8 @@ export class BackgroundAgentHandler {
     context: ToolExecutionContext,
     requestId: string,
   ): Promise<ToolCallResult> {
+    // The transport timeout counts from the request, so the wait bound does too.
+    const handlerStartedAt = Date.now();
     if (!args.prompt || typeof args.prompt !== 'string' || args.prompt.trim() === '') {
       return this.errorResult(requestId, 'Missing required field: prompt');
     }
@@ -488,7 +490,10 @@ export class BackgroundAgentHandler {
     // caller's MCP client allows a call that long, and never past the caller
     // run's own deadline. Otherwise the task runs as with `wait: false`.
     const spawnStartedAt = Date.now();
-    let waitBoundMs = resolveBackgroundWaitMs(args.timeoutMinutes);
+    let waitBoundMs = Math.max(
+      0,
+      resolveBackgroundWaitMs(args.timeoutMinutes) - (spawnStartedAt - handlerStartedAt),
+    );
     let waitSkippedNote: string | undefined;
     if (args.wait === true && context.toolWaitSupported !== true) {
       waitSkippedNote = WAIT_UNSUPPORTED_NOTE;
@@ -591,7 +596,8 @@ export class BackgroundAgentHandler {
     }
 
     const limit = builtin?.resultLimit ?? DEFAULT_WAIT_RESULT_LIMIT;
-    const full = task.output ?? task.error ?? '';
+    const full =
+      task.status === 'completed' ? (task.output ?? '') : (task.error ?? task.output ?? '');
     const cut = full.length > limit;
     return {
       requestId,

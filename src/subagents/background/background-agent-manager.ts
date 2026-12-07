@@ -156,6 +156,7 @@ interface SandboxContext {
 
 const MAX_STORED_OUTPUT = 100 * 1024;
 const SLOT_POLL_INTERVAL_MS = 1000;
+const SHUTTING_DOWN_MESSAGE = 'Daemon is shutting down; no background agent was started';
 
 /** Sleeps `ms`, or less when one of the signals aborts first. */
 function sleepUnlessSignalled(ms: number, signals: (AbortSignal | undefined)[]): Promise<void> {
@@ -178,6 +179,7 @@ export class BackgroundAgentManager {
   private readonly isPidAlive: (pid: number) => boolean;
   private readonly readProcessCommandLine: (pid: number) => string | null;
   private readonly processes = new Map<string, ManagedProcess>();
+  private stopping = false;
   private readonly waiters = new Map<string, Set<(task: BackgroundTask) => void>>();
 
   constructor(private readonly deps: BackgroundAgentManagerDeps) {
@@ -252,6 +254,9 @@ export class BackgroundAgentManager {
       );
     }
 
+    if (this.stopping) {
+      return err(new BackgroundAgentError(SHUTTING_DOWN_MESSAGE));
+    }
     const slot = await this.waitForSlot(input);
     if (slot.isErr()) {
       return err(slot.error);
@@ -479,6 +484,15 @@ export class BackgroundAgentManager {
       timeoutMs: invocation.timeoutMs,
     });
 
+    // Shutdown can run during the awaits above. Nothing may start after it.
+    if (this.stopping) {
+      observation?.end();
+      this.deps.repository.updateStatus(taskId, 'cancelled', undefined, 'Daemon shutting down');
+      this.cleanupPaths(cleanupPaths);
+      await this.destroyOwnedExecutionEnv(taskId, voiceObservation !== undefined);
+      return err(new BackgroundAgentError(SHUTTING_DOWN_MESSAGE));
+    }
+
     this.deps.hostToolsBridge?.registerRunAuthentication({
       runId: taskId,
       threadId: input.threadId,
@@ -669,6 +683,7 @@ export class BackgroundAgentManager {
   }
 
   async shutdown(): Promise<void> {
+    this.stopping = true;
     for (const [taskId, process] of this.processes) {
       process.kill();
       process.observation?.update({ statusMessage: 'Daemon shutting down' });
@@ -868,6 +883,9 @@ export class BackgroundAgentManager {
             'Run ended before a background slot was free; nothing was started',
           ),
         );
+      }
+      if (this.stopping) {
+        return err(new BackgroundAgentError(SHUTTING_DOWN_MESSAGE));
       }
       const countResult = this.deps.repository.countActive();
       if (countResult.isErr()) {
@@ -1263,12 +1281,14 @@ export class BackgroundAgentManager {
       '## Background Task Context',
       `Task ID: ${options.taskId}`,
       `Thread ID: ${options.threadId}`,
-      `Channel: ${options.channelName}`,
+      builtin ? '' : `Channel: ${options.channelName}`,
       !builtin && options.threadContext ? `Thread summary:\n${options.threadContext}` : '',
       '## Background Task Instructions',
       'You are running as an autonomous background agent.',
       'No human is watching this session, so make reasonable decisions and continue.',
-      'Finish the task and leave a concise final summary of what you changed or learned.',
+      builtin
+        ? 'Finish the task and report your result as your profile prompt says.'
+        : 'Finish the task and leave a concise final summary of what you changed or learned.',
       '## Task',
       options.taskPrompt,
     ]

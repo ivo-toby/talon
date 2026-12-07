@@ -89,6 +89,10 @@ export async function checkResearcherTools(input: {
       }
       return err(`unknown tool: ${name}`);
     }
+    // The tool name becomes an allowedTools pattern, so pattern characters are refused.
+    if (/[*?]/.test(resolved.scriptName) || resolved.tool.startsWith('!')) {
+      return err(`${name} is not a valid tool name for a researcher`);
+    }
     if (seen.has(resolved.scriptName)) continue;
     seen.add(resolved.scriptName);
 

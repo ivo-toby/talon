@@ -1772,6 +1772,15 @@ describe('BackgroundAgentManager', () => {
       expect(task?.profileName).toBe('researcher');
     });
 
+    it('leaves the channel line and the change summary out of a built-in prompt', async () => {
+      const manager = enforcingManager(true);
+      await manager.spawn({ ...spawnInput, builtinProfile: profile });
+      const prompt = prepareBackgroundInvocation.mock.calls[0]?.[0]?.systemPrompt as string;
+      expect(prompt).not.toContain('Channel:');
+      expect(prompt).not.toContain('what you changed');
+      expect(prompt).toContain('as your profile prompt says');
+    });
+
     it('refuses a built-in profile on a provider that does not enforce allowedTools', async () => {
       const manager = enforcingManager(false);
       const result = await manager.spawn({ ...spawnInput, builtinProfile: profile });
@@ -1863,6 +1872,32 @@ describe('BackgroundAgentManager', () => {
       } finally {
         vi.useRealTimers();
       }
+    });
+
+    it('starts no process when shutdown ran during the slot wait', async () => {
+      vi.useFakeTimers();
+      try {
+        const manager = createManager();
+        vi.spyOn(repository, 'countActive')
+          .mockReturnValueOnce(ok(2))
+          .mockReturnValue(ok(0));
+        const pending = manager.spawn({ ...spawnInput, waitForSlotMs: 60_000 });
+        await vi.advanceTimersByTimeAsync(100);
+        await manager.shutdown();
+        await vi.advanceTimersByTimeAsync(5000);
+        expect((await pending).isErr()).toBe(true);
+        expect(processFactory).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('refuses a spawn after shutdown', async () => {
+      const manager = createManager();
+      await manager.shutdown();
+      const result = await manager.spawn(spawnInput);
+      expect(result._unsafeUnwrapErr().message).toContain('shutting down');
+      expect(processFactory).not.toHaveBeenCalled();
     });
 
     it('fails a built-in on a non-enforcing provider at once, without waiting for a slot', async () => {
