@@ -45,6 +45,10 @@ import { ExecutionEnvHandler, type ExecutionEnvArgs } from './host-tools/executi
 import { ScriptManageHandler, type ScriptManageArgs } from './host-tools/script-manage.js';
 import { ScriptRunHandler, type ScriptRunArgs } from './host-tools/script-run.js';
 import type { ScriptService } from '../scripts/service.js';
+import type {
+  BuiltinProfile,
+  BuiltinProfileName,
+} from '../subagents/background/builtin-profiles.js';
 import { filterVoiceMcpTools, isToolAllowed, MCP_TO_INTERNAL } from './tool-filter.js';
 import type { OutboundAttachmentPolicy } from '../attachments/outbound-attachment-resolver.js';
 import { OutboundAttachmentsConfigSchema } from '../core/config/config-schema.js';
@@ -92,6 +96,8 @@ interface RegisteredBridgeAuth {
   originThreadId?: string;
   /** Whether the run executes a schedule. */
   scheduleRun?: boolean;
+  /** The built-in background profile of the run, if any. */
+  builtinProfile?: BuiltinProfileName;
   deniedToolNames: ReadonlySet<string>;
   voiceObservation?: VoiceObservationContext;
   trustedTraceparent?: string;
@@ -180,6 +186,7 @@ export class HostToolsBridge {
   constructor(
     private readonly ctx: DaemonContext,
     imageLookupServices?: ImageLookupServices,
+    builtinProfiles: ReadonlyMap<BuiltinProfileName, BuiltinProfile> = new Map(),
   ) {
     this.socketPath = resolve(join(ctx.dataDir, 'host-tools.sock'));
     this.dispatchLogger = createVoiceDispatchLogger(ctx.logger);
@@ -217,8 +224,8 @@ export class HostToolsBridge {
       resolveCapabilities: (personaId): ResolvedCapabilities =>
         this.resolvePersonaCapabilities(personaId),
       attachmentPolicy: buildOutboundAttachmentPolicy(ctx),
-      ...((ctx.config.attachments as TalondConfig['attachments'] | undefined)?.outbound
-        .threadArtifacts ?? true
+      ...(((ctx.config.attachments as TalondConfig['attachments'] | undefined)?.outbound
+        .threadArtifacts ?? true)
         ? {
             threadArtifactsDir: (threadId: string): string =>
               ctx.threadWorkspace.getArtifactsDir(threadId),
@@ -335,6 +342,8 @@ export class HostToolsBridge {
         contextAssembler: ctx.contextAssembler,
         loadedSkills: ctx.loadedSkills,
         toolInstructions: ctx.toolInstructions,
+        builtinProfiles,
+        getScriptService: (): ScriptService | null => this.scriptService,
         a2aTaskRepository: ctx.repos.a2aTask,
         logger: handlerLogger,
       });
@@ -385,6 +394,8 @@ export class HostToolsBridge {
     originThreadId?: string;
     /** True for a schedule run; exposed as `ToolExecutionContext.scheduleRun`. */
     scheduleRun?: boolean;
+    /** Built-in background profile of the run; exposed as `ToolExecutionContext.builtinProfile`. */
+    builtinProfile?: BuiltinProfileName;
   }): void {
     this.runAborts.set(input.runId, new AbortController());
     this.bridgeAuthByRunId.set(input.runId, {
@@ -393,6 +404,7 @@ export class HostToolsBridge {
       personaId: input.personaId,
       ...(input.originThreadId ? { originThreadId: input.originThreadId } : {}),
       ...(input.scheduleRun ? { scheduleRun: true } : {}),
+      ...(input.builtinProfile ? { builtinProfile: input.builtinProfile } : {}),
       deniedToolNames: new Set(
         (input.deniedToolNames ?? []).map((toolName) => TOOL_NAME_MAP[toolName] ?? toolName),
       ),
@@ -882,7 +894,9 @@ export class HostToolsBridge {
     const suppliedContext = context as unknown as Record<string, unknown>;
     if (
       Object.prototype.hasOwnProperty.call(suppliedContext, 'originThreadId') ||
-      Object.prototype.hasOwnProperty.call(suppliedContext, 'scheduleRun')
+      Object.prototype.hasOwnProperty.call(suppliedContext, 'scheduleRun') ||
+      Object.prototype.hasOwnProperty.call(suppliedContext, 'builtinProfile') ||
+      Object.prototype.hasOwnProperty.call(suppliedContext, 'abortSignal')
     ) {
       return 'Origin thread context is server-owned';
     }
@@ -907,12 +921,18 @@ export class HostToolsBridge {
   private getAuthenticatedContext(context: ToolExecutionContext): ToolExecutionContext {
     const registered = this.bridgeAuthByRunId.get(context.runId);
     if (!registered) return context;
+    const abortSignal = this.runAborts.get(context.runId)?.signal;
     // Background tasks share the runId namespace with their own tasks, never
     // with a registered run, so the origin applies to registered runs only.
+    const withOwned: ToolExecutionContext = {
+      ...context,
+      ...(registered.builtinProfile ? { builtinProfile: registered.builtinProfile } : {}),
+      ...(abortSignal ? { abortSignal } : {}),
+    };
     const withOrigin: ToolExecutionContext = context.backgroundTaskId
-      ? context
+      ? withOwned
       : {
-          ...context,
+          ...withOwned,
           ...(registered.originThreadId ? { originThreadId: registered.originThreadId } : {}),
           ...(registered.scheduleRun ? { scheduleRun: true } : {}),
         };

@@ -39,6 +39,12 @@ export function getHostToolRequestTimeoutMs(
     return resolvePersonaTaskWaitMs(args.wait_ms, 0) + HOST_TOOLS_TIMEOUT_GRACE_MS;
   }
 
+  if (normalizedToolName === 'subagent.background' && args.wait === true) {
+    const minutes =
+      typeof args.timeoutMinutes === 'number' && args.timeoutMinutes > 0 ? args.timeoutMinutes : 30;
+    return resolvePersonaTaskWaitMs(Math.min(minutes, 30) * 60_000) + HOST_TOOLS_TIMEOUT_GRACE_MS;
+  }
+
   if (normalizedToolName === 'script.manage' || normalizedToolName === 'script.run') {
     return SCRIPT_TOOL_REQUEST_TIMEOUT_MS;
   }

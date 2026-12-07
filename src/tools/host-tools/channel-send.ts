@@ -8,6 +8,7 @@
 
 import { randomUUID } from 'node:crypto';
 import type pino from 'pino';
+import type { BuiltinProfileName } from '../../subagents/background/builtin-profiles.js';
 import type { ToolManifest, ToolCallResult } from '../tool-types.js';
 import type { ChannelRegistry } from '../../channels/channel-registry.js';
 import type { ChannelRepository } from '../../core/database/repositories/channel-repository.js';
@@ -144,6 +145,10 @@ export interface ToolExecutionContext {
   originThreadId?: string;
   /** Server-owned. True for a schedule run (queue item type `schedule`). */
   scheduleRun?: boolean;
+  /** Server-owned. The built-in background profile this run executes, if any. */
+  builtinProfile?: BuiltinProfileName;
+  /** Server-owned. Aborts when the run stops (`/stop`, `talonctl run cancel`). */
+  abortSignal?: AbortSignal;
 }
 
 /**

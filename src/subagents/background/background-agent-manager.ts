@@ -478,7 +478,7 @@ export class BackgroundAgentManager {
       threadId: input.threadId,
       personaId: input.workerPersonaId,
       bridgeSecret,
-      // Task 4: pass `builtinProfile: input.builtinProfile?.name` here.
+      ...(input.builtinProfile ? { builtinProfile: input.builtinProfile.name } : {}),
       ...(voiceObservation && input.deniedMcpTools
         ? { deniedToolNames: input.deniedMcpTools }
         : {}),

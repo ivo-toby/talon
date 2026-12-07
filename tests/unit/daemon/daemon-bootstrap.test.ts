@@ -1104,7 +1104,13 @@ describe('bootstrap', () => {
           images: expect.any(Object),
           findings: expect.any(Object),
         }),
+        // The built-in background profiles load from templates/background-profiles.
+        expect.objectContaining({
+          get: expect.any(Function),
+        }),
       );
+      const profiles = vi.mocked(HostToolsBridge).mock.calls[0][2] as ReadonlyMap<string, unknown>;
+      expect([...profiles.keys()].sort()).toEqual(['researcher', 'script-writer']);
       const ctx = result._unsafeUnwrap();
       expect(ctx.hostToolsBridge).toBeDefined();
     });

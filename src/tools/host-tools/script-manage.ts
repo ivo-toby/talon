@@ -13,6 +13,16 @@ import type { ScriptService } from '../../scripts/service.js';
 import type { ScriptFile } from '../../scripts/store.js';
 import { ScriptError } from '../../scripts/types.js';
 
+/** The actions that the built-in script-writer may use. */
+const SCRIPT_WRITER_ACTIONS: ReadonlySet<string> = new Set([
+  'guide',
+  'tools',
+  'show',
+  'list',
+  'save',
+  'test',
+]);
+
 /** Arguments accepted by the script.manage tool. */
 export interface ScriptManageArgs {
   action:
@@ -118,6 +128,10 @@ export class ScriptManageHandler {
       return fail(
         'script.manage: invalid action. Must be one of: guide, tools, save, test, request_approval, list, show, search, pin, unpin',
       );
+    }
+
+    if (context.builtinProfile === 'script-writer' && !SCRIPT_WRITER_ACTIONS.has(action)) {
+      return fail(`the script-writer cannot use ${action}`);
     }
 
     if (action === 'guide') {

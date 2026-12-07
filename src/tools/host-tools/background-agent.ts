@@ -21,8 +21,22 @@ import type { VoiceObservationContext } from '../../observability/langfuse/voice
 import type { A2ATaskRepository } from '../../core/database/repositories/a2a-task-repository.js';
 import { a2aChainDisablesNativeTools } from '../../a2a/a2a-native-tools.js';
 import { personaAllowsNativeTools } from '../../personas/persona-native-tools.js';
+import {
+  isBuiltinProfileName,
+  type BuiltinProfile,
+  type BuiltinProfileName,
+} from '../../subagents/background/builtin-profiles.js';
+import { checkResearcherTools } from '../../subagents/background/builtin-tools.js';
+import type { ScriptService } from '../../scripts/service.js';
+import type { CanonicalMcpServer } from '../../providers/provider-types.js';
 
 const DEFAULT_BACKGROUND_CONTEXT_RECENT_MESSAGE_COUNT = 10;
+
+/** Longest a `wait: true` spawn blocks, in minutes. */
+const MAX_WAIT_MINUTES = 30;
+
+/** Result cut for `wait: true` without a built-in profile. */
+const DEFAULT_WAIT_RESULT_LIMIT = 4_000;
 
 export interface BackgroundAgentArgs {
   action: 'spawn' | 'status' | 'cancel' | 'result' | 'profiles';
@@ -33,6 +47,10 @@ export interface BackgroundAgentArgs {
   workingDirectory?: string;
   timeoutMinutes?: number;
   sandbox?: boolean;
+  /** Block until the task finishes (at most 30 minutes) and return its result. */
+  wait?: boolean;
+  /** Researcher only: the tools it may call, as `<server>.<tool>`. */
+  tools?: string[];
 }
 
 interface BackgroundAgentHandlerDeps {
@@ -46,6 +64,10 @@ interface BackgroundAgentHandlerDeps {
   contextAssembler: ContextAssembler;
   loadedSkills: LoadedSkill[];
   toolInstructions: Map<string, string>;
+  /** The built-in profiles (researcher, script-writer). */
+  builtinProfiles: ReadonlyMap<BuiltinProfileName, BuiltinProfile>;
+  /** The script service, or null while scripts are off. */
+  getScriptService: () => Pick<ScriptService, 'listTools'> | null;
   /**
    * A2A task lookup. When the spawning run executes an A2A task, a persona
    * up its delegation chain that opted out of native tools restricts the
@@ -137,14 +159,34 @@ export class BackgroundAgentHandler {
       return this.errorResult(requestId, 'sandbox must be a boolean when provided');
     }
 
-    const personaRowResult = this.deps.personaRepository.findById(context.personaId);
-    if (personaRowResult.isErr() || !personaRowResult.value) {
-      return this.errorResult(requestId, `Persona not found: ${context.personaId}`);
+    if (args.wait !== undefined && typeof args.wait !== 'boolean') {
+      return this.errorResult(requestId, 'wait must be a boolean when provided');
+    }
+
+    if (
+      args.tools !== undefined &&
+      (!Array.isArray(args.tools) || args.tools.some((tool) => typeof tool !== 'string'))
+    ) {
+      return this.errorResult(requestId, 'tools must be an array of strings when provided');
     }
 
     // Normalize profile name once upfront so lookup, error messages, and
     // manager input all use the same trimmed value.
     const profileName = args.profile?.trim();
+    const builtinName =
+      profileName !== undefined && isBuiltinProfileName(profileName) ? profileName : undefined;
+    const builtin = builtinName ? this.deps.builtinProfiles.get(builtinName) : undefined;
+    if (builtinName && !builtin) {
+      return this.errorResult(requestId, `Built-in profile "${builtinName}" is not loaded`);
+    }
+    if (args.tools !== undefined && builtinName !== 'researcher') {
+      return this.errorResult(requestId, 'tools is only allowed for the researcher profile');
+    }
+
+    const personaRowResult = this.deps.personaRepository.findById(context.personaId);
+    if (personaRowResult.isErr() || !personaRowResult.value) {
+      return this.errorResult(requestId, `Persona not found: ${context.personaId}`);
+    }
 
     // When a profile is specified, use that persona instead of the spawning thread's persona
     // for building the runtime context (system prompt, skills, MCP servers, provider).
@@ -153,10 +195,13 @@ export class BackgroundAgentHandler {
     // and which have the `subagent.background` capability. The spawned background agent
     // inherits the *profile's* capabilities, not the caller's. A future enhancement
     // could restrict profile access via `subagent.background.profile:<name>`.
-    const targetPersonaName = profileName ?? personaRowResult.value.name;
+    // A built-in profile runs as the caller's persona: same identity, provider and model.
+    const targetPersonaName = builtin
+      ? personaRowResult.value.name
+      : (profileName ?? personaRowResult.value.name);
     const loadedPersonaResult = this.deps.personaLoader.getByName(targetPersonaName);
     if (loadedPersonaResult.isErr() || !loadedPersonaResult.value) {
-      if (profileName) {
+      if (profileName && !builtin) {
         const available = this.deps.personaLoader.listNames().join(', ') || 'none';
         return this.errorResult(
           requestId,
@@ -185,13 +230,15 @@ export class BackgroundAgentHandler {
     const allChannelNames = enabledChannelsResult.isOk()
       ? enabledChannelsResult.value.map((c) => c.name)
       : [currentChannelName];
-    const channelContext = [
-      'Available channels for channel_send tool:',
-      ...allChannelNames.map((name) =>
-        name === currentChannelName ? `  - ${name} (current thread)` : `  - ${name}`,
-      ),
-      `When sending messages, use channelId: "${currentChannelName}".`,
-    ].join('\n');
+    const channelContext = builtin
+      ? undefined
+      : [
+          'Available channels for channel_send tool:',
+          ...allChannelNames.map((name) =>
+            name === currentChannelName ? `  - ${name} (current thread)` : `  - ${name}`,
+          ),
+          `When sending messages, use channelId: "${currentChannelName}".`,
+        ].join('\n');
 
     // Generate a cache-friendly time context (10-min window instead of exact timestamp).
     const timeContext = buildTimeContext();
@@ -201,9 +248,10 @@ export class BackgroundAgentHandler {
     // A persona that opted out of native tools must not regain them by
     // delegating to a profile that still has them. Fail closed if the
     // caller's config cannot be loaded.
-    const callerResult = profileName
-      ? this.deps.personaLoader.getByName(personaRowResult.value.name)
-      : loadedPersonaResult;
+    const callerResult =
+      profileName && !builtin
+        ? this.deps.personaLoader.getByName(personaRowResult.value.name)
+        : loadedPersonaResult;
     const callerNativeToolsDisabled =
       callerResult.isErr() ||
       !callerResult.value ||
@@ -219,23 +267,31 @@ export class BackgroundAgentHandler {
           findTask: (taskId) => a2aRepo.findById(taskId),
           personaNativeTools: (name) => {
             const loaded = this.deps.personaLoader.getByName(name);
-            return loaded.isOk() && loaded.value ? personaAllowsNativeTools(loaded.value.config) : undefined;
+            return loaded.isOk() && loaded.value
+              ? personaAllowsNativeTools(loaded.value.config)
+              : undefined;
           },
         }));
     const disableNativeTools =
-      callerNativeToolsDisabled || a2aChainDisabled || !personaAllowsNativeTools(loadedPersona.config);
+      builtin !== undefined ||
+      callerNativeToolsDisabled ||
+      a2aChainDisabled ||
+      !personaAllowsNativeTools(loadedPersona.config);
 
-    const workerPersonaRowResult = profileName
-      ? this.deps.personaRepository.findByName(targetPersonaName)
-      : personaRowResult;
+    const workerPersonaRowResult =
+      profileName && !builtin
+        ? this.deps.personaRepository.findByName(targetPersonaName)
+        : personaRowResult;
 
     if (workerPersonaRowResult.isErr() || !workerPersonaRowResult.value) {
       return this.errorResult(requestId, `Worker persona not found: ${targetPersonaName}`);
     }
 
-    const personaSkills = this.deps.loadedSkills.filter((skill) =>
-      loadedPersona.config.skills.includes(skill.manifest.name),
-    );
+    const personaSkills = builtin
+      ? []
+      : this.deps.loadedSkills.filter((skill) =>
+          loadedPersona.config.skills.includes(skill.manifest.name),
+        );
     const runtimeContext = buildPersonaRuntimeContext({
       loadedPersona,
       resolvedSkills: personaSkills,
@@ -246,26 +302,29 @@ export class BackgroundAgentHandler {
     });
 
     let previousContext: string | undefined;
-    try {
-      previousContext =
-        this.deps.contextAssembler.assemble(
-          context.threadId,
-          DEFAULT_BACKGROUND_CONTEXT_RECENT_MESSAGE_COUNT,
-        ).text || undefined;
-    } catch (cause) {
-      if (context.voiceObservation) {
-        this.deps.logger.warn(
-          { threadId: context.threadId, voice: true, errorCategory: 'unknown' },
-          'background-agent: failed to assemble voice thread context',
-        );
-      } else {
-        this.deps.logger.warn(
-          {
-            threadId: context.threadId,
-            error: cause instanceof Error ? cause.message : String(cause),
-          },
-          'background-agent: failed to assemble prior thread context',
-        );
+    // Built-in agents get no thread context, so do not assemble it.
+    if (!builtin) {
+      try {
+        previousContext =
+          this.deps.contextAssembler.assemble(
+            context.threadId,
+            DEFAULT_BACKGROUND_CONTEXT_RECENT_MESSAGE_COUNT,
+          ).text || undefined;
+      } catch (cause) {
+        if (context.voiceObservation) {
+          this.deps.logger.warn(
+            { threadId: context.threadId, voice: true, errorCategory: 'unknown' },
+            'background-agent: failed to assemble voice thread context',
+          );
+        } else {
+          this.deps.logger.warn(
+            {
+              threadId: context.threadId,
+              error: cause instanceof Error ? cause.message : String(cause),
+            },
+            'background-agent: failed to assemble prior thread context',
+          );
+        }
       }
     }
 
@@ -308,11 +367,21 @@ export class BackgroundAgentHandler {
     const voiceToolAccess = context.voiceObservation
       ? filterVoiceMcpTools(resolvedCapabilities)
       : undefined;
-    const allowedMcpTools = (
+    const callerMcpTools = (
       voiceToolAccess?.allowedMcpTools ?? filterAllowedMcpTools(resolvedCapabilities)
     ).filter((toolName) => toolName !== 'background_agent');
+    if (builtin?.name === 'script-writer' && !callerMcpTools.includes('script_manage')) {
+      return this.errorResult(requestId, 'script-writer needs script.manage');
+    }
+    const allowedMcpTools = builtin
+      ? builtin.name === 'script-writer'
+        ? ['script_manage']
+        : []
+      : callerMcpTools;
     const deniedMcpTools = voiceToolAccess?.deniedMcpTools;
-    const sandbox = args.sandbox ?? loadedPersona.config.executionEnv?.sandboxDefault ?? false;
+    const sandbox = builtin
+      ? false
+      : (args.sandbox ?? loadedPersona.config.executionEnv?.sandboxDefault ?? false);
 
     if (sandbox && !allowedMcpTools.includes('execution_env')) {
       return this.errorResult(
@@ -343,27 +412,63 @@ export class BackgroundAgentHandler {
         ? loadedPersona.config.reasoningEffort
         : undefined;
 
-    const toolInstructionsBlock = resolveToolInstructions(
-      this.deps.toolInstructions,
-      allowedMcpTools,
-      buildPersonaRosterAppendix(
-        this.deps.personaLoader,
-        allowedMcpTools,
-        loadedPersona.config.name ?? targetPersonaName,
-        loadedPersona.resolvedCapabilities,
-      ),
-      loadedPersona.resolvedCapabilities,
-    );
+    const toolInstructionsBlock = builtin
+      ? ''
+      : resolveToolInstructions(
+          this.deps.toolInstructions,
+          allowedMcpTools,
+          buildPersonaRosterAppendix(
+            this.deps.personaLoader,
+            allowedMcpTools,
+            loadedPersona.config.name ?? targetPersonaName,
+            loadedPersona.resolvedCapabilities,
+          ),
+          loadedPersona.resolvedCapabilities,
+        );
 
+    let mcpServers = runtimeContext.mcpServers;
+    if (builtin?.name === 'script-writer') {
+      mcpServers = {};
+    } else if (builtin?.name === 'researcher') {
+      const service = this.deps.getScriptService();
+      if (service === null) {
+        return this.errorResult(requestId, 'built-in researcher needs the script runtime');
+      }
+      const checked = await checkResearcherTools({
+        names: args.tools ?? [],
+        serverNames: Object.keys(runtimeContext.mcpServers),
+        describe: (name) =>
+          service.listTools({ personaId: context.personaId, threadId: context.threadId, name }),
+      });
+      if (checked.isErr()) {
+        return this.errorResult(requestId, checked.error);
+      }
+      mcpServers = {};
+      for (const server of new Set(checked.value.map((t) => t.server))) {
+        const base: CanonicalMcpServer | undefined = runtimeContext.mcpServers[server];
+        if (!base || base.transport === 'sdk') continue;
+        mcpServers[server] = {
+          ...base,
+          allowedTools: checked.value.filter((t) => t.server === server).map((t) => t.tool),
+        };
+      }
+    }
+
+    const waitBoundMs = Math.min(args.timeoutMinutes ?? 30, MAX_WAIT_MINUTES) * 60_000;
+    const spawnStartedAt = Date.now();
     const spawnResult = await this.deps.backgroundAgentManager.spawn({
       prompt: args.prompt,
       personaPrompt: runtimeContext.personaPrompt,
-      threadContext: previousContext,
-      channelContext,
+      ...(builtin
+        ? {}
+        : {
+            threadContext: previousContext,
+            channelContext,
+            toolInstructions: toolInstructionsBlock || undefined,
+          }),
       timeContext,
-      toolInstructions: toolInstructionsBlock || undefined,
       hasSkills: personaSkills.length > 0,
-      mcpServers: runtimeContext.mcpServers,
+      mcpServers,
       personaId: context.personaId,
       workerPersonaId: workerPersonaRowResult.value.id,
       threadId: context.threadId,
@@ -376,6 +481,8 @@ export class BackgroundAgentHandler {
       executionEnvDefaults: loadedPersona.config.executionEnv,
       ...(disableNativeTools ? { disableNativeTools: true } : {}),
       ...(profileName ? { profileName } : {}),
+      ...(builtin ? { builtinProfile: builtin } : {}),
+      ...(args.wait === true ? { waitForSlotMs: waitBoundMs } : {}),
       ...(resolvedModel ? { model: resolvedModel } : {}),
       ...(resolvedReasoningEffort ? { reasoningEffort: resolvedReasoningEffort } : {}),
       ...(args.workingDirectory ? { workingDirectory: args.workingDirectory } : {}),
@@ -388,11 +495,43 @@ export class BackgroundAgentHandler {
       return this.errorResult(requestId, spawnResult.error.message);
     }
 
+    const taskId = spawnResult.value;
+    if (args.wait !== true) {
+      return {
+        requestId,
+        tool: BackgroundAgentHandler.manifest.name,
+        status: 'success',
+        result: { taskId },
+      };
+    }
+
+    const remainingMs = Math.max(0, waitBoundMs - (Date.now() - spawnStartedAt));
+    const task = await this.deps.backgroundAgentManager.waitForTask(
+      taskId,
+      remainingMs,
+      context.abortSignal,
+    );
+    if (task === null) {
+      if (context.abortSignal?.aborted) {
+        await this.deps.backgroundAgentManager.cancel(taskId);
+        return this.errorResult(requestId, `Run stopped; background task ${taskId} cancelled`);
+      }
+      return {
+        requestId,
+        tool: BackgroundAgentHandler.manifest.name,
+        status: 'success',
+        result: { taskId, status: 'running' },
+      };
+    }
+
+    const limit = builtin?.resultLimit ?? DEFAULT_WAIT_RESULT_LIMIT;
+    const full = task.output ?? task.error ?? '';
+    const cut = full.length > limit;
     return {
       requestId,
       tool: BackgroundAgentHandler.manifest.name,
       status: 'success',
-      result: { taskId: spawnResult.value },
+      result: { taskId, status: task.status, result: cut ? full.slice(0, limit) : full, cut },
     };
   }
 
@@ -498,7 +637,14 @@ export class BackgroundAgentHandler {
   }
 
   private profiles(requestId: string): ToolCallResult {
-    const profiles = this.deps.personaLoader.listProfiles();
+    const profiles = [
+      ...[...this.deps.builtinProfiles.values()].map((p) => ({
+        name: p.name,
+        description: p.description,
+        builtIn: true,
+      })),
+      ...this.deps.personaLoader.listProfiles(),
+    ];
     return {
       requestId,
       tool: BackgroundAgentHandler.manifest.name,

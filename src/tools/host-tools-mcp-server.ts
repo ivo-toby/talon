@@ -868,7 +868,18 @@ const TOOLS = [
         profile: {
           type: 'string' as const,
           description:
-            'Persona name to use as the background agent profile. Call with action "profiles" first to see available options with descriptions. When provided, the named persona\'s system prompt, skills, model, and provider are used instead of the spawning thread\'s persona.',
+            'Profile to run: a built-in ("researcher", "script-writer") or a persona name. Call with action "profiles" first to see the options. A persona profile uses that persona\'s system prompt, skills, model, and provider. The researcher needs "tools" as <server>.<tool> names.',
+        },
+        wait: {
+          type: 'boolean' as const,
+          description:
+            'Spawn only: block until the task finishes (at most 30 minutes) and return its result.',
+        },
+        tools: {
+          type: 'array' as const,
+          items: { type: 'string' as const },
+          maxItems: 10,
+          description: 'Researcher only: the read tools it may call, each as <server>.<tool>.',
         },
         workingDirectory: {
           type: 'string' as const,

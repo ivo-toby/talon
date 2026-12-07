@@ -8,6 +8,7 @@
  * The daemon orchestrator calls start methods after receiving the context.
  */
 
+import { loadBuiltinProfiles } from '../subagents/background/builtin-profiles.js';
 import { checkContextBudget, observerTranscriptMaxChars } from '../core/config/context-budget.js';
 import { RunRegistry } from './run-registry.js';
 import { RunStopService, StopCommandHandler } from './run-stop.js';
@@ -355,6 +356,21 @@ export async function bootstrap(
   if (scriptGuide === undefined) {
     logger.warn('bootstrap: the script authoring guide was not found');
   }
+
+  // 8a''. The built-in background profiles. A load error stops the boot.
+  const builtinProfilesResult = loadBuiltinProfiles([
+    join(import.meta.dirname, '../templates/background-profiles'),
+    join(process.cwd(), 'templates/background-profiles'),
+  ]);
+  if (builtinProfilesResult.isErr()) {
+    return err(
+      new DaemonError(
+        `Failed to load built-in background profiles: ${builtinProfilesResult.error.message}`,
+        builtinProfilesResult.error,
+      ),
+    );
+  }
+  const builtinProfiles = builtinProfilesResult.value;
 
   // 8b. Load sub-agents (optional — if the directory does not exist, skip)
   //     Load from three sources in priority order (later overrides earlier):
@@ -1407,10 +1423,14 @@ export async function bootstrap(
     imageContextSource,
   } as Omit<DaemonContext, 'hostToolsBridge'> & { hostToolsBridge?: HostToolsBridge };
 
-  const hostToolsBridge = new HostToolsBridge(partialCtx as DaemonContext, {
-    images: imageLookupAccess,
-    findings: findingRepository,
-  });
+  const hostToolsBridge = new HostToolsBridge(
+    partialCtx as DaemonContext,
+    {
+      images: imageLookupAccess,
+      findings: findingRepository,
+    },
+    builtinProfiles,
+  );
   backgroundAgentManager?.setHostToolsBridge(hostToolsBridge);
   partialCtx.hostToolsBridge = hostToolsBridge;
   hostToolsBridge.setScriptGuide(scriptGuide);
