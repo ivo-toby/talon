@@ -591,6 +591,7 @@ export class BackgroundAgentManager {
       undefined,
       'Cancelled by user',
     );
+    this.resolveWaiters(taskId);
     // A persisted task may outlive its in-memory process after a restart.
     // Treat that missing classification as unknown so cleanup failures stay
     // content-free instead of falling back to the ordinary raw-error log.
@@ -667,6 +668,7 @@ export class BackgroundAgentManager {
       process.observation?.update({ statusMessage: 'Daemon shutting down' });
       process.observation?.end();
       this.deps.repository.updateStatus(taskId, 'cancelled', undefined, 'Daemon shutting down');
+      this.resolveWaiters(taskId);
       this.cleanupTask(taskId);
       await this.destroyOwnedExecutionEnv(
         taskId,
@@ -807,6 +809,18 @@ export class BackgroundAgentManager {
     this.notifyCompletion(taskId, privacy);
     this.cleanupTask(taskId);
     await this.destroyOwnedExecutionEnv(taskId, privacy);
+  }
+
+  /** Resolves waiters with the stored task, without queuing a completion message. */
+  private resolveWaiters(taskId: string): void {
+    const waiting = this.waiters.get(taskId);
+    if (!waiting || waiting.size === 0) return;
+    const taskResult = this.deps.repository.findById(taskId);
+    if (taskResult.isErr() || !taskResult.value) return;
+    this.waiters.delete(taskId);
+    for (const resolve of [...waiting]) {
+      resolve(taskResult.value);
+    }
   }
 
   /** Hands the finished task to its waiters; with none, queues the completion message. */

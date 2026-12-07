@@ -1814,6 +1814,24 @@ describe('BackgroundAgentManager', () => {
       expect(queueManager.enqueue as any).toHaveBeenCalledTimes(2);
     });
 
+    it('resolves waiters with the cancelled task on cancel', async () => {
+      const manager = createManager();
+      const taskId = (await manager.spawn(spawnInput))._unsafeUnwrap();
+      const waiting = manager.waitForTask(taskId, 60_000);
+      await manager.cancel(taskId);
+      expect((await waiting)?.status).toBe('cancelled');
+      expect(queueManager.enqueue as any).not.toHaveBeenCalled();
+    });
+
+    it('resolves waiters with the cancelled task on shutdown', async () => {
+      const manager = createManager();
+      const taskId = (await manager.spawn(spawnInput))._unsafeUnwrap();
+      const waiting = manager.waitForTask(taskId, 60_000);
+      await manager.shutdown();
+      expect((await waiting)?.status).toBe('cancelled');
+      expect(queueManager.enqueue as any).not.toHaveBeenCalled();
+    });
+
     it('waits for a free slot when waitForSlotMs is set', async () => {
       vi.useFakeTimers();
       try {
