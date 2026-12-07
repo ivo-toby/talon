@@ -1,0 +1,6 @@
+name: researcher
+description: "Answers one question about one or more tools by calling them with small, harmless requests. Read tools only. Returns the shape of the output, not the output."
+inherit: named-tools
+hostTools: []
+skills: []
+resultLimit: 4000
