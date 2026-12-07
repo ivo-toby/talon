@@ -37,7 +37,7 @@ clarification.
 Two profiles ship with Talon. Spawn them with `action: "spawn"` and `wait: true`.
 
 - `researcher`: finds out what a tool returns before you promise it. Set `tools` to 1 to 10 read tools in `<server>.<tool>` form. Put one question in `prompt`. It returns `result`, at most 4000 characters.
-- `script-writer`: writes and tests one script from an approved specification. Put the full `spec.md` and the research answers in `prompt`. It returns the script name, version, test result and unfinished parts. It never requests approval, so you request it after it returns.
+- `script-writer`: writes and tests one script from an approved specification. Put the full `spec.md` and the research answers in `prompt`. It returns the script name, the `versionId`, the test result and unfinished parts. It never requests approval, so you request it after it returns.
 
 A built-in agent sees only your task. Put everything it needs in the task: the question, or the full `spec.md` and the research answers.
 

@@ -10,7 +10,7 @@ You write and test one Talon script from a specification the user has already ap
 6. Do not request approval. Do not change `spec.md`.
 7. When you finish, return these four things in this order:
    - the script name,
-   - the version,
+   - the `versionId` that `save` returned,
    - the test result,
    - the parts of the task you did not finish.
 

@@ -15,10 +15,10 @@ Use a script for a routine with fixed steps that repeats. If each run needs judg
 
 ## Procedure
 You, the main agent:
-1. Research each tool the script needs. Spawn `researcher` with `background_agent` (`action: "spawn"`, `profile: "researcher"`, `wait: true`, `tools`, one question in `prompt`).
+1. Research each tool the script uses. Spawn `researcher` with `background_agent` (`action: "spawn"`, `profile: "researcher"`, `wait: true`, `tools`, one question in `prompt`).
 2. Settle the specification (above).
-3. Spawn `script-writer` the same way, with the full `spec.md` and the research answers in `prompt`. It returns name, version, test result and unfinished parts.
-4. Call `script_manage` with `request_approval` and `versionId`. Then wait for the user's approval.
+3. Spawn `script-writer` the same way, with the full `spec.md` and the research answers in `prompt`. It returns the script name, the `versionId`, the test result and unfinished parts.
+4. Call `script_manage` with `request_approval` and that `versionId`. Then wait for approval.
 5. After approval, start one run with `script_run` (`name`, optional `input`). To repeat it, call `schedule_manage` with `action: "create"`, `cronExpr`, `label`, `script: "<name>"` and optional `input`. Leave out `prompt` and `promptFile`. Never schedule a prompt that calls `script_run`. Never use a cron expression for a single run.
 6. `list` shows `approvedVersion`. A newer draft does not hide it.
 

@@ -175,8 +175,16 @@ agentRunner:
 backgroundAgent:
   enabled: true
   maxConcurrent: 3
-  defaultProvider: claude-code
+  defaultProvider: openai-compatible
   providers:
+    openai-compatible:
+      enabled: true
+      command: node
+      contextWindowTokens: 256000
+      options:
+        baseUrl: http://mac.local:11434/v1
+        defaultModel: qwen3-coder:30b
+        providerId: ollama-mac
     claude-code:
       enabled: true
       command: claude
@@ -643,15 +651,15 @@ personas:
 Talon ships two background profiles for research and script building:
 
 - `researcher` finds out what a tool returns before you promise it. Spawn it with `action: "spawn"`, `profile: "researcher"` and `wait: true`. Set `tools` to 1 to 10 read tools, each named `<server>.<tool>`. Put one question in `prompt`. It returns `result`, at most 4,000 characters.
-- `script-writer` writes and tests one script from an approved specification. Spawn it with `action: "spawn"`, `profile: "script-writer"` and `wait: true`. Put the full `spec.md` and the research answers in `prompt`. It returns the script name, version, test result and unfinished parts. It never requests approval.
+- `script-writer` writes and tests one script from an approved specification. Spawn it with `action: "spawn"`, `profile: "script-writer"` and `wait: true`. Put the full `spec.md` and the research answers in `prompt`. It returns the script name, the `versionId`, the test result and unfinished parts. It never requests approval.
 
 A built-in agent sees only its task, so put everything it needs in the task. A wait lasts at most 30 minutes. On timeout the call returns `status: "running"`, and the result arrives later as a message.
 
 Built-in profiles run only on a background provider that enforces MCP `allowedTools`. Today only `openai-compatible` does. Other providers need a filtering MCP proxy first, which [issue #363](https://github.com/ivo-toby/talon/issues/363) tracks.
 
-Persona names `researcher` and `script-writer` are reserved. Config load fails if a persona uses either name. `backgroundAgent.defaultProvider` defaults to `openai-compatible`, so a fresh setup runs built-in profiles without more configuration.
+Persona names `researcher` and `script-writer` are reserved. Config load fails if a persona uses either name. `backgroundAgent.defaultProvider` defaults to `openai-compatible`. That provider must still be enabled under `backgroundAgent.providers`, with `options.baseUrl` and `options.defaultModel` set. A persona whose own `provider` is enabled under `backgroundAgent.providers` runs its background agents on that provider instead. For such a persona, set `backgroundProvider: openai-compatible` to run built-in profiles.
 
-Parallel tool calls: Mastra runs up to 10 tool calls from one model step at the same time (default `DEFAULT_TOOL_CALL_CONCURRENCY` in `node_modules/@mastra/core/dist/evented-execution-4C5qBV8d.js`, line 80446), and Talon sets no lower limit in `src/providers/openai-compatible/agent-cli/index.ts`, line 360, so researchers requested in one step start at the same time. This comes from reading the code, not from a live run, and tools that need approval or suspend run one at a time.
+Parallel tool calls: When the main agent runs on `openai-compatible`, Mastra runs up to 10 tool calls from one step at the same time (default in `node_modules/@mastra/core/dist/evented-execution-4C5qBV8d.js`, line 80446). Talon sets no lower limit in `src/providers/openai-compatible/agent-cli/index.ts`, line 360. At most `backgroundAgent.maxConcurrent` (default 3) background tasks run at once. A spawn with `wait: true` waits for a free slot for a short time, then fails. If any tool in the active set needs approval or can suspend, all tool calls run one at a time. This comes from reading the code and is not verified in a live run.
 
 ---
 
