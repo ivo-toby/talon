@@ -549,22 +549,29 @@ backgroundAgent:
   enabled: true
   maxConcurrent: 3
   defaultTimeoutMinutes: 30
-  defaultProvider: claude-code
+  defaultProvider: openai-compatible # the default; built-in profiles need it
   providers:
+    openai-compatible:
+      enabled: true
+      command: node
+      contextWindowTokens: 256000
+      options:
+        baseUrl: ${OLLAMA_BASE_URL}
+        defaultModel: ${OLLAMA_AGENT_MODEL}
+        providerId: ollama
     claude-code:
       enabled: true
       command: claude
       contextWindowTokens: 200000
-    # Any of the other providers (gemini-cli, codex-cli, openai-compatible)
-    # can be enabled here the same way they are in `agentRunner.providers`.
+    # gemini-cli and codex-cli can be enabled here the same way they are in `agentRunner.providers`.
 ```
 
-| Option                  | Meaning                                                          |
-| ----------------------- | ---------------------------------------------------------------- |
-| `enabled`               | Globally enable or disable background workers                    |
-| `maxConcurrent`         | Maximum number of background provider workers allowed at once    |
-| `defaultTimeoutMinutes` | Default wall-clock timeout when a tool call does not provide one |
-| `defaultProvider`       | Provider used for tasks that do not specify one explicitly       |
+| Option                  | Meaning                                                                             |
+| ----------------------- | ----------------------------------------------------------------------------------- |
+| `enabled`               | Globally enable or disable background workers                                       |
+| `maxConcurrent`         | Maximum number of background provider workers allowed at once                       |
+| `defaultTimeoutMinutes` | Default wall-clock timeout when a tool call does not provide one                    |
+| `defaultProvider`       | Provider used for tasks that do not name one. Default: `openai-compatible`          |
 | `providers`             | Per-provider config; mirrors `agentRunner.providers`             |
 
 ##### Per-persona override
@@ -602,7 +609,7 @@ backgroundAgent:
   enabled: true
   maxConcurrent: 2
   defaultTimeoutMinutes: 30
-  defaultProvider: openai-compatible # or keep claude-code and opt in per task
+  defaultProvider: openai-compatible # the default
   providers:
     openai-compatible:
       enabled: true
@@ -619,7 +626,7 @@ Notes:
 - **Credentials are shared.** The background factory resolves them the same way the foreground one does — `auth.providers.<options.providerId>` first (e.g. `auth.providers.ollama`), falling back to `auth.providers.openai-compatible`. Nothing extra under `auth:` is needed if the agentRunner entry already works.
 - **Background runs don't stream.** The wrapper still runs Mastra's streaming API internally, but only emits a terminal summary on stdout and writes the full response to a temp `last-message.txt` file. This bypasses the 100 KB stdout buffer cap, so long outputs are never truncated.
 - **Tool calls still execute.** The background worker uses the same filtered host-tools MCP bridge as `claude-code`/`codex-cli` background workers; per-persona capabilities apply. Tool-call messages just aren't streamed to a channel because background runs don't have a live connection.
-- **Per-task override.** If you'd rather keep `defaultProvider: claude-code` and only route specific tasks through `openai-compatible`, pass the provider explicitly when dispatching the background task (same mechanism as routing to `codex-cli`).
+- **Per-task override.** Pass a provider explicitly when you dispatch a background task (same mechanism as routing to `codex-cli`). Built-in profiles run only on `openai-compatible`, so keep that provider for them.
 
 To let a persona use the feature, grant `subagent.background`:
 
@@ -630,6 +637,21 @@ personas:
       allow:
         - subagent.background
 ```
+
+#### Built-in background profiles
+
+Talon ships two background profiles for research and script building:
+
+- `researcher` finds out what a tool returns before you promise it. Spawn it with `action: "spawn"`, `profile: "researcher"` and `wait: true`. Set `tools` to 1 to 10 read tools, each named `<server>.<tool>`. Put one question in `prompt`. It returns `result`, at most 4,000 characters.
+- `script-writer` writes and tests one script from an approved specification. Spawn it with `action: "spawn"`, `profile: "script-writer"` and `wait: true`. Put the full `spec.md` and the research answers in `prompt`. It returns the script name, version, test result and unfinished parts. It never requests approval.
+
+A built-in agent sees only its task, so put everything it needs in the task. A wait lasts at most 30 minutes. On timeout the call returns `status: "running"`, and the result arrives later as a message.
+
+Built-in profiles run only on a background provider that enforces MCP `allowedTools`. Today only `openai-compatible` does. Other providers need a filtering MCP proxy first, which [issue #363](https://github.com/ivo-toby/talon/issues/363) tracks.
+
+Persona names `researcher` and `script-writer` are reserved. Config load fails if a persona uses either name. `backgroundAgent.defaultProvider` defaults to `openai-compatible`, so a fresh setup runs built-in profiles without more configuration.
+
+Parallel tool calls: Mastra runs up to 10 tool calls from one model step at the same time (default `DEFAULT_TOOL_CALL_CONCURRENCY` in `node_modules/@mastra/core/dist/evented-execution-4C5qBV8d.js`, line 80446), and Talon sets no lower limit in `src/providers/openai-compatible/agent-cli/index.ts`, line 360, so researchers requested in one step start at the same time. This comes from reading the code, not from a live run, and tools that need approval or suspend run one at a time.
 
 ---
 

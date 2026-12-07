@@ -75,6 +75,13 @@ describe('script authoring guide', () => {
     expect(guide).toContain('Do not write code before the user says yes to the specification.');
   });
 
+  it('tells the agent to research tools and hand the build to the script-writer', () => {
+    const guide = read('templates/script-authoring.md');
+    expect(guide).toContain('researcher');
+    expect(guide).toContain('script-writer');
+    expect(guide.length).toBeLessThanOrEqual(8000);
+  });
+
   it('keeps the tool instruction files at most 400 characters', () => {
     for (const name of ['script.manage.md', 'script.run.md']) {
       expect(read(`templates/tool-instructions/${name}`).length).toBeLessThanOrEqual(400);

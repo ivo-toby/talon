@@ -199,7 +199,7 @@ If both providers are configured, ask: **"Which should be the default for conver
 npx talonctl set-default-provider --name <choice> --context agent-runner
 ```
 
-Then: **"And for background tasks?"** (explain: background tasks run async, cheaper/faster models work well here)
+Then: **"And for background tasks?"** (explain: background tasks run async, cheaper/faster models work well here. The built-in `researcher` and `script-writer` profiles run only on `openai-compatible`, so choose it when it is configured.)
 
 ```bash
 npx talonctl set-default-provider --name <choice> --context background

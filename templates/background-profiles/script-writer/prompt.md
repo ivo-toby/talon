@@ -13,3 +13,5 @@ You write and test one Talon script from a specification the user has already ap
    - the version,
    - the test result,
    - the parts of the task you did not finish.
+
+This four-part return wins over any closing-line rule from the ponytail skill.
