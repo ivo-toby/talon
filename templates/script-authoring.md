@@ -59,7 +59,7 @@ Import from `talon`. Tool names are `<server>.<tool>`.
 - `model.judge({ prompt: "triage", input, schema })` asks a model. `prompt` is a file name in `prompts/` without `.md`. `schema` has `type: "object"`, at most 16384 characters, and the same keyword rules as `inputSchema`. `input` is at most 200000 characters. List `model.judge` in `tools`.
 - `decide.ifjev(question, state, threshold?)` asks a decision model for a typed judgment. Also `findMeaning`, `partitionMeaning`, `rankMeaning`, `changedMeaning`, `askNoul` and `askScore`. The `tools` action must list `model.decide` first. Then add it to the manifest `tools`. Ask literal English questions. Do dates and math in code.
 - A failed call throws `TalonToolError` with a `code`.
-- An MCP tool (not `talon.` or `model.`) returns an object, or `{ content: [{ type: "text", text }] }`. Parse JSON text. Write stubs in the same shape.
+- An MCP tool (not `talon.` or `model.`) returns an object, or `{ content: [{ type: "text", text }] }`. Parse JSON text. Never guess fields. Write stubs in the same shape.
 
 ## Modes
 - Unit: runs each `tests.json` case with no real tool. Each `stubs` key is a tool name with its answers, used in order. Every call needs a stub, write and `model.*` tools too. A call without one fails with `NO_STUB`. `expect` holds `ok` (default true, `false` means the case must fail), `result` and the ordered `writes`.
