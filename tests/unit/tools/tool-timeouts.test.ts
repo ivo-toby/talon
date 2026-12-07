@@ -29,3 +29,12 @@ describe('getHostToolRequestTimeoutMs for subagent.background', () => {
     );
   });
 });
+
+describe('HOST_TOOLS_MAX_REQUEST_TIMEOUT_MS', () => {
+  it('covers the longest wait plus grace', async () => {
+    const { HOST_TOOLS_MAX_REQUEST_TIMEOUT_MS } = await import(
+      '../../../src/tools/tool-timeouts.js'
+    );
+    expect(HOST_TOOLS_MAX_REQUEST_TIMEOUT_MS).toBe(30 * 60_000 + 5_000);
+  });
+});

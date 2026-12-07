@@ -2,6 +2,7 @@ import {
   extractProviderErrorDiagnostic,
   type ProviderErrorDiagnostic,
 } from '../providers/openai-compatible/agent-cli/error-diagnostics.js';
+import { HOST_TOOLS_MAX_REQUEST_TIMEOUT_MS } from '../tools/tool-timeouts.js';
 import { join } from 'node:path';
 import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
 import { v4 as uuidv4 } from 'uuid';
@@ -1376,6 +1377,7 @@ export class AgentRunner {
                     ...sdkSkillServer,
                     __talond_host_tools: {
                       transport: 'stdio',
+                      timeoutMs: HOST_TOOLS_MAX_REQUEST_TIMEOUT_MS,
                       command: process.execPath,
                       args: [
                         join(import.meta.dirname, '../../dist/tools/host-tools-mcp-server.js'),

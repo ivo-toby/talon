@@ -472,6 +472,8 @@ describe('BackgroundAgentManager', () => {
     >;
     expect(mcpServers['__talond_host_tools']).toMatchObject({
       command: process.execPath,
+      // Long host tool calls (wait: true) must outlive the 60 s MCP client default.
+      timeoutMs: 30 * 60_000 + 5_000,
       env: expect.objectContaining({
         TALOND_BRIDGE_SECRET: expect.any(String),
       }),

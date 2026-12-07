@@ -19,12 +19,26 @@ export const PERSONA_SEND_DEFAULT_MAX_WAIT_MS =
 /** Maximum supported sync wait for persona.send and persona.task_status. */
 export const PERSONA_TASK_WAIT_MAX_MS = 30 * 60 * 1000;
 
+/**
+ * Longest a host tool request may take, including grace. Set as the MCP client
+ * timeout of every `__talond_host_tools` server, so the agent side never gives
+ * up before the bridge's own per-tool timeout does.
+ */
+export const HOST_TOOLS_MAX_REQUEST_TIMEOUT_MS =
+  PERSONA_TASK_WAIT_MAX_MS + HOST_TOOLS_TIMEOUT_GRACE_MS;
+
 export function resolvePersonaTaskWaitMs(requestedMs?: unknown, fallbackMs?: number): number {
   if (typeof requestedMs !== 'number' || !Number.isInteger(requestedMs) || requestedMs <= 0) {
     return fallbackMs ?? PERSONA_SEND_DEFAULT_MAX_WAIT_MS;
   }
 
   return Math.min(requestedMs, PERSONA_TASK_WAIT_MAX_MS);
+}
+
+/** Bound of a `background_agent` spawn with `wait: true`: the task timeout, at most 30 minutes. */
+export function resolveBackgroundWaitMs(timeoutMinutes?: number): number {
+  const minutes = timeoutMinutes !== undefined && timeoutMinutes > 0 ? timeoutMinutes : 30;
+  return Math.min(minutes * 60_000, PERSONA_TASK_WAIT_MAX_MS);
 }
 
 export function getHostToolRequestTimeoutMs(
@@ -40,9 +54,11 @@ export function getHostToolRequestTimeoutMs(
   }
 
   if (normalizedToolName === 'subagent.background' && args.wait === true) {
-    const minutes =
-      typeof args.timeoutMinutes === 'number' && args.timeoutMinutes > 0 ? args.timeoutMinutes : 30;
-    return resolvePersonaTaskWaitMs(Math.min(minutes, 30) * 60_000) + HOST_TOOLS_TIMEOUT_GRACE_MS;
+    return (
+      resolveBackgroundWaitMs(
+        typeof args.timeoutMinutes === 'number' ? args.timeoutMinutes : undefined,
+      ) + HOST_TOOLS_TIMEOUT_GRACE_MS
+    );
   }
 
   if (normalizedToolName === 'script.manage' || normalizedToolName === 'script.run') {

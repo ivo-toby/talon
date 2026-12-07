@@ -27,13 +27,11 @@ import {
   type BuiltinProfileName,
 } from '../../subagents/background/builtin-profiles.js';
 import { checkResearcherTools } from '../../subagents/background/builtin-tools.js';
+import { resolveBackgroundWaitMs } from '../tool-timeouts.js';
 import type { ScriptService } from '../../scripts/service.js';
 import type { CanonicalMcpServer } from '../../providers/provider-types.js';
 
 const DEFAULT_BACKGROUND_CONTEXT_RECENT_MESSAGE_COUNT = 10;
-
-/** Longest a `wait: true` spawn blocks, in minutes. */
-const MAX_WAIT_MINUTES = 30;
 
 /** Result cut for `wait: true` without a built-in profile. */
 const DEFAULT_WAIT_RESULT_LIMIT = 4_000;
@@ -454,7 +452,7 @@ export class BackgroundAgentHandler {
       }
     }
 
-    const waitBoundMs = Math.min(args.timeoutMinutes ?? 30, MAX_WAIT_MINUTES) * 60_000;
+    const waitBoundMs = resolveBackgroundWaitMs(args.timeoutMinutes);
     const spawnStartedAt = Date.now();
     const spawnResult = await this.deps.backgroundAgentManager.spawn({
       prompt: args.prompt,
