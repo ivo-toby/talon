@@ -4799,6 +4799,58 @@ describe('AgentRunner', () => {
       expect(queryCall.timeoutMs).toBe(45 * 60 * 1000);
     });
 
+    function registryWith(providerExtra: Record<string, unknown>) {
+      return {
+        getDefault: vi.fn().mockReturnValue({
+          provider: {
+            name: 'timeout-sdk',
+            ...providerExtra,
+            createExecutionStrategy: () => ({
+              type: 'sdk' as const,
+              supportsSessionResumption: true as const,
+              run: vi.fn(() => makeProviderStream()),
+            }),
+            prepareBackgroundInvocation: vi.fn(),
+            parseBackgroundResult: vi.fn(),
+            estimateContextUsage: vi.fn().mockReturnValue({
+              inputTokens: 0,
+              metrics: { input_tokens: 0 },
+            }),
+          },
+          config: makeAgentRunnerProviderConfig({
+            command: 'timeout-sdk',
+            contextWindowTokens: 1000,
+            contextManagement: makeContextManagement({ triggerMetric: 'input_tokens' }),
+          }),
+        }),
+      } as any;
+    }
+
+    it('registers the run deadline from the query timeout with the bridge', async () => {
+      ctx.config.agentRunner.defaultProvider = 'timeout-sdk';
+      ctx.providerRegistry = registryWith({});
+      const before = Date.now();
+      await runner.run(makeQueueItem());
+      const after = Date.now();
+      const auth = ctx.hostToolsBridge.registerRunAuthentication.mock.calls[0]?.[0] as {
+        runDeadline?: number;
+        toolWaitSupported?: boolean;
+      };
+      expect(auth.runDeadline).toBeGreaterThanOrEqual(before + 10 * 60 * 1000);
+      expect(auth.runDeadline).toBeLessThanOrEqual(after + 10 * 60 * 1000);
+      expect(auth.toolWaitSupported).toBeUndefined();
+    });
+
+    it('marks tool waits as supported when the provider honours the MCP server timeout', async () => {
+      ctx.config.agentRunner.defaultProvider = 'timeout-sdk';
+      ctx.providerRegistry = registryWith({ honorsMcpServerTimeout: true });
+      await runner.run(makeQueueItem());
+      const auth = ctx.hostToolsBridge.registerRunAuthentication.mock.calls[0]?.[0] as {
+        toolWaitSupported?: boolean;
+      };
+      expect(auth.toolWaitSupported).toBe(true);
+    });
+
     it('calls return() on the active iterator when timeout fires on a slow-resolving stream', async () => {
       // Use a very short timeout so the test is fast.
       const shortRunner = new AgentRunner(ctx, { queryTimeoutMs: 50 });

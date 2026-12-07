@@ -41,4 +41,4 @@ Two profiles ship with Talon. Spawn them with `action: "spawn"` and `wait: true`
 
 A built-in agent sees only your task. Put everything it needs in the task: the question, or the full `spec.md` and the research answers.
 
-A wait lasts at most 30 minutes. On timeout you get `status: "running"`, and the result arrives later as a message.
+A wait lasts at most 30 minutes, and it ends before your own run times out. On timeout you get `status: "running"`, and the result arrives later as a message. If you get `status: "running"` with a `note`, the call did not wait. The result then also arrives as a message. Do not poll for it.

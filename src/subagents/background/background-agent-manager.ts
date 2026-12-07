@@ -79,6 +79,10 @@ export interface SpawnBackgroundAgentInput {
   builtinProfile?: BuiltinProfile;
   /** Wait up to this long for a free slot instead of failing at once. */
   waitForSlotMs?: number;
+  /** Ends the slot wait when the caller's run stops. Nothing is started then. */
+  abortSignal?: AbortSignal;
+  /** Ends the slot wait when the caller's run ends another way. Nothing is started then. */
+  detachSignal?: AbortSignal;
   /** Model override for the provider (e.g. "claude-opus-4-6"). Passed through to the provider. */
   model?: string;
   /** Optional persona-level OpenAI/Codex reasoning effort. Passed through to capable providers. */
@@ -153,6 +157,20 @@ interface SandboxContext {
 const MAX_STORED_OUTPUT = 100 * 1024;
 const SLOT_POLL_INTERVAL_MS = 1000;
 
+/** Sleeps `ms`, or less when one of the signals aborts first. */
+function sleepUnlessSignalled(ms: number, signals: (AbortSignal | undefined)[]): Promise<void> {
+  const active = signals.filter((signal): signal is AbortSignal => signal !== undefined);
+  return new Promise<void>((resolve) => {
+    const done = (): void => {
+      clearTimeout(timer);
+      for (const signal of active) signal.removeEventListener('abort', done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    for (const signal of active) signal.addEventListener('abort', done, { once: true });
+  });
+}
+
 export class BackgroundAgentManager {
   private readonly processFactory: (
     options: BackgroundAgentProcessOptions,
@@ -195,25 +213,6 @@ export class BackgroundAgentManager {
   }
 
   async spawn(input: SpawnBackgroundAgentInput): Promise<Result<string, BackgroundAgentError>> {
-    const deadline = Date.now() + (input.waitForSlotMs ?? 0);
-    for (;;) {
-      const countResult = this.deps.repository.countActive();
-      if (countResult.isErr()) {
-        return err(new BackgroundAgentError(countResult.error.message, countResult.error));
-      }
-      if (countResult.value < this.deps.maxConcurrent) {
-        break;
-      }
-      if (Date.now() + SLOT_POLL_INTERVAL_MS > deadline) {
-        return err(
-          new BackgroundAgentError(
-            `Background agent concurrency limit reached (${this.deps.maxConcurrent})`,
-          ),
-        );
-      }
-      await new Promise<void>((resolve) => setTimeout(resolve, SLOT_POLL_INTERVAL_MS));
-    }
-
     const requestedProvider =
       typeof input.provider === 'string' && input.provider.trim().length > 0
         ? input.provider.trim()
@@ -244,12 +243,18 @@ export class BackgroundAgentManager {
       );
     }
 
+    // Checked before the slot wait, so a spawn that can never run fails at once.
     if (input.builtinProfile && providerEntry.provider.enforcesMcpAllowedTools !== true) {
       return err(
         new BackgroundAgentError(
           `Built-in profile "${input.builtinProfile.name}" needs an openai-compatible background provider; "${providerEntry.provider.name}" does not enforce MCP allowedTools`,
         ),
       );
+    }
+
+    const slot = await this.waitForSlot(input);
+    if (slot.isErr()) {
+      return err(slot.error);
     }
 
     const taskId = randomUUID();
@@ -838,6 +843,48 @@ export class BackgroundAgentManager {
       }
     }
     this.enqueueNotification(taskId, privacy);
+  }
+
+  /**
+   * Waits until fewer than `maxConcurrent` tasks run, at most
+   * `input.waitForSlotMs`. A stop or end of the caller's run ends the wait
+   * with an error, and nothing is started.
+   */
+  private async waitForSlot(
+    input: Pick<SpawnBackgroundAgentInput, 'waitForSlotMs' | 'abortSignal' | 'detachSignal'>,
+  ): Promise<Result<void, BackgroundAgentError>> {
+    const deadline = Date.now() + (input.waitForSlotMs ?? 0);
+    for (;;) {
+      if (input.abortSignal?.aborted) {
+        return err(
+          new BackgroundAgentError(
+            'Run stopped before a background slot was free; nothing was started',
+          ),
+        );
+      }
+      if (input.detachSignal?.aborted) {
+        return err(
+          new BackgroundAgentError(
+            'Run ended before a background slot was free; nothing was started',
+          ),
+        );
+      }
+      const countResult = this.deps.repository.countActive();
+      if (countResult.isErr()) {
+        return err(new BackgroundAgentError(countResult.error.message, countResult.error));
+      }
+      if (countResult.value < this.deps.maxConcurrent) {
+        return ok(undefined);
+      }
+      if (Date.now() + SLOT_POLL_INTERVAL_MS > deadline) {
+        return err(
+          new BackgroundAgentError(
+            `Background agent concurrency limit reached (${this.deps.maxConcurrent})`,
+          ),
+        );
+      }
+      await sleepUnlessSignalled(SLOT_POLL_INTERVAL_MS, [input.abortSignal, input.detachSignal]);
+    }
   }
 
   /**

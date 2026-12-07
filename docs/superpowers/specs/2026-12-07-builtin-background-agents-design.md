@@ -147,6 +147,15 @@ The tool instruction of `background_agent` gets one paragraph on the pattern: us
 
 While the main agent waits, the run is inside one tool call. Messages from the user go to the steering inbox of the run as today and join the conversation after the tool call returns. If the user sends a stop command, the caller's run is cancelled, and Talon cancels the background tasks it waits for.
 
+The run can also end without a stop: it finishes, it hits its query timeout, or it fails. Then the wait ends, but the task keeps running. Its completion message goes to the thread as for a task nobody waited for. The bridge fires a separate detach signal for this case when the runner unregisters the run.
+
+Two more limits keep a waited result deliverable:
+
+- The wait ends 30 seconds before the caller run's query timeout. The runner registers the run's deadline with the bridge. With less than 30 seconds left, the spawn does not wait.
+- Only a main agent on `openai-compatible` waits. Its MCP client applies the long host tool timeout. For other main agents `wait: true` acts as `wait: false`, and the result has a `note` that says so.
+
+A stop or end of the run during the slot wait starts nothing.
+
 ### Observability
 
 Each built-in agent run is a child trace of the caller's run in Langfuse, through the existing `traceparent`. The task record stores the profile name.

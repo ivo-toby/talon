@@ -760,6 +760,11 @@ export class AgentRunner {
       threadId: item.threadId,
       personaId,
       bridgeSecret,
+      // The query starts after registration, so this deadline is a little early.
+      runDeadline: Date.now() + queryTimeoutMs,
+      ...(providerEntry.provider.honorsMcpServerTimeout === true
+        ? { toolWaitSupported: true }
+        : {}),
       ...(scheduleOriginThreadId !== undefined ? { originThreadId: scheduleOriginThreadId } : {}),
       ...(isScheduleTask ? { scheduleRun: true } : {}),
       ...(voiceToolAccess

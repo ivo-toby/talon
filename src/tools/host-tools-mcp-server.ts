@@ -873,7 +873,7 @@ const TOOLS = [
         wait: {
           type: 'boolean' as const,
           description:
-            'Spawn only: block until the task finishes (at most 30 minutes) and return its result.',
+            'Spawn only: block until the task finishes (at most 30 minutes, and never past your own run timeout) and return its result. If you cannot wait, you get status "running" and the result arrives as a message.',
         },
         tools: {
           type: 'array' as const,

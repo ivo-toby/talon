@@ -128,6 +128,7 @@ export class OpenAiCompatibleProvider implements AgentProvider {
   readonly name: ProviderName;
   readonly skillLoaderTransport = 'stdio' as const;
   readonly enforcesMcpAllowedTools = true;
+  readonly honorsMcpServerTimeout = true;
 
   constructor(
     private readonly config: ProviderConfig,

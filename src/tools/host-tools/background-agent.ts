@@ -36,6 +36,14 @@ const DEFAULT_BACKGROUND_CONTEXT_RECENT_MESSAGE_COUNT = 10;
 /** Result cut for `wait: true` without a built-in profile. */
 const DEFAULT_WAIT_RESULT_LIMIT = 4_000;
 
+/** A waited spawn returns this long before the caller's run times out. */
+const RUN_DEADLINE_MARGIN_MS = 30_000;
+
+const WAIT_UNSUPPORTED_NOTE =
+  'wait needs an openai-compatible main agent; the result arrives as a message';
+const NO_TIME_TO_WAIT_NOTE =
+  'the run has too little time left to wait; the result arrives as a message';
+
 export interface BackgroundAgentArgs {
   action: 'spawn' | 'status' | 'cancel' | 'result' | 'profiles';
   prompt?: string;
@@ -432,9 +440,33 @@ export class BackgroundAgentHandler {
       if (service === null) {
         return this.errorResult(requestId, 'built-in researcher needs the script runtime');
       }
+      // The researcher gets no skills, so its own context has no servers. Its
+      // tools come from the servers of the caller persona's skills. Only the
+      // servers are taken: the skill prompt and skill index stay off.
+      const callerSkills = this.deps.loadedSkills.filter((skill) =>
+        loadedPersona.config.skills.includes(skill.manifest.name),
+      );
+      const callerServers = Object.fromEntries(
+        Object.entries(
+          buildPersonaRuntimeContext({
+            loadedPersona,
+            resolvedSkills: callerSkills,
+            skillResolver: this.deps.skillResolver,
+            excludeServerNames: ['__talond_host_tools'],
+            skillLoadingMode: 'lazy',
+            logger: this.deps.logger,
+          }).mcpServers,
+        ).filter(([, server]) => server.transport !== 'sdk'),
+      );
+      if (Object.keys(callerServers).length === 0) {
+        return this.errorResult(
+          requestId,
+          "researcher needs MCP servers from the caller persona's skills; none are available",
+        );
+      }
       const checked = await checkResearcherTools({
         names: args.tools ?? [],
-        serverNames: Object.keys(runtimeContext.mcpServers),
+        serverNames: Object.keys(callerServers),
         describe: (name) =>
           service.listTools({ personaId: context.personaId, threadId: context.threadId, name }),
       });
@@ -443,7 +475,7 @@ export class BackgroundAgentHandler {
       }
       mcpServers = {};
       for (const server of new Set(checked.value.map((t) => t.server))) {
-        const base: CanonicalMcpServer | undefined = runtimeContext.mcpServers[server];
+        const base: CanonicalMcpServer | undefined = callerServers[server];
         if (!base || base.transport === 'sdk') continue;
         mcpServers[server] = {
           ...base,
@@ -452,8 +484,23 @@ export class BackgroundAgentHandler {
       }
     }
 
-    const waitBoundMs = resolveBackgroundWaitMs(args.timeoutMinutes);
+    // A waited spawn blocks the caller's tool call. It waits only when the
+    // caller's MCP client allows a call that long, and never past the caller
+    // run's own deadline. Otherwise the task runs as with `wait: false`.
     const spawnStartedAt = Date.now();
+    let waitBoundMs = resolveBackgroundWaitMs(args.timeoutMinutes);
+    let waitSkippedNote: string | undefined;
+    if (args.wait === true && context.toolWaitSupported !== true) {
+      waitSkippedNote = WAIT_UNSUPPORTED_NOTE;
+    } else if (args.wait === true && context.runDeadline !== undefined) {
+      const runLeftMs = context.runDeadline - spawnStartedAt - RUN_DEADLINE_MARGIN_MS;
+      if (runLeftMs <= 0) {
+        waitSkippedNote = NO_TIME_TO_WAIT_NOTE;
+      } else {
+        waitBoundMs = Math.min(waitBoundMs, runLeftMs);
+      }
+    }
+    const waits = args.wait === true && waitSkippedNote === undefined;
     const spawnResult = await this.deps.backgroundAgentManager.spawn({
       prompt: args.prompt,
       personaPrompt: runtimeContext.personaPrompt,
@@ -480,7 +527,13 @@ export class BackgroundAgentHandler {
       ...(disableNativeTools ? { disableNativeTools: true } : {}),
       ...(profileName ? { profileName } : {}),
       ...(builtin ? { builtinProfile: builtin } : {}),
-      ...(args.wait === true ? { waitForSlotMs: waitBoundMs } : {}),
+      ...(waits
+        ? {
+            waitForSlotMs: waitBoundMs,
+            ...(context.abortSignal ? { abortSignal: context.abortSignal } : {}),
+            ...(context.detachSignal ? { detachSignal: context.detachSignal } : {}),
+          }
+        : {}),
       ...(resolvedModel ? { model: resolvedModel } : {}),
       ...(resolvedReasoningEffort ? { reasoningEffort: resolvedReasoningEffort } : {}),
       ...(args.workingDirectory ? { workingDirectory: args.workingDirectory } : {}),
@@ -494,7 +547,15 @@ export class BackgroundAgentHandler {
     }
 
     const taskId = spawnResult.value;
-    if (args.wait !== true) {
+    if (waitSkippedNote !== undefined) {
+      return {
+        requestId,
+        tool: BackgroundAgentHandler.manifest.name,
+        status: 'success',
+        result: { taskId, status: 'running', note: waitSkippedNote },
+      };
+    }
+    if (!waits) {
       return {
         requestId,
         tool: BackgroundAgentHandler.manifest.name,
@@ -503,11 +564,18 @@ export class BackgroundAgentHandler {
       };
     }
 
+    // A stop (`abortSignal`) cancels the task. Any other end of the run
+    // (`detachSignal`) only ends the wait: the task goes on, and its
+    // completion message reaches the thread as for a task nobody waits for.
+    const runSignals = [context.abortSignal, context.detachSignal].filter(
+      (signal): signal is AbortSignal => signal !== undefined,
+    );
+    const waitSignal = runSignals.length > 0 ? AbortSignal.any(runSignals) : undefined;
     const remainingMs = Math.max(0, waitBoundMs - (Date.now() - spawnStartedAt));
     const task = await this.deps.backgroundAgentManager.waitForTask(
       taskId,
       remainingMs,
-      context.abortSignal,
+      waitSignal,
     );
     if (task === null) {
       if (context.abortSignal?.aborted) {

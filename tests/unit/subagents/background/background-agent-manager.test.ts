@@ -1864,5 +1864,72 @@ describe('BackgroundAgentManager', () => {
         vi.useRealTimers();
       }
     });
+
+    it('fails a built-in on a non-enforcing provider at once, without waiting for a slot', async () => {
+      vi.useFakeTimers();
+      try {
+        const manager = enforcingManager(false);
+        const countActive = vi.spyOn(repository, 'countActive').mockReturnValue(ok(2));
+        const pending = manager.spawn({
+          ...spawnInput,
+          builtinProfile: profile,
+          waitForSlotMs: 60_000,
+        });
+        let settled = false;
+        void pending.then(() => (settled = true));
+        await vi.advanceTimersByTimeAsync(0);
+        expect(settled).toBe(true);
+        expect((await pending)._unsafeUnwrapErr().message).toContain('does not enforce MCP allowedTools');
+        expect(countActive).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('starts nothing when the run stops during the slot wait', async () => {
+      vi.useFakeTimers();
+      try {
+        const manager = createManager();
+        vi.spyOn(repository, 'countActive').mockReturnValue(ok(2));
+        const abort = new AbortController();
+        const pending = manager.spawn({
+          ...spawnInput,
+          waitForSlotMs: 60_000,
+          abortSignal: abort.signal,
+        });
+        await vi.advanceTimersByTimeAsync(1500);
+        abort.abort();
+        await vi.advanceTimersByTimeAsync(0);
+        expect((await pending)._unsafeUnwrapErr().message).toBe(
+          'Run stopped before a background slot was free; nothing was started',
+        );
+        expect(processFactory).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('starts nothing when the run ends during the slot wait', async () => {
+      vi.useFakeTimers();
+      try {
+        const manager = createManager();
+        vi.spyOn(repository, 'countActive').mockReturnValue(ok(2));
+        const detach = new AbortController();
+        const pending = manager.spawn({
+          ...spawnInput,
+          waitForSlotMs: 60_000,
+          detachSignal: detach.signal,
+        });
+        await vi.advanceTimersByTimeAsync(1500);
+        detach.abort();
+        await vi.advanceTimersByTimeAsync(0);
+        expect((await pending)._unsafeUnwrapErr().message).toBe(
+          'Run ended before a background slot was free; nothing was started',
+        );
+        expect(processFactory).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 });

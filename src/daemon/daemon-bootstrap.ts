@@ -62,6 +62,7 @@ import { migrateLegacySchedules } from '../scheduler/legacy-schedule-migration.j
 import { DaemonError } from '../core/errors/error-types.js';
 import { PolicyError } from '../core/errors/index.js';
 import { AuditLogger } from '../core/logging/audit-logger.js';
+import { warnIfDefaultBackgroundProviderDisabled } from '../subagents/background/default-provider-check.js';
 import { RepositoryAuditStore } from '../core/database/repositories/audit-repository.js';
 import { PersonaLoader } from '../personas/persona-loader.js';
 import { buildPersonaRuntimeContext } from '../personas/persona-runtime-context.js';
@@ -597,6 +598,10 @@ export async function bootstrap(
       );
     }
   }
+
+  // The default background provider changed to openai-compatible. Warn, do
+  // not fail, when an older config never enabled it.
+  warnIfDefaultBackgroundProviderDisabled(config.backgroundAgent, backgroundProviderRegistry, logger);
 
   // 9b. Context roller (needs configured summarizer sub-agents)
   let contextRoller: ContextRoller | null = null;

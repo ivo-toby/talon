@@ -149,6 +149,15 @@ export interface ToolExecutionContext {
   builtinProfile?: BuiltinProfileName;
   /** Server-owned. Aborts when the run stops (`/stop`, `talonctl run cancel`). */
   abortSignal?: AbortSignal;
+  /**
+   * Server-owned. Aborts when the run ends any other way (done, timeout,
+   * error). Work the run waits for goes on and reports by message.
+   */
+  detachSignal?: AbortSignal;
+  /** Server-owned. Epoch ms when the run's query times out. */
+  runDeadline?: number;
+  /** Server-owned. True when the run's MCP client waits as long as the longest host tool call. */
+  toolWaitSupported?: boolean;
 }
 
 /**

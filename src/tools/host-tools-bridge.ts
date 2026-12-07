@@ -98,6 +98,10 @@ interface RegisteredBridgeAuth {
   scheduleRun?: boolean;
   /** The built-in background profile of the run, if any. */
   builtinProfile?: BuiltinProfileName;
+  /** Epoch ms when the run's query times out. */
+  runDeadline?: number;
+  /** Whether the run's MCP client waits as long as the longest host tool call. */
+  toolWaitSupported?: boolean;
   deniedToolNames: ReadonlySet<string>;
   voiceObservation?: VoiceObservationContext;
   trustedTraceparent?: string;
@@ -161,6 +165,8 @@ export class HostToolsBridge {
   private readonly bridgeAuthByRunId = new Map<string, RegisteredBridgeAuth>();
   /** Aborts in-flight tool calls of a stopped run; keyed by run ID. */
   private readonly runAborts = new Map<string, AbortController>();
+  /** Aborted when a run ends in any way (`unregisterRunAuthentication`). */
+  private readonly runDetaches = new Map<string, AbortController>();
   private readonly dispatchLogger: ReturnType<typeof createVoiceDispatchLogger>;
   private scheduleHandler: ScheduleManageHandler;
   private channelHandler: ChannelSendHandler;
@@ -396,8 +402,13 @@ export class HostToolsBridge {
     scheduleRun?: boolean;
     /** Built-in background profile of the run; exposed as `ToolExecutionContext.builtinProfile`. */
     builtinProfile?: BuiltinProfileName;
+    /** Epoch ms when the run's query times out; exposed as `ToolExecutionContext.runDeadline`. */
+    runDeadline?: number;
+    /** True when the run's MCP client honours the long host tool timeout. */
+    toolWaitSupported?: boolean;
   }): void {
     this.runAborts.set(input.runId, new AbortController());
+    this.runDetaches.set(input.runId, new AbortController());
     this.bridgeAuthByRunId.set(input.runId, {
       bridgeSecret: input.bridgeSecret,
       threadId: input.threadId,
@@ -405,6 +416,8 @@ export class HostToolsBridge {
       ...(input.originThreadId ? { originThreadId: input.originThreadId } : {}),
       ...(input.scheduleRun ? { scheduleRun: true } : {}),
       ...(input.builtinProfile ? { builtinProfile: input.builtinProfile } : {}),
+      ...(input.runDeadline !== undefined ? { runDeadline: input.runDeadline } : {}),
+      ...(input.toolWaitSupported ? { toolWaitSupported: true } : {}),
       deniedToolNames: new Set(
         (input.deniedToolNames ?? []).map((toolName) => TOOL_NAME_MAP[toolName] ?? toolName),
       ),
@@ -447,9 +460,16 @@ export class HostToolsBridge {
     }
   }
 
+  /**
+   * Ends a run's registration. Fires the run's detach signal, so a tool that
+   * still waits for work (a waited background task) lets that work go on
+   * without the run. The abort signal stays as is: only `abortRun` stops work.
+   */
   unregisterRunAuthentication(runId: string): void {
     this.bridgeAuthByRunId.delete(runId);
     this.runAborts.delete(runId);
+    this.runDetaches.get(runId)?.abort();
+    this.runDetaches.delete(runId);
   }
 
   /**
@@ -896,7 +916,10 @@ export class HostToolsBridge {
       Object.prototype.hasOwnProperty.call(suppliedContext, 'originThreadId') ||
       Object.prototype.hasOwnProperty.call(suppliedContext, 'scheduleRun') ||
       Object.prototype.hasOwnProperty.call(suppliedContext, 'builtinProfile') ||
-      Object.prototype.hasOwnProperty.call(suppliedContext, 'abortSignal')
+      Object.prototype.hasOwnProperty.call(suppliedContext, 'abortSignal') ||
+      Object.prototype.hasOwnProperty.call(suppliedContext, 'detachSignal') ||
+      Object.prototype.hasOwnProperty.call(suppliedContext, 'runDeadline') ||
+      Object.prototype.hasOwnProperty.call(suppliedContext, 'toolWaitSupported')
     ) {
       return 'Origin thread context is server-owned';
     }
@@ -922,12 +945,16 @@ export class HostToolsBridge {
     const registered = this.bridgeAuthByRunId.get(context.runId);
     if (!registered) return context;
     const abortSignal = this.runAborts.get(context.runId)?.signal;
+    const detachSignal = this.runDetaches.get(context.runId)?.signal;
     // Background tasks share the runId namespace with their own tasks, never
     // with a registered run, so the origin applies to registered runs only.
     const withOwned: ToolExecutionContext = {
       ...context,
       ...(registered.builtinProfile ? { builtinProfile: registered.builtinProfile } : {}),
       ...(abortSignal ? { abortSignal } : {}),
+      ...(detachSignal ? { detachSignal } : {}),
+      ...(registered.runDeadline !== undefined ? { runDeadline: registered.runDeadline } : {}),
+      ...(registered.toolWaitSupported ? { toolWaitSupported: true } : {}),
     };
     const withOrigin: ToolExecutionContext = context.backgroundTaskId
       ? withOwned

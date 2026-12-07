@@ -1,0 +1,49 @@
+import { describe, expect, it, vi } from 'vitest';
+import { warnIfDefaultBackgroundProviderDisabled } from '../../../../src/subagents/background/default-provider-check.js';
+
+function registry(names: string[]) {
+  return {
+    hasProvider: (name: string) => names.includes(name),
+    listEnabled: () => names,
+  };
+}
+
+describe('warnIfDefaultBackgroundProviderDisabled', () => {
+  it('warns when the default provider is not enabled', () => {
+    const logger = { warn: vi.fn() };
+    const warned = warnIfDefaultBackgroundProviderDisabled(
+      { enabled: true, defaultProvider: 'openai-compatible' },
+      registry(['claude-code']),
+      logger,
+    );
+    expect(warned).toBe(true);
+    expect(logger.warn).toHaveBeenCalledWith(
+      { defaultProvider: 'openai-compatible', enabledProviders: ['claude-code'] },
+      expect.stringContaining('backgroundAgent.defaultProvider'),
+    );
+  });
+
+  it('stays quiet when the default provider is enabled', () => {
+    const logger = { warn: vi.fn() };
+    expect(
+      warnIfDefaultBackgroundProviderDisabled(
+        { enabled: true, defaultProvider: 'openai-compatible' },
+        registry(['openai-compatible']),
+        logger,
+      ),
+    ).toBe(false);
+    expect(logger.warn).not.toHaveBeenCalled();
+  });
+
+  it('stays quiet when background agents are off', () => {
+    const logger = { warn: vi.fn() };
+    expect(
+      warnIfDefaultBackgroundProviderDisabled(
+        { enabled: false, defaultProvider: 'openai-compatible' },
+        registry([]),
+        logger,
+      ),
+    ).toBe(false);
+    expect(logger.warn).not.toHaveBeenCalled();
+  });
+});
