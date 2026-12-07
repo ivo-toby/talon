@@ -24,6 +24,8 @@ export interface BackgroundTask {
   parentTraceparent: string | null;
   sandboxEnabled: boolean;
   primaryExecutionEnvId: string | null;
+  /** Persona profile or built-in profile the task ran under; null for a plain spawn. */
+  profileName: string | null;
 }
 
 export interface BackgroundTaskResult {
@@ -37,5 +39,5 @@ export interface BackgroundTaskResult {
 
 export type CreateBackgroundTaskInput = Omit<
   BackgroundTask,
-  'createdAt' | 'startedAt' | 'completedAt'
->;
+  'createdAt' | 'startedAt' | 'completedAt' | 'profileName'
+> & { profileName?: string | null };

@@ -8,6 +8,7 @@ import { BackgroundAgentError } from '../../core/errors/error-types.js';
 import type { PersonaExecutionEnvConfig, ReasoningEffort } from '../../core/config/config-types.js';
 import type { QueueManager } from '../../queue/queue-manager.js';
 import type { BackgroundTask, BackgroundTaskResult } from './background-agent-types.js';
+import type { BuiltinProfile } from './builtin-profiles.js';
 import {
   BackgroundAgentProcess,
   type BackgroundAgentProcessOptions,
@@ -70,6 +71,13 @@ export interface SpawnBackgroundAgentInput {
   provider?: string;
   /** When set, indicates the spawn used a named persona profile instead of the thread's persona. */
   profileName?: string;
+  /**
+   * Built-in profile. Its prompt replaces the persona text, tool instructions,
+   * channel list and thread summary in the system prompt.
+   */
+  builtinProfile?: BuiltinProfile;
+  /** Wait up to this long for a free slot instead of failing at once. */
+  waitForSlotMs?: number;
   /** Model override for the provider (e.g. "claude-opus-4-6"). Passed through to the provider. */
   model?: string;
   /** Optional persona-level OpenAI/Codex reasoning effort. Passed through to capable providers. */
@@ -142,6 +150,7 @@ interface SandboxContext {
 }
 
 const MAX_STORED_OUTPUT = 100 * 1024;
+const SLOT_POLL_INTERVAL_MS = 1000;
 
 export class BackgroundAgentManager {
   private readonly processFactory: (
@@ -150,6 +159,7 @@ export class BackgroundAgentManager {
   private readonly isPidAlive: (pid: number) => boolean;
   private readonly readProcessCommandLine: (pid: number) => string | null;
   private readonly processes = new Map<string, ManagedProcess>();
+  private readonly waiters = new Map<string, Set<(task: BackgroundTask) => void>>();
 
   constructor(private readonly deps: BackgroundAgentManagerDeps) {
     this.processFactory = deps.processFactory ?? ((options) => new BackgroundAgentProcess(options));
@@ -184,16 +194,23 @@ export class BackgroundAgentManager {
   }
 
   async spawn(input: SpawnBackgroundAgentInput): Promise<Result<string, BackgroundAgentError>> {
-    const countResult = this.deps.repository.countActive();
-    if (countResult.isErr()) {
-      return err(new BackgroundAgentError(countResult.error.message, countResult.error));
-    }
-    if (countResult.value >= this.deps.maxConcurrent) {
-      return err(
-        new BackgroundAgentError(
-          `Background agent concurrency limit reached (${this.deps.maxConcurrent})`,
-        ),
-      );
+    const deadline = Date.now() + (input.waitForSlotMs ?? 0);
+    for (;;) {
+      const countResult = this.deps.repository.countActive();
+      if (countResult.isErr()) {
+        return err(new BackgroundAgentError(countResult.error.message, countResult.error));
+      }
+      if (countResult.value < this.deps.maxConcurrent) {
+        break;
+      }
+      if (Date.now() + SLOT_POLL_INTERVAL_MS > deadline) {
+        return err(
+          new BackgroundAgentError(
+            `Background agent concurrency limit reached (${this.deps.maxConcurrent})`,
+          ),
+        );
+      }
+      await new Promise<void>((resolve) => setTimeout(resolve, SLOT_POLL_INTERVAL_MS));
     }
 
     const requestedProvider =
@@ -222,6 +239,14 @@ export class BackgroundAgentManager {
       return err(
         new BackgroundAgentError(
           `No enabled background agent provider found (default: ${this.deps.defaultProvider})`,
+        ),
+      );
+    }
+
+    if (input.builtinProfile && providerEntry.provider.enforcesMcpAllowedTools !== true) {
+      return err(
+        new BackgroundAgentError(
+          `Built-in profile "${input.builtinProfile.name}" needs an openai-compatible background provider; "${providerEntry.provider.name}" does not enforce MCP allowedTools`,
         ),
       );
     }
@@ -302,6 +327,7 @@ export class BackgroundAgentManager {
     const bridgeSecret = generateBridgeSecret();
 
     const systemPrompt = this.buildSystemPrompt({
+      builtinProfile: input.builtinProfile,
       personaPrompt: input.personaPrompt,
       taskPrompt: input.prompt,
       taskId,
@@ -407,6 +433,7 @@ export class BackgroundAgentManager {
       error: null,
       pid: null,
       timeoutMinutes,
+      profileName: input.profileName ?? input.builtinProfile?.name ?? null,
       parentTraceparent: input.traceparent ?? null,
       sandboxEnabled: input.sandbox ?? false,
       primaryExecutionEnvId: sandboxContext?.primaryExecutionEnvId ?? null,
@@ -451,6 +478,7 @@ export class BackgroundAgentManager {
       threadId: input.threadId,
       personaId: input.workerPersonaId,
       bridgeSecret,
+      // Task 4: pass `builtinProfile: input.builtinProfile?.name` here.
       ...(voiceObservation && input.deniedMcpTools
         ? { deniedToolNames: input.deniedMcpTools }
         : {}),
@@ -674,7 +702,7 @@ export class BackgroundAgentManager {
         undefined,
         this.truncate(result.error.message),
       );
-      this.enqueueNotification(taskId, privacy);
+      this.notifyCompletion(taskId, privacy);
       managedProcess?.observation?.update({ statusMessage: result.error.message });
       managedProcess?.observation?.end();
       this.cleanupTask(taskId);
@@ -718,7 +746,7 @@ export class BackgroundAgentManager {
         this.truncate(debugOutput),
         this.truncate(message),
       );
-      this.enqueueNotification(taskId, privacy);
+      this.notifyCompletion(taskId, privacy);
       managedProcess?.observation?.update({ statusMessage: message });
       managedProcess?.observation?.end();
       this.cleanupTask(taskId);
@@ -776,9 +804,65 @@ export class BackgroundAgentManager {
     });
     managedProcess?.observation?.end();
 
-    this.enqueueNotification(taskId, privacy);
+    this.notifyCompletion(taskId, privacy);
     this.cleanupTask(taskId);
     await this.destroyOwnedExecutionEnv(taskId, privacy);
+  }
+
+  /** Hands the finished task to its waiters; with none, queues the completion message. */
+  private notifyCompletion(taskId: string, privacy?: VoicePrivacyClassification): void {
+    const waiting = this.waiters.get(taskId);
+    if (waiting && waiting.size > 0) {
+      const taskResult = this.deps.repository.findById(taskId);
+      if (taskResult.isOk() && taskResult.value) {
+        this.waiters.delete(taskId);
+        for (const resolve of [...waiting]) {
+          resolve(taskResult.value);
+        }
+        return;
+      }
+    }
+    this.enqueueNotification(taskId, privacy);
+  }
+
+  /**
+   * Resolves with the finished task, or null on timeout or abort. A timed-out
+   * or aborted waiter is removed, so the completion message still goes out.
+   */
+  waitForTask(
+    taskId: string,
+    timeoutMs: number,
+    signal?: AbortSignal,
+  ): Promise<BackgroundTask | null> {
+    const current = this.deps.repository.findById(taskId);
+    if (current.isOk() && current.value && current.value.status !== 'running') {
+      return Promise.resolve(current.value);
+    }
+    if (signal?.aborted) {
+      return Promise.resolve(null);
+    }
+    return new Promise((resolve) => {
+      const finish = (task: BackgroundTask | null): void => {
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', onAbort);
+        const set = this.waiters.get(taskId);
+        set?.delete(onDone);
+        if (set && set.size === 0) {
+          this.waiters.delete(taskId);
+        }
+        resolve(task);
+      };
+      const onDone = (task: BackgroundTask): void => finish(task);
+      const onAbort = (): void => finish(null);
+      const timer = setTimeout(() => finish(null), timeoutMs);
+      signal?.addEventListener('abort', onAbort, { once: true });
+      let set = this.waiters.get(taskId);
+      if (!set) {
+        set = new Set();
+        this.waiters.set(taskId, set);
+      }
+      set.add(onDone);
+    });
   }
 
   private enqueueNotification(taskId: string, privacy?: VoicePrivacyClassification): void {
@@ -1096,6 +1180,7 @@ export class BackgroundAgentManager {
   }
 
   private buildSystemPrompt(options: {
+    builtinProfile?: BuiltinProfile;
     personaPrompt: string;
     taskPrompt: string;
     taskId: string;
@@ -1106,16 +1191,17 @@ export class BackgroundAgentManager {
     timeContext?: string;
     toolInstructions?: string;
   }): string {
+    const builtin = options.builtinProfile;
     return [
-      options.personaPrompt,
-      options.toolInstructions || '',
-      options.channelContext || '',
+      builtin ? builtin.prompt : options.personaPrompt,
+      builtin ? '' : options.toolInstructions || '',
+      builtin ? '' : options.channelContext || '',
       options.timeContext || '',
       '## Background Task Context',
       `Task ID: ${options.taskId}`,
       `Thread ID: ${options.threadId}`,
       `Channel: ${options.channelName}`,
-      options.threadContext ? `Thread summary:\n${options.threadContext}` : '',
+      !builtin && options.threadContext ? `Thread summary:\n${options.threadContext}` : '',
       '## Background Task Instructions',
       'You are running as an autonomous background agent.',
       'No human is watching this session, so make reasonable decisions and continue.',

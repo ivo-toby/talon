@@ -37,6 +37,7 @@ function makeTask(overrides: Partial<BackgroundTask> = {}): BackgroundTask {
     parentTraceparent: null,
     sandboxEnabled: false,
     primaryExecutionEnvId: null,
+    profileName: null,
     ...overrides,
   };
 }

@@ -30,7 +30,8 @@ function createTestDb(): Database.Database {
       timeout_minutes     INTEGER NOT NULL DEFAULT 30,
       parent_traceparent  TEXT,
       sandbox_enabled     INTEGER NOT NULL DEFAULT 0,
-      primary_execution_env_id TEXT
+      primary_execution_env_id TEXT,
+      profile_name        TEXT
     );
     CREATE INDEX idx_background_tasks_status ON background_tasks(status);
     CREATE INDEX idx_background_tasks_thread_created ON background_tasks(thread_id, created_at DESC);
@@ -1707,5 +1708,141 @@ describe('BackgroundAgentManager', () => {
         }),
       }),
     );
+  });
+
+  describe('built-in profiles and waiting', () => {
+    const profile = {
+      name: 'researcher',
+      description: 'd',
+      inherit: 'none',
+      hostTools: [],
+      resultLimit: 1000,
+      prompt: 'PROFILE PROMPT',
+    } as any;
+
+    function enforcingManager(enforces: boolean) {
+      const provider = {
+        name: 'openai-compat',
+        enforcesMcpAllowedTools: enforces,
+        createExecutionStrategy: vi.fn(),
+        prepareBackgroundInvocation,
+        parseBackgroundResult,
+        estimateContextUsage: vi.fn(),
+      };
+      const entry = { provider, config: { enabled: true, command: 'x', contextWindowTokens: 1 } };
+      return createManager({
+        providerRegistry: {
+          getDefault: vi.fn().mockReturnValue(entry),
+          listEnabled: vi.fn().mockReturnValue(['openai-compat']),
+          get: vi.fn().mockReturnValue(entry),
+        },
+      });
+    }
+
+    const finish = async () => {
+      completionResolve?.(
+        ok({ stdout: 'Done!', stderr: '', exitCode: 0, signal: null, timedOut: false }),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    };
+
+    it('builds a built-in prompt without persona text or thread context', async () => {
+      const manager = enforcingManager(true);
+      const result = await manager.spawn({
+        ...spawnInput,
+        personaPrompt: 'PERSONA',
+        threadContext: 'THREAD',
+        channelContext: 'CHANNELS',
+        toolInstructions: 'TOOLS',
+        timeContext: 'TIME',
+        builtinProfile: profile,
+      });
+      expect(result.isOk()).toBe(true);
+      const prompt = prepareBackgroundInvocation.mock.calls[0]?.[0]?.systemPrompt as string;
+      expect(prompt).toContain('PROFILE PROMPT');
+      expect(prompt).toContain('TIME');
+      expect(prompt).toContain('## Background Task Context');
+      expect(prompt).toContain('## Task');
+      for (const left of ['PERSONA', 'THREAD', 'CHANNELS', 'TOOLS']) {
+        expect(prompt).not.toContain(left);
+      }
+      const task = repository.findById(result._unsafeUnwrap())._unsafeUnwrap();
+      expect(task?.profileName).toBe('researcher');
+    });
+
+    it('refuses a built-in profile on a provider that does not enforce allowedTools', async () => {
+      const manager = enforcingManager(false);
+      const result = await manager.spawn({ ...spawnInput, builtinProfile: profile });
+      expect(result._unsafeUnwrapErr().message).toBe(
+        'Built-in profile "researcher" needs an openai-compatible background provider; "openai-compat" does not enforce MCP allowedTools',
+      );
+      expect(processFactory).not.toHaveBeenCalled();
+    });
+
+    it('resolves waitForTask on completion and skips the completion message', async () => {
+      const manager = createManager();
+      const taskId = (await manager.spawn(spawnInput))._unsafeUnwrap();
+      const waiting = manager.waitForTask(taskId, 60_000);
+      await finish();
+      expect((await waiting)?.status).toBe('completed');
+      expect(queueManager.enqueue as any).not.toHaveBeenCalled();
+    });
+
+    it('resolves at once for a task that already finished', async () => {
+      const manager = createManager();
+      const taskId = (await manager.spawn(spawnInput))._unsafeUnwrap();
+      await finish();
+      expect((await manager.waitForTask(taskId, 60_000))?.status).toBe('completed');
+    });
+
+    it('enqueues the completion message when the wait timed out before completion', async () => {
+      const manager = createManager();
+      const taskId = (await manager.spawn(spawnInput))._unsafeUnwrap();
+      expect(await manager.waitForTask(taskId, 10)).toBeNull();
+      await finish();
+      expect(queueManager.enqueue as any).toHaveBeenCalledTimes(2);
+    });
+
+    it('returns null and keeps the completion message when the wait is aborted', async () => {
+      const manager = createManager();
+      const taskId = (await manager.spawn(spawnInput))._unsafeUnwrap();
+      const controller = new AbortController();
+      const waiting = manager.waitForTask(taskId, 60_000, controller.signal);
+      controller.abort();
+      expect(await waiting).toBeNull();
+      await finish();
+      expect(queueManager.enqueue as any).toHaveBeenCalledTimes(2);
+    });
+
+    it('waits for a free slot when waitForSlotMs is set', async () => {
+      vi.useFakeTimers();
+      try {
+        const manager = createManager();
+        const countActive = vi
+          .spyOn(repository, 'countActive')
+          .mockReturnValueOnce(ok(2))
+          .mockReturnValueOnce(ok(2))
+          .mockReturnValueOnce(ok(1));
+        const pending = manager.spawn({ ...spawnInput, waitForSlotMs: 5000 });
+        await vi.advanceTimersByTimeAsync(2000);
+        expect((await pending).isOk()).toBe(true);
+        expect(countActive).toHaveBeenCalledTimes(3);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('fails with the concurrency message when no slot frees within waitForSlotMs', async () => {
+      vi.useFakeTimers();
+      try {
+        const manager = createManager();
+        vi.spyOn(repository, 'countActive').mockReturnValue(ok(2));
+        const pending = manager.spawn({ ...spawnInput, waitForSlotMs: 2500 });
+        await vi.advanceTimersByTimeAsync(5000);
+        expect((await pending)._unsafeUnwrapErr().message).toContain('concurrency limit reached');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 });
