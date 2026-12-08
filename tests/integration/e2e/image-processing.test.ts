@@ -580,7 +580,10 @@ function readNormalized(world: World, threadId: string, imageId: string): Buffer
 // ---------------------------------------------------------------------------
 
 interface CapturedTurn {
+  /** The live prompt without the trailing time context. */
   prompt: string;
+  /** The live prompt as the provider got it. */
+  rawPrompt: string;
   systemPrompt: string;
   sessionId?: string;
 }
@@ -608,7 +611,8 @@ function makeAgentHarness(
       supportsSessionResumption: true,
       run: async (input: AgentRunInput) => {
         turns.push({
-          prompt: input.prompt,
+          prompt: input.prompt.replace(/\n\nCurrent time: [^\n]*$/, ''),
+          rawPrompt: input.prompt,
           systemPrompt: input.systemPrompt,
           ...(input.sessionId !== undefined ? { sessionId: input.sessionId } : {}),
         });
@@ -979,10 +983,15 @@ describe('image processing end-to-end (TASK-019)', () => {
     expect(turn1.isOk()).toBe(true);
     expect(first.turns[0]!.sessionId).toBeUndefined();
     expect(first.turns[0]!.prompt).toContain(`img ${live.imageId} state=available`);
-    expect(first.turns[0]!.systemPrompt).toContain(IMAGE_CONTEXT_FRAMING.inventorySectionHeader);
-    expect(first.turns[0]!.systemPrompt).toContain(older.imageId);
-    expect(first.turns[0]!.systemPrompt).toContain(IMAGE_CONTEXT_FRAMING.findingSectionHeader);
-    expect(first.turns[0]!.systemPrompt).toContain(answer.answer);
+    // Fresh-session replay rides at the end of the live prompt, so the system
+    // prompt stays identical between turns.
+    expect(first.turns[0]!.prompt).toContain(IMAGE_CONTEXT_FRAMING.inventorySectionHeader);
+    expect(first.turns[0]!.prompt).toContain(older.imageId);
+    expect(first.turns[0]!.prompt).toContain(IMAGE_CONTEXT_FRAMING.findingSectionHeader);
+    expect(first.turns[0]!.prompt).toContain(answer.answer);
+    expect(first.turns[0]!.systemPrompt).not.toContain(
+      IMAGE_CONTEXT_FRAMING.inventorySectionHeader,
+    );
 
     // Turn 2: text-only turn on the RESUMED session — no projection at all.
     const text = await sendText(world, 'chat-replay', 'ext-text', 'and now?');
@@ -991,6 +1000,7 @@ describe('image processing end-to-end (TASK-019)', () => {
     expect(turn2.isOk()).toBe(true);
     expect(resumed.turns[0]!.sessionId).toBe('sess-fake-1');
     expect(resumed.turns[0]!.prompt).toBe('and now?');
+    expect(resumed.turns[0]!.rawPrompt).toMatch(/^and now\?\n\nCurrent time: /);
     expect(resumed.turns[0]!.prompt).not.toContain(LIVE_IMAGE_SECTION_HEADER);
     expect(resumed.turns[0]!.systemPrompt).not.toContain(
       IMAGE_CONTEXT_FRAMING.inventorySectionHeader,
@@ -1000,6 +1010,8 @@ describe('image processing end-to-end (TASK-019)', () => {
     );
     expect(resumed.turns[0]!.systemPrompt).not.toContain(older.imageId);
     expect(resumed.turns[0]!.systemPrompt).not.toContain(answer.answer);
+    expect(resumed.turns[0]!.prompt).not.toContain(older.imageId);
+    expect(resumed.turns[0]!.prompt).not.toContain(answer.answer);
 
     // Restart: a new runner restores the session from the database and still
     // reinjects nothing; a rotated session replays the projection again.
@@ -1010,16 +1022,19 @@ describe('image processing end-to-end (TASK-019)', () => {
     expect(afterRestart.turns[0]!.systemPrompt).not.toContain(
       IMAGE_CONTEXT_FRAMING.inventorySectionHeader,
     );
+    expect(afterRestart.turns[0]!.prompt).not.toContain(
+      IMAGE_CONTEXT_FRAMING.inventorySectionHeader,
+    );
 
     afterRestart.sessionTracker.rotateSession(live.threadId);
     const text3 = await sendText(world, 'chat-replay', 'ext-text-3', 'recap?');
     expect((await afterRestart.runner.run(text3.item)).isOk()).toBe(true);
     const replay = afterRestart.turns[1]!;
     expect(replay.sessionId).toBeUndefined();
-    expect(replay.systemPrompt).toContain(IMAGE_CONTEXT_FRAMING.inventorySectionHeader);
-    expect(replay.systemPrompt).toContain(older.imageId);
-    expect(replay.systemPrompt).toContain(IMAGE_CONTEXT_FRAMING.findingSectionHeader);
-    expect(replay.systemPrompt).toContain(answer.answer);
+    expect(replay.prompt).toContain(IMAGE_CONTEXT_FRAMING.inventorySectionHeader);
+    expect(replay.prompt).toContain(older.imageId);
+    expect(replay.prompt).toContain(IMAGE_CONTEXT_FRAMING.findingSectionHeader);
+    expect(replay.prompt).toContain(answer.answer);
   });
 
   it('keeps an uninspected Image discoverable through rotation', async () => {
