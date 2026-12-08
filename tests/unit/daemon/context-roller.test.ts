@@ -1393,6 +1393,86 @@ describe('ContextRoller', () => {
       expect(result.hasOpenThreads).toBe(false);
     });
 
+    describe('for a stateless provider', () => {
+      const observer = () => vi.fn().mockResolvedValue(ok({
+        summary: 'Observations recorded',
+        data: {
+          observations: [{ date: '2026-12-06', time: '20:34', priority: 'high', text: 'x' }],
+          taskComplete: true,
+          memoryUpdates: [],
+        },
+      }));
+      const usage = { ratio: 0.84, inputTokens: 110_000, rawMetric: 110_000, rawMetricName: 'input_tokens' };
+      const rotate = (roller: ContextRoller) =>
+        roller.checkAndRotateOM(
+          'thread-1', 'persona-1', usage, 0.7, 'session-observer', 'session-reflector',
+          undefined, undefined, undefined, undefined, undefined,
+          { statelessContextWindowTokens: 131_072 },
+        );
+
+      it('does not rotate when the usage came from tool output and the stored history is small', async () => {
+        const observerRun = observer();
+        const deps = makeOmDeps(observerRun);
+        const result = await rotate(new ContextRoller(deps));
+
+        expect(result.rotated).toBe(false);
+        expect(observerRun).not.toHaveBeenCalled();
+        expect(deps.sessionTracker.rotateSession).not.toHaveBeenCalled();
+      });
+
+      it('rotates when the stored history itself fills a tenth of the window', async () => {
+        const observerRun = observer();
+        const big = 'x'.repeat(40_000); // 40,000 / 3 chars per token > 13,107 tokens
+        const deps = makeOmDeps(observerRun, {
+          messageRepo: {
+            findLatestByThread: vi.fn().mockReturnValue(ok([
+              { direction: 'inbound', content: JSON.stringify({ body: big }), created_at: 1000 },
+              { direction: 'outbound', content: JSON.stringify({ body: 'ok' }), created_at: 2000 },
+            ])),
+            findLatestByThreadSince: vi.fn().mockReturnValue(ok([])),
+          } as any,
+        });
+        const result = await rotate(new ContextRoller(deps));
+
+        expect(result.rotated).toBe(true);
+        expect(observerRun).toHaveBeenCalledOnce();
+      });
+
+      it('rotates when a large pre-roll tail is still replayed, because rotation replaces it', async () => {
+        const observerRun = observer();
+        const deps = makeOmDeps(observerRun);
+        (deps.memoryRepo.findByThread as any).mockImplementation((_tid: string, type?: string) =>
+          ok(type === 'pre-roll-tail' ? [{ id: 'tail', content: 'x'.repeat(40_000), metadata: '{}' }] : []),
+        );
+        const result = await rotate(new ContextRoller(deps));
+
+        expect(result.rotated).toBe(true);
+      });
+
+      it('counts only the messages after the last observation boundary', async () => {
+        const observerRun = observer();
+        const findLatestByThread = vi.fn().mockReturnValue(ok([
+          { direction: 'inbound', content: JSON.stringify({ body: 'x'.repeat(60_000) }), created_at: 1000 },
+        ]));
+        const findLatestByThreadSince = vi.fn().mockReturnValue(ok([
+          { direction: 'inbound', content: JSON.stringify({ body: 'small' }), created_at: 3000 },
+          { direction: 'outbound', content: JSON.stringify({ body: 'ok' }), created_at: 4000 },
+        ]));
+        const deps = makeOmDeps(observerRun, {
+          messageRepo: { findLatestByThread, findLatestByThreadSince } as any,
+        });
+        (deps.memoryRepo.findByThread as any).mockImplementation((_tid: string, type?: string) =>
+          ok(type === 'observation'
+            ? [{ id: 'obs', content: 'Date: x', metadata: JSON.stringify({ rotatedThroughTs: 2000 }), created_at: 2000 }]
+            : []),
+        );
+        const result = await rotate(new ContextRoller(deps));
+
+        expect(findLatestByThreadSince).toHaveBeenCalledWith('thread-1', 2000, 10_000);
+        expect(result.rotated).toBe(false);
+      });
+    });
+
     describe('when the agent waits for the user', () => {
       const openWork = (extra: Record<string, unknown> = {}) => vi.fn().mockResolvedValueOnce(ok({
         summary: 'Observations recorded',

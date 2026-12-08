@@ -2181,6 +2181,11 @@ export class AgentRunner {
                             : undefined,
                           rotationImage,
                           rotationDiagnostics,
+                          // A stateless provider replays only the stored
+                          // history, not the tool output of this run.
+                          strategy.supportsSessionResumption
+                            ? {}
+                            : { statelessContextWindowTokens: providerEntry.config.contextWindowTokens },
                         )
                       : await this.ctx.contextRoller.checkAndRotate(
                           item.threadId,

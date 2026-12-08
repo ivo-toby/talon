@@ -92,4 +92,21 @@ describe('script authoring guide', () => {
   it('tells the agent about the specification in the script.manage instruction', () => {
     expect(read('templates/tool-instructions/script.manage.md')).toContain('specification');
   });
+
+  // The instruction is always in the prompt, the guide only after `guide`. A
+  // rotated context loses the guide, so the headings must be in both.
+  it('names the five spec headings in English and Dutch in the script.manage instruction', () => {
+    const text = read('templates/tool-instructions/script.manage.md');
+    for (const heading of ['What', 'Where', 'When', 'Not', 'Steps', 'Wat', 'Waar', 'Wanneer', 'Wat niet', 'Stappen']) {
+      expect(text).toContain(heading);
+    }
+  });
+
+  it('teaches one tools call for several schemas, checked fields and an unchanged spec', () => {
+    const guide = read('templates/script-authoring.md');
+    expect(guide).toContain('Add `query` to filter on words.');
+    expect(guide).toContain('Add `names` (up to 10) for their input schemas in one call.');
+    expect(guide).toContain("Promise no field you did not see in a tool's schema or output.");
+    expect(guide).toContain('`spec.md` is what the user said yes to. Show any change first.');
+  });
 });
