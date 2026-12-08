@@ -7,6 +7,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ok, err } from 'neverthrow';
+import { HOST_TOOLS_MCP_CLIENT_TIMEOUT_MS } from '../../../src/tools/tool-timeouts.js';
 
 // ---------------------------------------------------------------------------
 // Module-level mocks
@@ -5570,7 +5571,7 @@ describe('AgentRunner', () => {
       };
 
       // Long host tool calls (wait: true) must outlive the 60 s MCP client default.
-      expect(queryInput.mcpServers.__talond_host_tools?.timeoutMs).toBe(30 * 60_000 + 5_000);
+      expect(queryInput.mcpServers.__talond_host_tools?.timeoutMs).toBe(HOST_TOOLS_MCP_CLIENT_TIMEOUT_MS);
 
       expect(queryInput.mcpServers.__talond_skill_loader).toEqual({
         transport: 'stdio',
