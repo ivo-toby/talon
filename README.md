@@ -720,7 +720,7 @@ The agent sees the second message between its tool calls, marked as sent while i
 Send `/stop` or `/cancel` in a conversation to abort the agent run that is working on it. The command is answered by Talon itself, in every chat channel (Telegram, Slack, Discord, WhatsApp, email, terminal):
 
 - It is handled before queueing, so it never waits behind the run it should stop, and it is never stored as a message or shown to the agent.
-- Only a sender who passes the chat's normal gates (`allowedChatIds`, allowed senders, group rules such as `requireMention`) can use it. In a Telegram group with `requireMention`, send `@YourBot /stop` or reply to one of the bot's messages with `/stop`; `/stop@OtherBot` is ignored.
+- Only a sender who passes the chat's normal gates (`allowedChatIds`, allowed senders, group rules such as `requireMention`) can use it. In a Telegram group with `requireMention`, send `/stop@YourBot`, send `@YourBot /stop`, or reply to one of the bot's messages with `/stop`. A plain `/stop` and `/stop@OtherBot` are ignored.
 - Talon replies `Stopped.`, or `Nothing is running.` when no run is in flight.
 - The whole message must be the command, apart from leading bot mentions: in a Slack channel, where Talon only sees messages that mention it, send `@YourBot /stop`. A reply in a Slack thread is a separate conversation from the channel message that started the run, so `/stop` there answers "Nothing is running." An email reply that quotes the previous mail is a normal message, and Slack's client may treat a bare `/stop` as a slash command (start it with a space or a mention, or use the CLI).
 - A stop that arrives after the agent finished working (while its answer is being delivered) answers "Nothing is running.": the answer is already on its way.
@@ -882,7 +882,7 @@ channels:
 - **Outbound**: `sendMessage` with MarkdownV2 parse mode; native replies via `reply_parameters`; reactions via `setMessageReaction`
 - **Idempotency key**: `update_id`
 - **Thread mapping**: `chat_id`, or `chat_id:message_thread_id` for a message inside a topic
-- **Group chats**: off by default. With `allowGroupChats: true` the bot answers an @mention, a trigger word, or a native reply to one of its own messages. Add `requireMention: false` to answer every message in the group, which suits a forum group where each topic is a conversation with the bot. Three things to know:
+- **Group chats**: off by default. With `allowGroupChats: true` the bot answers an @mention, a trigger word, a command addressed to it (`/command@YourBot`), or a native reply to one of its own messages. Add `requireMention: false` to answer every message in the group, which suits a forum group where each topic is a conversation with the bot. Three things to know:
   - Telegram only delivers every group message when the bot is a group administrator or has Group Privacy turned off in BotFather.
   - Set `allowedChatIds` alongside it. Without an allow-list the bot answers everything in any group it is added to, and logs a warning at startup.
   - Every member of an allowed group can talk to the bot, and each message is one agent run.
@@ -3471,7 +3471,7 @@ Talon keeps a key in the file `script-approval.key` next to the database file. T
 
 The code is valid for `approvalTtlMinutes` and works one time, only in the chat that got the message. In a group chat, each member can approve. After five wrong codes in ten minutes, Talon refuses each code from that chat for ten minutes and does not answer.
 
-The command is not case-sensitive, can carry a bot name (`/approve@my_bot <code>`) and can end with `.` or `!`. Talon claims these messages before an agent sees them:
+The command is not case-sensitive, can carry a bot name (`/approve@my_bot <code>`) and can end with `.` or `!`. In a Telegram group with `requireMention`, these forms reach Talon: `/approve@my_bot <code>` (the bot name is the bot's own), `@my_bot /approve <code>`, and a native reply to a message of the bot with `/approve <code>`. A plain `/approve <code>` in such a group is dropped by the connector, as is a command for another bot. Talon claims these messages before an agent sees them:
 
 - In the chat that got the approval message: each message that holds the code but is not a valid command. This includes a message with an attachment. Talon scans the first 16,000 and the last 16,000 characters of a message. Talon also finds the code when it is part of a longer word, split by `-`, `_`, `.` or one space, written in full-width or other compatibility letters, or hidden with zero-width characters. Talon cancels the code and the version goes back to `tested`. If Talon cannot save the cancel, it answers that the code cannot be used here. The code then stays blocked for a leak scan and a command in another chat.
 - In another chat: a well-formed `/approve <code>` or `/reject <code>` with a valid code. Talon cancels the code. Free text in another chat is not checked.

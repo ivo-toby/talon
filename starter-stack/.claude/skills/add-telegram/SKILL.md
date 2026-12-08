@@ -124,6 +124,8 @@ If the user mentions group chats, explain:
 
 Group chats are off by default. Set `allowGroupChats: true` on the channel, and add the group's chat ID to `allowedChatIds` if that list is set. To find the ID, send `/chatid@YourBotName` in the group.
 
+In a group with `requireMention` (the default), commands must address the bot: `/stop@YourBotName` and `/approve@YourBotName CODE` work, as do `@YourBotName /stop` and a native reply to the bot with the command. A plain `/stop` or `/approve CODE` is dropped.
+
 ## Topic Workspace (forum group)
 
 Use this flow when the user wants to use one Telegram group as several separate conversations, one per topic ("a groceries topic, a calendar topic"), with or without a different persona per topic. Each topic becomes its own Talon thread with its own history.
