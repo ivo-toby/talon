@@ -11,7 +11,7 @@ For the full deployment walkthrough, see the [setup guide](../setup-guide.md).
 - **Node.js 24+**. Talon uses `process.loadEnvFile`. Check with `node --version`.
 - **Docker**. `talonctl setup` and `talonctl doctor` check that Docker is installed and running.
 - **Git**, to clone the repository
-- **Claude Code** (default provider, install it with `npm install -g @anthropic-ai/claude-code` and authenticate it), and optionally **Gemini CLI** and/or **Codex CLI** installed and authenticated
+- **A model provider**. Use an **OpenAI-compatible endpoint** (a hosted API, Ollama or vLLM; it needs a base URL and an API key), or install and authenticate **Claude Code** (`npm install -g @anthropic-ai/claude-code`), **Codex CLI** or **Gemini CLI**
 - **SQLite** (ships with better-sqlite3, no separate install)
 
 For **Codex CLI**, Talon looks for operator credentials (`auth.json`) in `CODEX_HOME` if set, otherwise in `~/.codex`. Each invocation uses a separate temporary Codex home seeded with those credentials. In Home Assistant, `CODEX_HOME` can point to persistent add-on storage such as `/data/talon/codex-home`.

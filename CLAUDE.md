@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What is Talon?
 
-Talon (`talond`) is a self-hosted autonomous AI agent daemon (~22K lines TypeScript). It receives messages from humans across multiple channels (Telegram, Slack, Discord, WhatsApp, Email, Terminal), processes them through a durable queue, runs agents through a provider layer (Claude Code default, with Gemini CLI and Codex CLI supported), executes tools through capability-gated host-tools, and sends responses back. All data stays on the operator's hardware.
+Talon (`talond`) is a self-hosted autonomous AI agent daemon (~22K lines TypeScript). It receives messages from humans across multiple channels (Telegram, Slack, Discord, WhatsApp, Email, Terminal), processes them through a durable queue, runs agents through a provider layer (Claude Code, Codex CLI, Gemini CLI or an OpenAI-compatible endpoint; you choose, and an unset default is an enabled `openai-compatible`, else an enabled `claude-code`, else the first enabled provider), executes tools through capability-gated host-tools, and sends responses back. All data stays on the operator's hardware.
 
 ## Build & Development Commands
 

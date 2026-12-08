@@ -1,6 +1,6 @@
 # Setting up Talon
 
-Talon runs on a dedicated VM or server, receives messages from your chat channels, processes them through an AI provider (Claude Code, Gemini CLI, or Codex CLI), and sends responses back. This guide gets you from zero to a working deployment.
+Talon runs on a dedicated VM or server, receives messages from your chat channels, processes them through an AI provider (Claude Code, Codex CLI, Gemini CLI, or an OpenAI-compatible endpoint), and sends responses back. This guide gets you from zero to a working deployment.
 
 ## What you need
 
@@ -9,14 +9,19 @@ A Linux server with at least 2 cores, 4GB RAM, and a stable internet connection.
 Software:
 - Node.js 24+ (Talon uses `process.loadEnvFile`)
 - Git
-- One or more AI providers installed and authenticated:
+- One or more AI providers:
+  - **OpenAI-compatible endpoint** (a hosted API, Ollama or vLLM): needs only a base URL and an API key, no install or login
   - **Claude Code** (`claude` CLI from Anthropic)
   - **Gemini CLI** (`gemini` from Google)
   - **Codex CLI** (`codex` from OpenAI)
 
 ## Provider setup
 
-Talon talks to AI through CLI providers. You need at least one.
+Talon talks to AI through an OpenAI-compatible endpoint or a CLI provider. You need at least one. The CLI providers need an install and a login.
+
+### OpenAI-compatible endpoint
+
+No install or login. You need a base URL (for example `https://api.openai.com/v1` or `http://127.0.0.1:11434/v1` for Ollama), a model name and, for hosted APIs, an API key. See [Providers](manual/providers.md) for the config.
 
 ### Claude Code
 
@@ -98,11 +103,11 @@ The config lives in `talond.yaml`. The setup wizard creates a starter, but you'l
 
 ### Providers
 
-This is the part that matters. You configure which AI providers are available and which one is default.
+This is the part that matters. You configure which AI providers are available and which one is default. If you leave `defaultProvider` out, Talon uses an enabled `openai-compatible`, else an enabled `claude-code`, else the first enabled provider.
 
 ```yaml
 agentRunner:
-  defaultProvider: claude-code      # alternatives: gemini-cli, codex-cli
+  defaultProvider: claude-code      # optional; alternatives: openai-compatible, gemini-cli, codex-cli
   providers:
     claude-code:
       enabled: true

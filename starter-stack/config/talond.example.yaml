@@ -61,16 +61,30 @@ bindings:
 # Agent runtime
 # ---------------------------------------------------------------------------
 agentRunner:
-  defaultProvider: claude-code
+  # defaultProvider is not set here. Not set means: an enabled openai-compatible,
+  # else an enabled claude-code, else the first enabled provider. To use an
+  # OpenAI-compatible endpoint (hosted API, Ollama, vLLM), uncomment the
+  # openai-compatible block below, and set the variables in .env. It is
+  # commented out so Talon starts with only a Claude login. An explicit
+  # defaultProvider is kept as it is.
   providers:
     claude-code:
       enabled: true
       command: claude
       contextWindowTokens: 200000
+    # openai-compatible:
+    #   enabled: true
+    #   command: node                  # placeholder, the provider runs in process
+    #   contextWindowTokens: 128000    # the window of your model
+    #   options:
+    #     baseUrl: ${OPENAI_COMPATIBLE_BASE_URL}   # for example https://api.openai.com/v1
+    #     defaultModel: ${OPENAI_COMPATIBLE_MODEL}
+    #     providerId: openai-compatible
+    #     toolOutputCap: 4000
 
 backgroundAgent:
   enabled: false
-  defaultProvider: claude-code
+  # defaultProvider follows the same rule as agentRunner.defaultProvider.
   providers:
     claude-code:
       enabled: true
@@ -88,6 +102,10 @@ auth:
   providers:
     anthropic:
       apiKey: ${ANTHROPIC_API_KEY}
+    # For the openai-compatible provider above, add a slot named like its providerId:
+    # openai-compatible:
+    #   apiKey: ${OPENAI_COMPATIBLE_API_KEY}   # omit for Ollama or vLLM without a key
+    #   baseURL: ${OPENAI_COMPATIBLE_BASE_URL}
 
 # Optional contained Codex subscription runner. Start it after bootstrap with
 # `docker compose --profile codex-sandbox up -d codex-runner`, then log into

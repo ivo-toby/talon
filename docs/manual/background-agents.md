@@ -102,7 +102,7 @@ Resolution order at spawn time:
 
 ### Using `openai-compatible` for background agents
 
-`openai-compatible` (**experimental**) works as a background provider alongside the foreground `agentRunner` entry. Add it under `backgroundAgent.providers` the same way you would for the main agent:
+`openai-compatible` works as a background provider alongside the foreground `agentRunner` entry. Add it under `backgroundAgent.providers` the same way you would for the main agent:
 
 ```yaml
 backgroundAgent:

@@ -7,10 +7,13 @@ This step configures which AI providers Talon uses for interactive conversations
 Ask: **"Which AI providers do you want to use?"**
 
 ```
-a) Claude Code only (default)
-b) Gemini CLI only
-c) Both (recommended if both are installed)
-d) OpenAI-compatible / Ollama endpoint
+a) OpenAI-compatible endpoint (hosted API, Ollama, vLLM; needs a base URL and an API key)
+b) Claude Code
+c) Gemini CLI
+d) Codex CLI
+e) More than one of these
+
+There is no fixed default. When no default is set, Talon uses an enabled openai-compatible, else an enabled claude-code, else the first enabled provider. Set one with `talonctl set-default-provider` if the user wants a different choice.
 ```
 
 For each selected provider, run `add-provider`:

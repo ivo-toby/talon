@@ -107,18 +107,17 @@ Check each prerequisite. Report status. Fix what can be fixed automatically.
 1. Node.js >= 22          → check `node --version`
 2. Dependencies installed → check node_modules/, run `npm install` if not
 3. Project built          → check dist/, run `npm run build` if not
-4. AI providers installed → check `claude --version` and/or `gemini --version`
-                            (an OpenAI-compatible endpoint needs no local binary)
+4. AI provider available  → an OpenAI-compatible endpoint needs only a base URL and an API key;
+                            the CLI providers need an install: `claude --version`, `codex --version`, `gemini --version`
 ```
 
 For provider binaries not on PATH, ask for the full path (e.g. `/home/user/.npm-global/bin/gemini`).
 
-At least one provider must be installed and authenticated. Check both:
+At least one provider must be available. The CLI providers need an install and a login. Check each one the user wants:
 
+- **OpenAI-compatible endpoint** (hosted API, Ollama, vLLM, Groq, oMLX): no binary. Ask for the base URL and the API key. See `references/providers.md`.
 - **Claude Code**: `claude --version`. Auth: `claude auth login` or valid Anthropic API key.
 - **Gemini CLI**: `gemini --version`. Auth: run `gemini` once interactively for OAuth, or set `GEMINI_API_KEY`.
-
-- **OpenAI-compatible endpoint** (Ollama, vLLM, Groq, oMLX): no binary. Ask for the base URL. See `references/providers.md`.
 
 If no provider is installed and no endpoint is available, stop and explain how to install at least one.
 

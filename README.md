@@ -78,7 +78,7 @@ Full bundle reference: [`starter/README.md`](starter/README.md).
 
 ## Quick start (from source)
 
-Use this path for a systemd service or for development. You need Node.js 24 or later, Docker and an authenticated provider CLI (Claude Code is the default).
+Use this path for a systemd service or for development. You need Node.js 24 or later, Docker and a model provider: an OpenAI-compatible endpoint (a base URL and an API key), or an authenticated Claude Code, Codex CLI or Gemini CLI.
 
 ```bash
 git clone https://github.com/ivo-toby/talon.git && cd talon
@@ -162,7 +162,7 @@ You can run more than one connector of the same type. On Claude Code and the Ope
 
 ### Providers
 
-Claude Code is the default provider. Gemini CLI and Codex CLI are supported. An experimental OpenAI-compatible provider works with Ollama, vLLM, Groq and other compatible endpoints. Foreground and background work can use different providers. Each provider has its own context window and session rotation policy. See [Providers](docs/manual/providers.md), [Configuration](docs/manual/configuration.md) and the [Config reference](docs/manual/config-reference.md).
+You choose the provider: Claude Code, Codex CLI, Gemini CLI or an OpenAI-compatible endpoint (Ollama, vLLM, Groq, OpenAI and others). When no default is set, Talon uses an enabled `openai-compatible`, else an enabled `claude-code`, else the first enabled provider. Foreground and background work can use different providers. Each provider has its own context window and session rotation policy. See [Providers](docs/manual/providers.md), [Configuration](docs/manual/configuration.md) and the [Config reference](docs/manual/config-reference.md).
 
 ### Personas and capabilities
 
