@@ -10,7 +10,6 @@
  */
 
 import { z } from 'zod';
-import { isBuiltinProfileName } from '../../subagents/background/builtin-profiles.js';
 import { SCRIPT_IMAGE_DIGEST_RE } from './script-image.js';
 import { isUnsafeCodexSandboxToken } from '../../subagents/codex-sandbox-protocol.js';
 import {
@@ -278,7 +277,11 @@ export const VoiceConfigSchema = z.object({
   allowedOrigins: z.array(z.string().url()).default([]),
   allowedToolNames: z.array(z.string().trim().min(1)).default([]),
   allowedMcpServerNames: z.array(z.string().trim().min(1)).default([]),
-  maxSessionLifetimeMs: z.number().int().min(1_000).default(15 * 60 * 1000),
+  maxSessionLifetimeMs: z
+    .number()
+    .int()
+    .min(1_000)
+    .default(15 * 60 * 1000),
   maxContextChars: z.number().int().min(256).max(256_000).default(32_000),
   maxConcurrentSessions: z.number().int().min(1).default(1),
   maxSessionCreations: z.number().int().min(1).default(5),
@@ -290,12 +293,38 @@ export const VoiceConfigSchema = z.object({
 // Providers
 // ---------------------------------------------------------------------------
 
+// Keep the bounds in sync with src/providers/openai-compatible/agent-cli/runtime-limits.ts
+// (standalone subprocess entrypoint, cannot import from src/core).
+const MAX_RUNTIME_LIMIT_SECONDS = 86_400;
+
+/** Validates the openai-compatible long-running limit options when present. */
+function validateRuntimeLimitOptions(options: Record<string, unknown>, ctx: z.RefinementCtx): void {
+  const check = (key: string, min: number, hint: string): void => {
+    const value = options[key];
+    if (value === undefined) return;
+    if (
+      typeof value !== 'number' ||
+      !Number.isInteger(value) ||
+      value < min ||
+      value > MAX_RUNTIME_LIMIT_SECONDS
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: [key],
+        message: `options.${key} must be an integer between ${min} and ${MAX_RUNTIME_LIMIT_SECONDS} seconds${hint}`,
+      });
+    }
+  };
+  check('requestIdleTimeoutSeconds', 0, ' (0 = no limit)');
+  check('commandTimeoutSeconds', 1, '');
+}
+
 export const ProviderConfigSchema = z.object({
   enabled: z.boolean().default(false),
   type: z.string().trim().min(1).optional(),
   command: z.string(),
   contextWindowTokens: z.number().int().min(1000).default(200_000),
-  options: z.record(z.string(), z.unknown()).optional(),
+  options: z.record(z.string(), z.unknown()).superRefine(validateRuntimeLimitOptions).optional(),
 });
 
 export const ContextManagementConfigSchema = z
@@ -399,16 +428,40 @@ export const AgentRunnerConfigSchema = z.object({
 // Background agent
 // ---------------------------------------------------------------------------
 
-export const BackgroundAgentConfigSchema = z.object({
-  enabled: z.boolean().default(true),
-  maxConcurrent: z.number().int().min(1).max(10).default(3),
-  defaultTimeoutMinutes: z.number().int().min(15).max(480).default(30),
-  defaultProvider: z.string().default('openai-compatible'),
-  providers: z
-    .record(z.string(), ProviderConfigSchema)
-    .default(() => ({ 'claude-code': defaultClaudeProviderConfig() })),
-  claudePath: z.string().optional(),
-});
+/**
+ * The background default provider when `backgroundAgent.defaultProvider` is not
+ * set: an enabled `openai-compatible`, else an enabled `claude-code`, else the
+ * first enabled provider in config order (the one the registry falls back to).
+ * With nothing enabled, `claude-code`.
+ */
+export function resolveUnsetBackgroundDefaultProvider(
+  providers: Readonly<Record<string, { enabled?: boolean }>>,
+): string {
+  if (providers['openai-compatible']?.enabled) return 'openai-compatible';
+  if (providers['claude-code']?.enabled) return 'claude-code';
+  return Object.entries(providers).find(([, p]) => p.enabled)?.[0] ?? 'claude-code';
+}
+
+export const BackgroundAgentConfigSchema = z
+  .object({
+    enabled: z.boolean().default(true),
+    maxConcurrent: z.number().int().min(1).max(10).default(3),
+    defaultTimeoutMinutes: z.number().int().min(15).max(480).default(30),
+    /**
+     * Not set: an enabled `openai-compatible`, else an enabled `claude-code`,
+     * else the first enabled provider. An explicit value is kept as it is.
+     */
+    defaultProvider: z.string().optional(),
+    providers: z
+      .record(z.string(), ProviderConfigSchema)
+      .default(() => ({ 'claude-code': defaultClaudeProviderConfig() })),
+    claudePath: z.string().optional(),
+  })
+  .transform((value) => ({
+    ...value,
+    defaultProvider:
+      value.defaultProvider ?? resolveUnsetBackgroundDefaultProvider(value.providers),
+  }));
 
 export const SpritesConfigSchema = z
   .object({
@@ -754,7 +807,9 @@ export const TalondConfigSchema = z
     sprites: SpritesConfigSchema.default(() => SpritesConfigSchema.parse({})),
     langfuse: LangfuseConfigSchema.default(() => LangfuseConfigSchema.parse({})),
     subagentCli: SubAgentCliConfigSchema.default(() => SubAgentCliConfigSchema.parse({})),
-    subagentSandbox: SubAgentSandboxConfigSchema.default(() => SubAgentSandboxConfigSchema.parse({})),
+    subagentSandbox: SubAgentSandboxConfigSchema.default(() =>
+      SubAgentSandboxConfigSchema.parse({}),
+    ),
     subagents: SubAgentsConfigSchema.default({}),
     a2a: A2AConfigSchema.default(() => A2AConfigSchema.parse({})),
     images: ImagesConfigSchema.default(() => ImagesConfigSchema.parse({})),
@@ -830,13 +885,6 @@ export const TalondConfigSchema = z
     );
 
     value.personas.forEach((persona, index) => {
-      if (isBuiltinProfileName(persona.name)) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: ['personas', index, 'name'],
-          message: `"${persona.name}" is a built-in background profile; choose another persona name`,
-        });
-      }
       if (persona.reasoningEffort) {
         const validateProvider = (
           providerName: string,
@@ -948,10 +996,16 @@ export const TalondConfigSchema = z
           const implicit =
             persona.provider && enabledBackgroundProviders.has(persona.provider)
               ? { name: persona.provider, via: 'its own provider' }
-              : {
-                  name: value.backgroundAgent.defaultProvider,
-                  via: 'backgroundAgent.defaultProvider',
-                };
+              : enabledBackgroundProviders.has(value.backgroundAgent.defaultProvider)
+                ? {
+                    name: value.backgroundAgent.defaultProvider,
+                    via: 'backgroundAgent.defaultProvider',
+                  }
+                : {
+                    // A default that is not enabled: the registry uses the first enabled provider.
+                    name: [...enabledBackgroundProviders][0] ?? value.backgroundAgent.defaultProvider,
+                    via: 'the first enabled background provider',
+                  };
           if (isCodex(implicit.name, value.backgroundAgent.providers[implicit.name]?.type)) {
             ctx.addIssue({
               code: z.ZodIssueCode.custom,

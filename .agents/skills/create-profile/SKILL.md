@@ -53,7 +53,7 @@ Build a first draft from the user's description.
 
 ### Name
 
-Slugify the purpose into a short persona name.
+Slugify the purpose into a short persona name. Avoid `researcher` and `script-writer`: a persona with one of these names wins over the built-in background profile of that name and makes the built-in profile unavailable (Talon logs a warning).
 
 Examples:
 

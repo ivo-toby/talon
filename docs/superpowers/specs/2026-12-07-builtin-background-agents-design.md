@@ -1,6 +1,6 @@
 # Built-in background agents: researcher and script-writer
 
-Status: design, 2026-12-07. Approach 1 approved by the user. Not built.
+Status: design, 2026-12-07. Approach 1 approved by the user. Built on branch `feat/talon-scripts`.
 
 ## Intent
 

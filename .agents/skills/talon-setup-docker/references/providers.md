@@ -39,7 +39,7 @@ For (c)/(d), note one caveat: Gemini CLI and Codex CLI store auth/config
 under `~/.gemini` / `~/.codex` inside the container, which is wiped on
 container recreation. Recommend API-key auth (`GOOGLE_AI_API_KEY` /
 `OPENAI_API_KEY` in `.env`, read fresh each run). OAuth state needs a
-`/home/talond` bind-mount to persist — see `docs/providers.md`.
+`/home/talond` bind-mount to persist — see `starter/docs/providers.md`.
 
 #### Edit the persona
 
@@ -87,6 +87,10 @@ For OpenAI-compatible — replace the `claude-code:` block under
         # apiMode: responses
         # sessionMode: previous_response_id
         toolOutputCap: 4000
+        # slow local models: silence limit for a request (s, 0 = no limit)
+        # and default execute_command timeout (s)
+        requestIdleTimeoutSeconds: 1800
+        commandTimeoutSeconds: 30
 ```
 
 Apply the same change to `backgroundAgent.providers` (or set

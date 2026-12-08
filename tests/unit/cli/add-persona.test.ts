@@ -512,6 +512,19 @@ describe('addPersonaCommand()', () => {
     consoleSpy.mockRestore();
   });
 
+  it('warns, but still adds, a persona named like a built-in profile', async () => {
+    const p = writeMinimalConfig();
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+    await addPersonaCommand({ name: 'researcher', configPath: p, personasDir: join(tmpDir, 'personas') });
+
+    expect(warnSpy.mock.calls.map((c) => c[0] as string).join('\n')).toContain('built-in background profile');
+    expect(readFileSync(p, 'utf-8')).toContain('researcher');
+    logSpy.mockRestore();
+    warnSpy.mockRestore();
+  });
+
   it('exits with code 1 on error', async () => {
     const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const exitSpy = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);

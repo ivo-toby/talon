@@ -602,8 +602,7 @@ export async function bootstrap(
     }
   }
 
-  // The default background provider changed to openai-compatible. Warn, do
-  // not fail, when an older config never enabled it.
+  // Warn, do not fail, when an explicit default background provider is not enabled.
   warnIfDefaultBackgroundProviderDisabled(config.backgroundAgent, backgroundProviderRegistry, logger);
 
   // 9b. Context roller (needs configured summarizer sub-agents)
@@ -1491,6 +1490,7 @@ export async function bootstrap(
       {
         matches: (event) => service.matchesInbound(event),
         handle: (event) => service.handleInbound(event),
+        quoteHoldsCode: (event, text) => service.quoteHoldsApprovalCode(event, text),
       },
       createChannelSender(channelRegistry),
     );

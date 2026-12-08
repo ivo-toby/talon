@@ -1,6 +1,6 @@
 # Talon scripts: code mode for routines and for agents
 
-Status: approved by Ivo. Part 1 (runtime) and Part 2 (daemon link) are built on branch `feat/talon-scripts`. Part 3 (agent tools) is planned. Where the built parts differ from this document, the README section "Scripts" is correct. The section "Run permissions" was added on 2026-11-26.
+Status: approved by Ivo. Part 1 (runtime) and Part 2 (daemon link) are built on branch `feat/talon-scripts`. Part 3 (agent tools) is built too. Where the built parts differ from this document, the README section "Scripts" is correct. The section "Run permissions" was added on 2026-11-26.
 
 ## Intent
 

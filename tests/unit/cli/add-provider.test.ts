@@ -413,9 +413,24 @@ backgroundAgent:
         enabled: true,
         command: 'claude',
         contextWindowTokens: 1_000_000,
-        isDefault: false,
+        isDefault: true,
         contextManagementEnabled: false,
       },
     ]);
+  });
+
+  it('marks the background default with the schema rule when none is set', async () => {
+    const p = writeYaml(`
+backgroundAgent:
+  providers:
+    claude-code:
+      enabled: true
+      command: claude
+    openai-compatible:
+      enabled: true
+      command: node
+`);
+    const providers = await listProviders({ configPath: p });
+    expect(providers.filter((x) => x.isDefault).map((x) => x.name)).toEqual(['openai-compatible']);
   });
 });

@@ -1498,6 +1498,44 @@ describe('TelegramConnector requireMention', () => {
     expect(received).toHaveLength(0);
   });
 
+  describe('commands addressed to the bot', () => {
+    async function send(text: string, config: Record<string, unknown> = {}) {
+      const connector = makeConnector({ allowGroupChats: true, requireMention: true, ...config });
+      await startWithIdentity(connector);
+      const received = collectEvents(connector);
+      const command = text.split(' ')[0];
+      await connector.handleUpdatePublic(
+        messageUpdate(
+          1,
+          groupMessage({
+            text,
+            entities: [{ type: 'bot_command', offset: 0, length: command.length }],
+          }),
+        ),
+      );
+      return received;
+    }
+
+    it('delivers /approve@own_bot CODE when a mention is required', async () => {
+      const received = await send(`/approve@${BOT_USERNAME} ABCD2345`);
+      expect(received).toHaveLength(1);
+      expect(received[0].content).toBe(`/approve@${BOT_USERNAME} ABCD2345`);
+    });
+
+    it('matches the own username in any case', async () => {
+      const received = await send(`/stop@${BOT_USERNAME.toUpperCase()}`);
+      expect(received).toHaveLength(1);
+    });
+
+    it('drops /approve@other_bot CODE', async () => {
+      expect(await send('/approve@other_bot ABCD2345')).toHaveLength(0);
+    });
+
+    it('drops a plain /approve CODE when a mention is required', async () => {
+      expect(await send('/approve ABCD2345')).toHaveLength(0);
+    });
+  });
+
   it('delivers a plain group message with its full text when requireMention is false', async () => {
     const connector = makeConnector(OPEN_GROUP);
     const received = collectEvents(connector);

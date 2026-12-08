@@ -724,6 +724,14 @@ export class TalondDaemon {
     if (JSON.stringify(oldConfig.a2a) !== JSON.stringify(newConfig.a2a)) {
       this.logger.warn('daemon: reload — a2a limits changed; restart required to apply');
     }
+    // Providers are built once at bootstrap and keep their own config, so
+    // edited provider settings (command, options such as baseUrl,
+    // requestIdleTimeoutSeconds or commandTimeoutSeconds) are not picked up.
+    const providerSettings = (config: TalondConfig): string =>
+      JSON.stringify([config.agentRunner?.providers, config.backgroundAgent?.providers]);
+    if (providerSettings(oldConfig) !== providerSettings(newConfig)) {
+      this.logger.warn('daemon: reload — provider config changed; restart required to apply');
+    }
     if (
       JSON.stringify(oldConfig.subagentCli) !== JSON.stringify(newConfig.subagentCli) ||
       JSON.stringify(oldConfig.subagentSandbox) !== JSON.stringify(newConfig.subagentSandbox) ||

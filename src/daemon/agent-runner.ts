@@ -2,7 +2,6 @@ import {
   extractProviderErrorDiagnostic,
   type ProviderErrorDiagnostic,
 } from '../providers/openai-compatible/agent-cli/error-diagnostics.js';
-import { HOST_TOOLS_MAX_REQUEST_TIMEOUT_MS } from '../tools/tool-timeouts.js';
 import { join } from 'node:path';
 import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
 import { v4 as uuidv4 } from 'uuid';
@@ -28,6 +27,7 @@ import {
   MCP_TO_INTERNAL,
 } from '../tools/tool-filter.js';
 import { resolveToolInstructions } from '../tools/tool-instructions.js';
+import { HOST_TOOLS_MCP_CLIENT_TIMEOUT_MS } from '../tools/tool-timeouts.js';
 import { buildPersonaRosterAppendix } from '../personas/persona-roster.js';
 import { hasOAuthMcpAuth, resolveMcpServers } from '../mcp/resolve-mcp-servers.js';
 import { buildPersonaRuntimeContext } from '../personas/persona-runtime-context.js';
@@ -1382,11 +1382,13 @@ export class AgentRunner {
                     ...sdkSkillServer,
                     __talond_host_tools: {
                       transport: 'stdio',
-                      timeoutMs: HOST_TOOLS_MAX_REQUEST_TIMEOUT_MS,
                       command: process.execPath,
                       args: [
                         join(import.meta.dirname, '../../dist/tools/host-tools-mcp-server.js'),
                       ],
+                      // Client-side MCP request timeout (honoured by Mastra-based
+                      // providers) must outlast the longest host-side wait.
+                      timeoutMs: HOST_TOOLS_MCP_CLIENT_TIMEOUT_MS,
                       env: {
                         [TALOND_BRIDGE_SECRET_ENV]: bridgeSecret,
                         TALOND_SOCKET: this.ctx.hostToolsBridge.path,

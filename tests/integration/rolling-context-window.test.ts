@@ -179,9 +179,11 @@ describe('Rolling context window integration', () => {
     const summarizerInput = mockSummarizerRun.mock.calls[0][2];
     // buildTranscript emits bracketed turn-number tags rather than raw
     // "User:" / "Assistant:" prefixes to defend against prompt-injection
-    // in the observer/summarizer.
-    expect(summarizerInput.transcript).toContain('user]: Can you help me deploy');
-    expect(summarizerInput.transcript).toContain('assistant]: Production deployment complete');
+    // in the observer/summarizer. Each tag carries the turn time.
+    expect(summarizerInput.transcript).toMatch(/\[turn 1, user, [^\]]+\]: Can you help me deploy/);
+    expect(summarizerInput.transcript).toMatch(
+      /\[turn 6, assistant, [^\]]+\]: Production deployment complete/,
+    );
 
     // 6. Verify: summary stored as memory item
     const memories = memoryRepo.findByThread(threadId, 'summary');

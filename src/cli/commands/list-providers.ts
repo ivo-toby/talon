@@ -9,6 +9,7 @@ import {
   DEFAULT_CONFIG_PATH,
   readConfig,
 } from '../config-utils.js';
+import { resolveUnsetBackgroundDefaultProvider } from '../../core/config/config-schema.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -73,11 +74,22 @@ export async function listProviders(options: ListProvidersOptions = {}): Promise
 
   // backgroundAgent.providers
   const backgroundSection = doc.backgroundAgent as Record<string, unknown> | undefined;
-  const backgroundDefault = typeof backgroundSection?.defaultProvider === 'string'
+  const explicitBackgroundDefault = typeof backgroundSection?.defaultProvider === 'string'
     ? backgroundSection.defaultProvider
     : undefined;
   const backgroundProviders = backgroundSection?.providers as Record<string, unknown> | undefined;
   if (backgroundProviders && typeof backgroundProviders === 'object') {
+    // An unset default follows the same rule as the config schema.
+    const backgroundDefault =
+      explicitBackgroundDefault ??
+      resolveUnsetBackgroundDefaultProvider(
+        Object.fromEntries(
+          Object.entries(backgroundProviders).map(([name, entry]) => [
+            name,
+            { enabled: (entry as Record<string, unknown>).enabled !== false },
+          ]),
+        ),
+      );
     for (const [name, entry] of Object.entries(backgroundProviders)) {
       const p = entry as Record<string, unknown>;
       results.push({

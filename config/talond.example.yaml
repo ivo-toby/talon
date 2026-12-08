@@ -259,6 +259,18 @@ agentRunner:
         # the wrapper itself) are passed. List extra variables the workspace
         # shell needs here — every listed value is readable by the model.
         # envPassthrough: [GH_TOKEN]
+        #
+        # Long-running limits for slow local models (wrapper process only;
+        # the persona's queryTimeoutMinutes stays the outer bound). Provider
+        # options need a daemon restart; `talonctl reload` does not apply them.
+        # requestIdleTimeoutSeconds: max silence waiting for response headers
+        # or between streamed chunks (undici headersTimeout/bodyTimeout).
+        # Default 1800; 0 = no limit; max 86400. Without it Node's 300 s
+        # default kills long prompt evaluation / silent reasoning.
+        requestIdleTimeoutSeconds: 1800
+        # commandTimeoutSeconds: default timeout of the native execute_command
+        # tool (default 30, 1..86400). Agents may still pass `timeout` per call.
+        commandTimeoutSeconds: 30
         # Per-MCP-server caps and timeouts live in skills/<skill>/mcp/<server>.json
         # (see README "Per-server MCP request timeout and tool-output cap");
         # they are not daemon-level settings. An explicit per-server value
@@ -323,8 +335,10 @@ backgroundAgent:
   maxConcurrent: 3
   defaultTimeoutMinutes: 30
   # Built-in profiles `researcher` and `script-writer` need openai-compatible.
-  # The named provider must be enabled under backgroundAgent.providers, otherwise Talon falls back to the first enabled provider.
-  defaultProvider: openai-compatible
+  # defaultProvider is not set here. Not set means: an enabled openai-compatible, else an
+  # enabled claude-code, else the first enabled provider below. Enable openai-compatible below to use the
+  # built-in profiles. An explicit defaultProvider is kept as it is; if it is not
+  # enabled, Talon warns at start and falls back to the first enabled provider.
   providers:
     claude-code:
       enabled: true
@@ -684,7 +698,9 @@ scripts:
   dockerSocket: /var/run/docker.sock
   runTimeoutMs: 120000      # 1000-600000
   maxCallsPerRun: 200       # 1-2000
-  judgeTimeoutMs: 60000     # 1000-300000
+  judgeTimeoutMs: 60000     # 1000-300000, also bounds model.decide
+  # model.decide (decision model) is on only when TYPESAFE_API_KEY and
+  # TYPESAFE_BASE_URL are set in .env. TYPESAFE_MODEL is optional.
   approvalTtlMinutes: 1440  # 5-10080
   network: true             # approved live runs of a script with `network: true` get internet
   toolClasses: {}           # e.g. { "mailbox.send": write, "mailbox.list": read }

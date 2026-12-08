@@ -557,7 +557,7 @@ backgroundAgent:
   enabled: true
   maxConcurrent: 3
   defaultTimeoutMinutes: 30
-  defaultProvider: openai-compatible # the default; built-in profiles need it
+  # defaultProvider is not set: with openai-compatible enabled below, it is the default
   providers:
     openai-compatible:
       enabled: true
@@ -579,7 +579,7 @@ backgroundAgent:
 | `enabled`               | Globally enable or disable background workers                                       |
 | `maxConcurrent`         | Maximum number of background provider workers allowed at once                       |
 | `defaultTimeoutMinutes` | Default wall-clock timeout when a tool call does not provide one                    |
-| `defaultProvider`       | Provider used for tasks that do not name one. Default: `openai-compatible`          |
+| `defaultProvider`       | Provider used for tasks that do not name one. Not set: an enabled `openai-compatible`, else an enabled `claude-code`, else the first enabled provider. An explicit value is kept |
 | `providers`             | Per-provider config; mirrors `agentRunner.providers`             |
 
 ##### Per-persona override
@@ -617,7 +617,7 @@ backgroundAgent:
   enabled: true
   maxConcurrent: 2
   defaultTimeoutMinutes: 30
-  defaultProvider: openai-compatible # the default
+  # no defaultProvider: openai-compatible is enabled here, so it is the default
   providers:
     openai-compatible:
       enabled: true
@@ -650,8 +650,8 @@ personas:
 
 Talon ships two background profiles for research and script building:
 
-- `researcher` finds out what a tool returns before you promise it. Spawn it with `action: "spawn"`, `profile: "researcher"` and `wait: true`. Set `tools` to 1 to 10 read tools, each named `<server>.<tool>`. Put one question in `prompt`. It returns `result`, at most 4,000 characters. The researcher needs the script runtime. When scripts are disabled, the spawn fails with `built-in researcher needs the script runtime`.
-- `script-writer` writes and tests one script from an approved specification. Spawn it with `action: "spawn"`, `profile: "script-writer"` and `wait: true`. Put the full `spec.md` and the research answers in `prompt`. It returns the script name, the `versionId`, the test result and unfinished parts. It never requests approval.
+- `researcher` finds out what a tool returns before you promise it. Spawn it with `action: "spawn"`, `profile: "researcher"` and `wait: true`. Set `tools` to 1 to 10 read tools, each named `<server>.<tool>`. Put one question in `prompt`. It returns `result`, at most 4,000 characters. The researcher needs the script runtime. When scripts are disabled, the spawn fails with `built-in researcher needs the script runtime`. The read tools must come from MCP servers in the skills of the calling persona.
+- `script-writer` writes and tests one script from an approved specification. Spawn it with `action: "spawn"`, `profile: "script-writer"` and `wait: true`. Put the full `spec.md` and the research answers in `prompt`. It returns the script name, the `versionId`, the test result and unfinished parts. It never requests approval. The calling persona needs `script.manage`.
 
 A built-in agent sees only its task, so put everything it needs in the task. A wait lasts at most 30 minutes. On timeout the call returns `status: "running"`, and the result arrives later as a message.
 
@@ -664,9 +664,9 @@ A wait has these limits:
 
 Built-in profiles run only on a background provider that enforces MCP `allowedTools`. Today only `openai-compatible` does. Other providers need a filtering MCP proxy first, which [issue #363](https://github.com/ivo-toby/talon/issues/363) tracks.
 
-> **Upgrading:** `backgroundAgent.defaultProvider` used to default to `claude-code`. It now defaults to `openai-compatible`. An existing install that relies on the old default must set `backgroundAgent.defaultProvider: claude-code`, or enable `openai-compatible` under `backgroundAgent.providers`. The daemon logs a warning at startup when the default provider is not enabled there. Spawns then use the first enabled provider, and the warning names it. Built-in profiles fail unless that provider enforces `allowedTools`.
+> **Default provider:** when `backgroundAgent.defaultProvider` is not set, it is an enabled `openai-compatible`, else an enabled `claude-code`, else the first enabled provider under `backgroundAgent.providers` in config order. A config that sets nothing and keeps `claude-code` enabled keeps running its background agents on `claude-code`. An explicit value is kept as it is. The daemon logs a warning at startup only for an explicit default that is not enabled there. Spawns then use the first enabled provider, and the warning names it. Built-in profiles fail unless that provider enforces `allowedTools`.
 
-Persona names `researcher` and `script-writer` are reserved. Config load fails if a persona uses either name. `backgroundAgent.defaultProvider` defaults to `openai-compatible`. That provider must still be enabled under `backgroundAgent.providers`, with `options.baseUrl` and `options.defaultModel` set. A persona whose own `provider` is enabled under `backgroundAgent.providers` runs its background agents on that provider instead. For such a persona, set `backgroundProvider: openai-compatible` to run built-in profiles.
+A persona with the name `researcher` or `script-writer` wins over the built-in profile of that name: `profile: "researcher"` then spawns the persona. Talon logs a warning at start and on reload, and the built-in profile is not available until you rename the persona. To run built-in profiles, enable `openai-compatible` under `backgroundAgent.providers`, with `options.baseUrl` and `options.defaultModel` set. It then becomes the default when you do not set `defaultProvider`. A persona whose own `provider` is enabled under `backgroundAgent.providers` runs its background agents on that provider instead. For such a persona, set `backgroundProvider: openai-compatible` to run built-in profiles.
 
 Parallel tool calls: When the main agent runs on `openai-compatible`, Mastra runs up to 10 tool calls from one step at the same time. This is the Mastra default tool call concurrency of 10. Talon does not set a lower limit. At most `backgroundAgent.maxConcurrent` (default 3) background tasks run at once. A spawn with `wait: true` waits for a free slot within the same wait bound, then fails. A run that stops or ends during that slot wait starts nothing. If any tool in the active set needs approval or can suspend, all tool calls run one at a time. This comes from reading the code and is not verified in a live run.
 
@@ -720,7 +720,7 @@ The agent sees the second message between its tool calls, marked as sent while i
 Send `/stop` or `/cancel` in a conversation to abort the agent run that is working on it. The command is answered by Talon itself, in every chat channel (Telegram, Slack, Discord, WhatsApp, email, terminal):
 
 - It is handled before queueing, so it never waits behind the run it should stop, and it is never stored as a message or shown to the agent.
-- Only a sender who passes the chat's normal gates (`allowedChatIds`, allowed senders, group rules such as `requireMention`) can use it. In a Telegram group with `requireMention`, send `@YourBot /stop` or reply to one of the bot's messages with `/stop`; `/stop@OtherBot` is ignored.
+- Only a sender who passes the chat's normal gates (`allowedChatIds`, allowed senders, group rules such as `requireMention`) can use it. In a Telegram group with `requireMention`, send `/stop@YourBot`, send `@YourBot /stop`, or reply to one of the bot's messages with `/stop`. A plain `/stop` and `/stop@OtherBot` are ignored.
 - Talon replies `Stopped.`, or `Nothing is running.` when no run is in flight.
 - The whole message must be the command, apart from leading bot mentions: in a Slack channel, where Talon only sees messages that mention it, send `@YourBot /stop`. A reply in a Slack thread is a separate conversation from the channel message that started the run, so `/stop` there answers "Nothing is running." An email reply that quotes the previous mail is a normal message, and Slack's client may treat a bare `/stop` as a slash command (start it with a space or a mention, or use the CLI).
 - A stop that arrives after the agent finished working (while its answer is being delivered) answers "Nothing is running.": the answer is already on its way.
@@ -882,7 +882,7 @@ channels:
 - **Outbound**: `sendMessage` with MarkdownV2 parse mode; native replies via `reply_parameters`; reactions via `setMessageReaction`
 - **Idempotency key**: `update_id`
 - **Thread mapping**: `chat_id`, or `chat_id:message_thread_id` for a message inside a topic
-- **Group chats**: off by default. With `allowGroupChats: true` the bot answers an @mention, a trigger word, or a native reply to one of its own messages. Add `requireMention: false` to answer every message in the group, which suits a forum group where each topic is a conversation with the bot. Three things to know:
+- **Group chats**: off by default. With `allowGroupChats: true` the bot answers an @mention, a trigger word, a command addressed to it (`/command@YourBot`), or a native reply to one of its own messages. Add `requireMention: false` to answer every message in the group, which suits a forum group where each topic is a conversation with the bot. Three things to know:
   - Telegram only delivers every group message when the bot is a group administrator or has Group Privacy turned off in BotFather.
   - Set `allowedChatIds` alongside it. Without an allow-list the bot answers everything in any group it is added to, and logs a warning at startup.
   - Every member of an allowed group can talk to the bot, and each message is one agent run.
@@ -1677,6 +1677,16 @@ Overrides apply everywhere a sub-agent runs, including the context roller's summ
 
 Sub-agents with no entry in `subagents:` use their manifest model unchanged. All per-model fields except `provider` and `name` are optional.
 
+#### Long-running limits for slow local models
+
+Local models can spend many minutes on prompt evaluation or silent reasoning, and delegated tasks can run 30-60 minutes. Three limits matter:
+
+- **Host-tools MCP client timeout** — the internal `__talond_host_tools` server is given a client timeout derived from `PERSONA_TASK_WAIT_MAX_MS` (30 min) plus the transport grace and a 60 s margin (`HOST_TOOLS_MCP_CLIENT_TIMEOUT_MS` in `src/tools/tool-timeouts.ts`), so `persona_send` with `await_reply` and `persona_task_status` with `wait_ms` are no longer cut at Mastra's 60 s default. Applies to foreground runs and background-agent workers. Not configurable. Only the Mastra / OpenAI-compatible path has this client timeout to raise; Claude, Gemini CLI and Codex CLI runs keep the MCP tool-call limit of their own CLI.
+- `options.requestIdleTimeoutSeconds` (openai-compatible providers, default `1800`, `0` = no limit, max `86400`) — how long the wrapper waits for response headers or between streamed body chunks before the request fails. Replaces Node's 300 s undici defaults (`UND_ERR_HEADERS_TIMEOUT` / `UND_ERR_BODY_TIMEOUT`).
+- `options.commandTimeoutSeconds` (openai-compatible providers, default `30`, `1..86400`) — default timeout of the native `execute_command` tool. Agents can still pass `timeout` per call.
+
+The persona's `queryTimeoutMinutes` remains the outer bound for the whole run (the background-agent timeout for background workers). Provider `options` are read once at startup: after changing them, restart the daemon — `talonctl reload` keeps the running values and logs a warning.
+
 #### `providerOptions` — vendor knob passthrough
 
 `providerOptions` is a free-form record of fields forwarded verbatim to the AI SDK call (`generateText` / `generateObject`). Use it to pass vendor-specific knobs like sampling parameters or custom chat template arguments.
@@ -1896,9 +1906,8 @@ Agent run completes → selected trigger metric exceeds threshold?
             │ [Latest session summary / recent observations,      │
             │  bounded by a char budget]                          │
             │ ### Recent Messages                                 │
-            │ [Turns AFTER the most recent rotation, up to        │
-            │  recentMessageCount, tagged as                      │
-            │  "[previous turn, user]: ..."]                      │
+            │ [Every turn AFTER the most recent rotation (safety  │
+            │  cap 200), tagged as "[turn N, user, <time>]: ..."] │
             └─────────────────────────────────────────────────────┘
 ```
 
@@ -1906,10 +1915,10 @@ Agent run completes → selected trigger metric exceeds threshold?
 
 - **80K threshold** — leaves headroom for current turn I/O (~10-20K) within Sonnet's 200K window. Fresh sessions start at ~10-15K, giving ~70K of organic conversation before the next rotation.
 - **Summaries are memory items** — stored as `memory_items` with type `summary`, so they're subject to `memory-groomer` consolidation. Old summaries get merged/pruned automatically.
-- **Daemon-side, not agent-side** — the agent never knows its session was rotated. Context injection happens in the system prompt before the agent sees its first message.
+- **Daemon-side, not agent-side** — the agent never knows its session was rotated. The system prompt stays stable so prompt-prefix caches stay valid. The history block and the current time go at the start of the live prompt, before the user's message. Voice runs keep the time in the system prompt.
 - **Awaited, not fire-and-forget** — rotation completes before the next queue item is processed, preventing race conditions.
-- **Prompt injection mitigation** — injected historical content is framed as "prior-conversation state" and replayed turns use bracketed state tags (`[previous turn, user]: …`) rather than `User:` / `Assistant:` role markers, so the main agent doesn't mistake historical context for live instructions. Recent Messages is scoped to turns AFTER the most recent rotation via `metadata.rotatedThroughTs`; pre-rotation turns are already compressed in the summary/observation.
-- **Bounded observation replay** — for the observational-memory path, the ContextAssembler replays observations up to a character budget (~20K) rather than concatenating the full log. This keeps prompt size flat over the thread's lifetime while preserving the newest state snapshot plus recent consolidated history.
+- **Prompt injection mitigation** — injected historical content is framed as "prior-conversation state" and replayed turns use bracketed state tags (`[turn N, user, <time>]: …`) rather than `User:` / `Assistant:` role markers, so the main agent doesn't mistake historical context for live instructions. Recent Messages holds every turn AFTER the most recent rotation via `metadata.rotatedThroughTs` (safety cap 200), so rotation, not a fixed window, bounds the history; pre-rotation turns are already compressed in the summary/observation.
+- **Bounded observation replay** — for the observational-memory path, the ContextAssembler replays observations up to a character budget (`max(20,000, reflectionThresholdChars)`) rather than concatenating the full log. This keeps prompt size flat over the thread's lifetime while preserving the newest state snapshot plus recent consolidated history.
 - **Scheduled messages keep the session** — when a scheduled task (or another conversation, or a background task) sends into a chat with `channel.send` or `channel.broadcast`, the chat's provider session is kept. The next resumed run in that chat is shown every message it missed, oldest first, ahead of the user's message:
 
   ```
@@ -2421,9 +2430,9 @@ exponents); the CLI rejects invalid values before writing any file.
 ```bash
 npx talonctl setup --config talond.yaml --data-dir data
 npx talonctl add-channel --name work-slack --type slack
-npx talonctl add-persona --name researcher --model claude-sonnet-5-5 --provider claude-code \
+npx talonctl add-persona --name web-researcher --model claude-sonnet-5-5 --provider claude-code \
   --capabilities "channel.send:slack,fs.read:*" --skills web-search
-npx talonctl add-skill --name web-search --persona researcher --format skillmd
+npx talonctl add-skill --name web-search --persona web-researcher --format skillmd
 npx talonctl add-mcp --skill web-search --name tavily \
   --transport stdio --command npx --args @anthropic-ai/mcp-web-search
 ```
@@ -3184,7 +3193,7 @@ filesystem MCP server.
 |---|---|
 | The persona's `provider` (or `agentRunner.defaultProvider`) | Add `nativeTools: true`, or use another provider |
 | The persona's `backgroundProvider` | Add `nativeTools: true`, or use another provider |
-| The implicit background fallback, for personas with `subagent.background`: their own `provider` if it is enabled under `backgroundAgent.providers`, otherwise `backgroundAgent.defaultProvider` | Set a non-codex `backgroundProvider`, or add `nativeTools: true` |
+| The implicit background fallback, for personas with `subagent.background`: their own `provider` if it is enabled under `backgroundAgent.providers`, otherwise `backgroundAgent.defaultProvider` if enabled, else the first enabled background provider | Set a non-codex `backgroundProvider`, or add `nativeTools: true` |
 
 The error says whether native tools are off because the value is unset (the
 default) or because the persona sets `nativeTools: false`. Two cases can only
@@ -3462,7 +3471,7 @@ Talon keeps a key in the file `script-approval.key` next to the database file. T
 
 The code is valid for `approvalTtlMinutes` and works one time, only in the chat that got the message. In a group chat, each member can approve. After five wrong codes in ten minutes, Talon refuses each code from that chat for ten minutes and does not answer.
 
-The command is not case-sensitive, can carry a bot name (`/approve@my_bot <code>`) and can end with `.` or `!`. Talon claims these messages before an agent sees them:
+The command is not case-sensitive, can carry a bot name (`/approve@my_bot <code>`) and can end with `.` or `!`. In a Telegram group with `requireMention`, these forms reach Talon: `/approve@my_bot <code>` (the bot name is the bot's own), `@my_bot /approve <code>`, and a native reply to a message of the bot with `/approve <code>`. A plain `/approve <code>` in such a group is dropped by the connector, as is a command for another bot. Talon claims these messages before an agent sees them:
 
 - In the chat that got the approval message: each message that holds the code but is not a valid command. This includes a message with an attachment. Talon scans the first 16,000 and the last 16,000 characters of a message. Talon also finds the code when it is part of a longer word, split by `-`, `_`, `.` or one space, written in full-width or other compatibility letters, or hidden with zero-width characters. Talon cancels the code and the version goes back to `tested`. If Talon cannot save the cancel, it answers that the code cannot be used here. The code then stays blocked for a leak scan and a command in another chat.
 - In another chat: a well-formed `/approve <code>` or `/reject <code>` with a valid code. Talon cancels the code. Free text in another chat is not checked.
@@ -3525,6 +3534,8 @@ A host tool argument that is `null` counts as not given, if the argument is opti
 
 The agent never gets an approval code. A tool result contains no code and no output of a read call of the dry run.
 
+If a user replies natively to an approval message, the agent sees the placeholder `[approval message]` in place of the quote when the quote holds an open code of that chat. The code stays valid.
+
 ### Run input
 
 A script can accept an input, for example a boolean that selects a mode. The manifest declares the form of the input in `inputSchema`, a JSON Schema with a limited set of keywords. The schema is part of the approved content, and the approval message of the version has a line `Accepts input:` with the property names.
@@ -3564,7 +3575,7 @@ A script container has these limits:
 
 - no capabilities and `no-new-privileges`
 - a read-only root filesystem
-- no network, unless the manifest sets `network: true` and the run is a live run
+- no network, unless the manifest sets `network: true` and the run is a live run. A script with `network: true` uses the default Docker bridge. It can reach the host, other containers on that bridge and the LAN, not only internet hosts.
 - limits for memory and pids
 - a non-root user
 - the scripts root mounted read-only

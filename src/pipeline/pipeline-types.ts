@@ -91,6 +91,12 @@ export interface EarlyCommandHandler {
    * means not handled: the event continues as a normal message. Never throws.
    */
   handle(event: InboundEvent): Promise<{ reply?: string; replies?: string[] } | undefined>;
+  /**
+   * True if `text`, a quote from a native reply in the chat of `event`, holds an
+   * open approval code. The pipeline then replaces the quote, so the agent never
+   * sees the code. Synchronous. Optional: without it quotes are not checked.
+   */
+  quoteHoldsCode?(event: InboundEvent, text: string): boolean;
 }
 
 /**

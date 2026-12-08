@@ -1,5 +1,4 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { HOST_TOOLS_MAX_REQUEST_TIMEOUT_MS } from '../../tools/tool-timeouts.js';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -50,6 +49,7 @@ import {
   generateBridgeSecret,
   TALOND_BRIDGE_SECRET_ENV,
 } from '../../tools/host-tools-bridge-auth.js';
+import { HOST_TOOLS_MCP_CLIENT_TIMEOUT_MS } from '../../tools/tool-timeouts.js';
 
 export interface SpawnBackgroundAgentInput {
   prompt: string;
@@ -1097,9 +1097,11 @@ export class BackgroundAgentManager {
     if (options.allowedMcpTools.length > 0) {
       mcpServers.__talond_host_tools = {
         transport: 'stdio',
-        timeoutMs: HOST_TOOLS_MAX_REQUEST_TIMEOUT_MS,
         command: process.execPath,
         args: [join(import.meta.dirname, '../../../dist/tools/host-tools-mcp-server.js')],
+        // Same client-side MCP request timeout as the foreground runner: a
+        // Mastra-based worker would otherwise cut host tools at 60 s.
+        timeoutMs: HOST_TOOLS_MCP_CLIENT_TIMEOUT_MS,
         env: {
           [TALOND_BRIDGE_SECRET_ENV]: options.bridgeSecret,
           TALOND_SOCKET: this.deps.hostToolsSocketPath,

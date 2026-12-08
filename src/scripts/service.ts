@@ -128,6 +128,11 @@ export interface ScriptService {
    * never throws.
    */
   matchesInbound(event: InboundEvent): boolean;
+  /**
+   * True if `text`, a quote taken from a reply in the chat of `event`, holds an
+   * open approval code of that chat. The code stays valid. Synchronous, never throws.
+   */
+  quoteHoldsApprovalCode(event: InboundEvent, text: string): boolean;
   /** An object means the event is consumed. `replies` are sent in order, after `reply`. Never rejects. */
   handleInbound(event: InboundEvent): Promise<{ reply?: string; replies?: string[] } | undefined>;
   runScheduled(input: {
@@ -2056,6 +2061,18 @@ export function createScriptService(deps: ScriptServiceDeps): ScriptService {
         return codeCommandOf(event) !== undefined || approval.classify(event) !== 'none';
       } catch {
         return false;
+      }
+    },
+
+    quoteHoldsApprovalCode(event, text): boolean {
+      try {
+        return approval.holdsOpenCode({
+          channelName: event.channelName,
+          externalThreadId: event.externalThreadId,
+          content: text,
+        });
+      } catch {
+        return true;
       }
     },
 

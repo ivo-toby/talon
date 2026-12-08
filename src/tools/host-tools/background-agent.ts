@@ -181,14 +181,19 @@ export class BackgroundAgentHandler {
     // Normalize profile name once upfront so lookup, error messages, and
     // manager input all use the same trimmed value.
     const profileName = args.profile?.trim();
+    // A configured persona with the name of a built-in profile wins over the built-in.
     const builtinName =
-      profileName !== undefined && isBuiltinProfileName(profileName) ? profileName : undefined;
+      profileName !== undefined &&
+      isBuiltinProfileName(profileName) &&
+      !this.deps.personaLoader.listNames().includes(profileName)
+        ? profileName
+        : undefined;
     const builtin = builtinName ? this.deps.builtinProfiles.get(builtinName) : undefined;
     if (builtinName && !builtin) {
       return this.errorResult(requestId, `Built-in profile "${builtinName}" is not loaded`);
     }
     if (args.tools !== undefined && builtinName !== 'researcher') {
-      return this.errorResult(requestId, 'tools is only allowed for the researcher profile');
+      return this.errorResult(requestId, 'tools is only allowed for the built-in researcher profile (a persona named researcher replaces it)');
     }
 
     const personaRowResult = this.deps.personaRepository.findById(context.personaId);
@@ -709,13 +714,17 @@ export class BackgroundAgentHandler {
   }
 
   private profiles(requestId: string): ToolCallResult {
+    const personaProfiles = this.deps.personaLoader.listProfiles();
+    const personaNames = new Set(personaProfiles.map((p) => p.name));
     const profiles = [
-      ...[...this.deps.builtinProfiles.values()].map((p) => ({
-        name: p.name,
-        description: p.description,
-        builtIn: true,
-      })),
-      ...this.deps.personaLoader.listProfiles(),
+      ...[...this.deps.builtinProfiles.values()]
+        .filter((p) => !personaNames.has(p.name))
+        .map((p) => ({
+          name: p.name,
+          description: p.description,
+          builtIn: true,
+        })),
+      ...personaProfiles,
     ];
     return {
       requestId,

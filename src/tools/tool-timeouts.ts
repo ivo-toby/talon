@@ -19,13 +19,17 @@ export const PERSONA_SEND_DEFAULT_MAX_WAIT_MS =
 /** Maximum supported sync wait for persona.send and persona.task_status. */
 export const PERSONA_TASK_WAIT_MAX_MS = 30 * 60 * 1000;
 
+/** Safety margin on top of the longest host-side wait for the MCP client timeout. */
+export const HOST_TOOLS_MCP_CLIENT_MARGIN_MS = 60_000;
+
 /**
- * Longest a host tool request may take, including grace. Set as the MCP client
- * timeout of every `__talond_host_tools` server, so the agent side never gives
- * up before the bridge's own per-tool timeout does.
+ * Request timeout for the MCP *client* talking to the internal
+ * `__talond_host_tools` server (e.g. Mastra, default 60 s). It must cover the
+ * longest host-side wait (persona.send / persona.task_status) plus grace, or
+ * the client gives up before the tool can return its structured result.
  */
-export const HOST_TOOLS_MAX_REQUEST_TIMEOUT_MS =
-  PERSONA_TASK_WAIT_MAX_MS + HOST_TOOLS_TIMEOUT_GRACE_MS;
+export const HOST_TOOLS_MCP_CLIENT_TIMEOUT_MS =
+  PERSONA_TASK_WAIT_MAX_MS + HOST_TOOLS_TIMEOUT_GRACE_MS + HOST_TOOLS_MCP_CLIENT_MARGIN_MS;
 
 export function resolvePersonaTaskWaitMs(requestedMs?: unknown, fallbackMs?: number): number {
   if (typeof requestedMs !== 'number' || !Number.isInteger(requestedMs) || requestedMs <= 0) {

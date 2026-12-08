@@ -7,6 +7,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ok, err } from 'neverthrow';
+import { HOST_TOOLS_MCP_CLIENT_TIMEOUT_MS } from '../../../src/tools/tool-timeouts.js';
 
 // ---------------------------------------------------------------------------
 // Module-level mocks
@@ -1318,6 +1319,12 @@ describe('AgentRunner', () => {
       const result = await runner.run(makeQueueItem());
 
       expect(result.isOk()).toBe(true);
+      // The canonical host-tools server handed to the provider carries the
+      // long MCP client timeout (Mastra would otherwise cut tools at 60 s).
+      const providerInput = sdkRun.mock.calls[0]![0] as {
+        mcpServers: Record<string, { timeoutMs?: number }>;
+      };
+      expect(providerInput.mcpServers.__talond_host_tools?.timeoutMs).toBe(1_865_000);
       expect(ctx.contextRoller.checkAndRotate).toHaveBeenCalledWith(
         'thread-001',
         'persona-001',
@@ -5564,7 +5571,7 @@ describe('AgentRunner', () => {
       };
 
       // Long host tool calls (wait: true) must outlive the 60 s MCP client default.
-      expect(queryInput.mcpServers.__talond_host_tools?.timeoutMs).toBe(30 * 60_000 + 5_000);
+      expect(queryInput.mcpServers.__talond_host_tools?.timeoutMs).toBe(HOST_TOOLS_MCP_CLIENT_TIMEOUT_MS);
 
       expect(queryInput.mcpServers.__talond_skill_loader).toEqual({
         transport: 'stdio',

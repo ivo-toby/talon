@@ -645,6 +645,39 @@ describe('TalondDaemon.reload()', () => {
       await localDaemon.stop();
     });
 
+    it('logs a warning when provider options change, and none when they do not', async () => {
+      const providers = (idle: number): Record<string, unknown> => ({
+        agentRunner: {
+          providers: {
+            local: {
+              enabled: true,
+              command: 'node',
+              options: { requestIdleTimeoutSeconds: idle },
+            },
+          },
+        },
+      });
+      setupSuccessfulStart(providers(1800));
+      const logger = createDiscardLogger('silent');
+      const localDaemon = new TalondDaemon(logger);
+      await localDaemon.start('/config.yaml');
+      const warnSpy = vi.spyOn(logger, 'warn');
+      const warned = (): boolean =>
+        warnSpy.mock.calls.some(
+          (args) => typeof args[0] === 'string' && args[0].includes('provider config changed'),
+        );
+
+      vi.mocked(loadConfig).mockReturnValue(ok(makeConfig(providers(1800)) as any));
+      await localDaemon.reload('/config.yaml');
+      expect(warned()).toBe(false);
+
+      vi.mocked(loadConfig).mockReturnValue(ok(makeConfig(providers(3600)) as any));
+      await localDaemon.reload('/config.yaml');
+      expect(warned()).toBe(true);
+      warnSpy.mockRestore();
+      await localDaemon.stop();
+    });
+
     it('logs a warning when scheduler config changes', async () => {
       setupSuccessfulStart({ scheduler: { tickIntervalMs: 5000 } });
       const logger = createDiscardLogger('silent');
