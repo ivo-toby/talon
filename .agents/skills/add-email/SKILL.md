@@ -101,6 +101,19 @@ config:
 
 Without this, anyone who emails the address can interact with the bot.
 
+`allowedSenders` is matched against the `From` header, which any sender can forge. Also set `requireDmarcPass: true` together with `trustedAuthServId` so the bot only accepts mail your provider authenticated with DMARC. Without `trustedAuthServId`, `requireDmarcPass` drops all mail.
+
+`trustedAuthServId` is the authserv-id your provider writes at the start of its `Authentication-Results` / `ARC-Authentication-Results` header. To find it, send a test mail to the bot from an address you control, open the raw source in your mailbox, and read the first host name after `i=1;` in the `ARC-Authentication-Results` line (or after the header name if there is no `i=` tag). KPN mail uses `mx.kpnmail.nl`.
+
+```yaml
+config:
+  # ... smtp/imap settings ...
+  allowedSenders:
+    - "user1@example.com"
+  requireDmarcPass: true
+  trustedAuthServId: "mx.kpnmail.nl"   # KPN example; use your provider's value
+```
+
 ## Phase 5: Bind a Persona
 
 ```bash
@@ -133,6 +146,10 @@ If it doesn't work:
 ```bash
 journalctl --user -u talond -f
 ```
+
+**Steering:** a message sent while the agent is still working reaches the running run mid-turn ("put 5 milk on the list… oh wait, make that 2"), no prefix needed. claude-code and openai-compatible personas only; on Gemini CLI and Codex CLI it runs next. Turn off with `agentRunner.steering: false`.
+
+**Stopping a run:** a reply whose whole body is `/stop` (or `/cancel`) aborts the run of that email thread, drops the messages sent while it was working, and Talon replies "Stopped." (or "Nothing is running."). Most mail clients quote the previous mail below the reply, and a quoted body is a normal message, so turn quoting off for that reply, or stop the run from the host: `npx talonctl run list` and `npx talonctl run cancel <run-id|thread-id>`. Email is polled, so the stop arrives one poll interval late.
 
 ## Images (optional)
 
@@ -169,7 +186,8 @@ Email-specific behaviour, which differs sharply from chat channels:
   skipping behaviour: Talon never sees them.
 - **Authorization still gates everything.** Mail is fetched and MIME-parsed before
   sender checks so parts can be classified, but parts from an unauthorized sender
-  are never normalized into Images.
+  are never normalized into Images — so with `requireDmarcPass: true` a
+  non-DMARC message contributes no Images, same as no reply.
 - Normalized files are deleted after `images.retentionHours` (default 24h).
   Image records, GPS/EXIF and saved Findings persist beyond that. Mail is the
   recommended channel when metadata matters, because attached originals are less
@@ -183,6 +201,10 @@ Email-specific behaviour, which differs sharply from chat channels:
   only image deadline is the shared 60-second normalization one (at most 3 attempts
   per Image) — plus ordinary IMAP polling latency, which is not an image budget.
 
+## Sending files (optional)
+
+Add `channel.attach:*` next to `channel.send:*` (`npx talonctl set-capabilities --persona <name> --add "channel.attach:*"`). The agent can then attach files from its thread's `artifacts/` directory (or any `attachments.outbound.allowedRoots`) to `channel_send`; they go out as MIME attachments on the reply, with captions listed under the body. Up to 20 MB per file. Many SMTP providers refuse mails over 20–25 MB in total. Talon then sends the text alone and tells the recipient which attachments did not arrive.
+
 ## Troubleshooting
 
 | Problem | Fix |
@@ -191,10 +213,12 @@ Email-specific behaviour, which differs sharply from chat channels:
 | SMTP auth failed | Use app-specific password, not account password |
 | Gmail: "Application-specific password required" | Enable 2FA, then create an app password |
 | Long delay before response | Default polling is 30s; lower `pollingIntervalMs` for faster response |
-| Bot replies to spam | Add `allowedSenders` to config |
+| Bot replies to spam | Add `allowedSenders` to config, and set `requireDmarcPass: true` so forged From headers are rejected |
+| Bot ignores mail that looks legitimate | With `requireDmarcPass: true`, mail without a `dmarc=pass` result from `trustedAuthServId` is dropped; set `trustedAuthServId` to the value from the message's `ARC-Authentication-Results` header and check the logs for "failed DMARC check" |
+| HTML formatting broken | Talon sends HTML emails; check if email client renders HTML |
 | Attachment ignored | `cid:` images embedded in the HTML body (and filename-less inline parts) are excluded by design; ask the user to attach the file as a regular attachment with an image MIME type |
 | Large photo never arrives | Email's 10 MiB cap covers the whole encoded message, so base64 leaves roughly 7.5 MiB or less per decoded image. Send it as its own email, or use Telegram/WhatsApp |
-| HTML formatting broken | Talon sends HTML emails; check if email client renders HTML |
+| Image missing on a DMARC-gated mailbox | Parts from a sender that fails the DMARC check are never normalized into Images; see the `requireDmarcPass` / `trustedAuthServId` notes above |
 
 ## Config Reference
 
@@ -217,8 +241,10 @@ channels:
       smtpSecure: false                    # Required (false for port 587, true for 465)
       # General
       fromAddress: "Talon <bot@gmail.com>" # Required
-      allowedSenders:                      # Optional — restrict who can email the bot
+      allowedSenders:                      # Optional — restrict who can email the bot (matched against the forgeable From header)
         - "user@example.com"
+      requireDmarcPass: true               # Optional (default: false) — accept mail only if the trusted provider reports dmarc=pass for the sender's domain; requires trustedAuthServId
+      trustedAuthServId: "mx.kpnmail.nl"   # Required with requireDmarcPass — your provider's authserv-id from Authentication-Results / ARC-Authentication-Results (KPN: mx.kpnmail.nl)
       pollingIntervalMs: 30000             # Optional (default: 30000 = 30s)
       mailbox: "INBOX"                     # Optional (default: INBOX)
 ```
@@ -227,5 +253,5 @@ channels:
 
 - Inbound: polls IMAP at configurable intervals (default 30s)
 - Outbound: sends via SMTP with HTML formatting
-- Threading: uses Message-ID / In-Reply-To headers to maintain conversation threads
-- Each sender email address maps to one Talon thread
+- Threading: uses Message-ID / References / In-Reply-To headers to maintain conversation threads; replies carry the matching `Re:` subject
+- Each conversation (root of the References chain) maps to one Talon thread per sender address

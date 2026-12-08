@@ -128,6 +128,8 @@ When the list is omitted or empty, all senders are accepted.
 
 > **Strongly recommended**: Always configure `allowedSenders` for production use. An open WhatsApp bot can be abused by anyone who discovers the number.
 
+> **Public bot (no `allowedSenders`)?** Make sure no persona bound to this channel has `nativeTools: true` (off is the default). With it, a visitor can use prompt injection to make the agent's native shell/filesystem tools read other visitors' conversations and the daemon's secrets. Also keep `channel.send`, `channel.list`, `channel.broadcast`, `db.query`, `persona.send` (delegated persona runs inherit `nativeTools: false`, but still use the target persona's own capabilities) and `subagent.background` out of that persona's capabilities. See README "Provider-native tools" and issue #320 for the remaining public-bot hardening.
+
 ## Step 5: Verify (Baileys)
 
 > Send a WhatsApp message to the connected number from an **allowed** phone. You should get a response within a few seconds. Then send from a phone that is **not** in `allowedSenders` and confirm the message is dropped (check logs for "message from disallowed sender, dropping").
@@ -139,6 +141,10 @@ journalctl --user -u talond -f
 ```
 
 **If you see "logged out"**: delete the `authDir` folder, re-run `talonctl whatsapp-auth`, and restart talond.
+
+**Steering:** a message sent while the agent is still working reaches the running run mid-turn ("put 5 milk on the list… oh wait, make that 2"), no prefix needed. claude-code and openai-compatible personas only; on Gemini CLI and Codex CLI it runs next. Turn off with `agentRunner.steering: false`.
+
+**Stopping a run:** while the agent is working, `/stop` (or `/cancel`) in the same conversation aborts the run and drops the messages sent while it was working; Talon replies "Stopped." (or "Nothing is running."). Only senders who pass this channel's gates can use it. From the host: `npx talonctl run list` and `npx talonctl run cancel <run-id|thread-id>`.
 
 ---
 
@@ -238,3 +244,7 @@ channels:
 - **Replies**: when a user quotes a message, the agent sees which one. `replyToTrigger` decides whether the bot's answer quotes the message that triggered it: in group chats only (`groups`, the default), everywhere (`always`), or not at all (`never`).
 - **Reactions from the bot**: add the `channel.react:*` capability to the persona (`npx talonctl set-capabilities --persona <name> --add "channel.react:*"`). The agent can then react with 👍 instead of writing "understood".
 - **Reactions from users**: a reaction on one of the bot's messages starts an agent run. It passes the same sender checks as a message but needs no trigger word. Set `inboundReactions: false` to turn this off.
+
+### Sending files
+
+Add `channel.attach:*` next to `channel.send:*` (`npx talonctl set-capabilities --persona <name> --add "channel.attach:*"`). The agent can then attach files from its thread's `artifacts/` directory (or any `attachments.outbound.allowedRoots`) to `channel_send`. JPEG and PNG up to 5 MB arrive as photos; everything else, including GIF and WebP, arrives as a document (up to 100 MB). Works on both Baileys and the Business Cloud API (which uploads the file to Meta first).

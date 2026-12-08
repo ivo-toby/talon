@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# sync-starter-skills.sh — copy the user-facing Claude skills into a starter
-# bundle. Source: .claude/skills/<name>/. Destination: <bundle>/.claude/skills/<name>/.
+# sync-starter-skills.sh — copy the user-facing agent skills into a starter
+# bundle. Source: .agents/skills/<name>/. Destination: <bundle>/.claude/skills/<name>/.
 #
 # Reads the allowlist from <bundle>/.claude/skills/INCLUDED.txt.
 #
@@ -16,7 +16,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-SRC_DIR="$ROOT/.claude/skills"
+SRC_DIR="$ROOT/.agents/skills"
 
 usage() {
   sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'

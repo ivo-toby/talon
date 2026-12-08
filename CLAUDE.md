@@ -150,7 +150,7 @@ Always make sure you are in a feature or fix branch before getting to work
 When adding or changing a feature (new channel, new tool, new config option, changed behavior), you MUST update:
 
 1. **README.md** — update the relevant section (channel list, feature list, config reference, etc.)
-2. **Claude skills** (`.claude/skills/`) — update any affected setup/add skill so the guided walkthrough matches the current implementation
+2. **Agent skills** (`.agents/skills/`) — update any affected setup/add skill so the guided walkthrough matches the current implementation. This is the only copy: each `.claude/skills/<name>` is a symlink to it, except `claudecraft`. Write skills so any agent can follow them
 3. **CLAUDE.md** — if the change affects architecture, module layout, or conventions documented here
 
 Do not consider a feature complete until the docs match the code. PR reviewers should check for doc drift.
