@@ -1491,6 +1491,7 @@ export async function bootstrap(
       {
         matches: (event) => service.matchesInbound(event),
         handle: (event) => service.handleInbound(event),
+        quoteHoldsCode: (event, text) => service.quoteHoldsApprovalCode(event, text),
       },
       createChannelSender(channelRegistry),
     );

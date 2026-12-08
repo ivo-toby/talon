@@ -3534,6 +3534,8 @@ A host tool argument that is `null` counts as not given, if the argument is opti
 
 The agent never gets an approval code. A tool result contains no code and no output of a read call of the dry run.
 
+If a user replies natively to an approval message, the agent sees the placeholder `[approval message]` in place of the quote when the quote holds an open code of that chat. The code stays valid.
+
 ### Run input
 
 A script can accept an input, for example a boolean that selects a mode. The manifest declares the form of the input in `inputSchema`, a JSON Schema with a limited set of keywords. The schema is part of the approved content, and the approval message of the version has a line `Accepts input:` with the property names.

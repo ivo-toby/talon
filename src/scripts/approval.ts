@@ -81,6 +81,12 @@ export interface ApprovalService {
    */
   classify(message: ChatMessage): InboundKind;
   /**
+   * True if the text holds an open code of the chat (the same scan as `classify`).
+   * It cancels nothing: the pipeline uses it to keep a quoted approval message away from the agent.
+   * Synchronous, never throws.
+   */
+  holdsOpenCode(message: ChatMessage): boolean;
+  /**
    * Expires the open approvals of the chat whose code the message holds, and
    * moves their versions back to `tested` (only for purpose `version`). Returns the versions it cancelled.
    */
@@ -578,6 +584,23 @@ export function createApprovalService(options: {
           'script approval classify failed',
         );
         return 'none';
+      }
+    },
+
+    holdsOpenCode(message): boolean {
+      try {
+        if (typeof message.content !== 'string') return false;
+        const key = chatKey(message.channelName, message.externalThreadId);
+        const codes = index.has(key) ? openCodes(key, now()) : undefined;
+        if (!codes) return false;
+        return leakedHashes(message as ChatMessage & { content: string }, codes).length > 0;
+      } catch (error) {
+        logger.error(
+          { errName: error instanceof Error ? error.name : 'unknown' },
+          'script approval quote scan failed',
+        );
+        // Fail closed: treat the text as holding a code.
+        return true;
       }
     },
 

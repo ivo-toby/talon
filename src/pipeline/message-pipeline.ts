@@ -57,6 +57,8 @@ import {
 
 /** Ledger excerpt recorded for a message that carried media but no text. */
 const MEDIA_ONLY_EXCERPT = '[image]';
+/** Shown in place of a quoted approval message that holds an open code. */
+const APPROVAL_QUOTE_PLACEHOLDER = '[approval message]';
 
 /**
  * Orchestrates the full inbound message lifecycle from raw InboundEvent
@@ -261,6 +263,11 @@ export class MessagePipeline {
       if (this.isCommand(event) && (await this.runCommand(event))) {
         return ok('ignored');
       }
+
+      // A quote of an approval message must not carry its code to the agent.
+      // Everything after this point (reply header, ledger, stored message,
+      // queue item) sees the redacted quote.
+      event = this.redactApprovalQuote(event);
 
       // ------------------------------------------------------------------
       // Step 2: Resolve or create thread.
@@ -542,7 +549,9 @@ export class MessagePipeline {
         target.senderId = ref.sender_id;
       }
       if (target.text === undefined && ref.excerpt !== '') {
-        target.text = ref.excerpt;
+        target.text = this.quoteHoldsCode(event, ref.excerpt)
+          ? APPROVAL_QUOTE_PLACEHOLDER
+          : ref.excerpt;
       }
     } else if (ledger !== undefined && ledger.isErr()) {
       this.logger.warn(
@@ -574,6 +583,26 @@ export class MessagePipeline {
       ...event,
       content: prependReplyHeader(renderReplyHeader(target, event.senderId), event.content),
     };
+  }
+
+  /**
+   * Replaces the quote of a native reply with a placeholder when it holds an
+   * open approval code of this chat. The code stays valid: the user did not leak it.
+   */
+  private quoteHoldsCode(event: InboundEvent, text: string): boolean {
+    const handler = this.commandHandler;
+    if (handler?.quoteHoldsCode === undefined || text === '') return false;
+    try {
+      return handler.quoteHoldsCode(event, text);
+    } catch {
+      return true;
+    }
+  }
+
+  private redactApprovalQuote(event: InboundEvent): InboundEvent {
+    const reply = event.replyTo;
+    if (reply?.text === undefined || !this.quoteHoldsCode(event, reply.text)) return event;
+    return { ...event, replyTo: { ...reply, text: APPROVAL_QUOTE_PLACEHOLDER } };
   }
 
   /**
