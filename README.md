@@ -120,7 +120,7 @@ To turn on scripts on a source install:
      enabled: true
      root: data/scripts
      image: node@sha256:<64 hex>   # a Node.js 22.18+ image that is present locally
-     dockerSocket: /var/run/docker.sock   # root on the host if rootful, see Host safety
+     dockerSocket: /run/user/<uid>/docker.sock   # rootless Docker, see Host safety
      approvalTtlMinutes: 1440
    ```
 
