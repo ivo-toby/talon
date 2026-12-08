@@ -3575,7 +3575,7 @@ A script container has these limits:
 
 - no capabilities and `no-new-privileges`
 - a read-only root filesystem
-- no network, unless the manifest sets `network: true` and the run is a live run
+- no network, unless the manifest sets `network: true` and the run is a live run. A script with `network: true` uses the default Docker bridge. It can reach the host, other containers on that bridge and the LAN, not only internet hosts.
 - limits for memory and pids
 - a non-root user
 - the scripts root mounted read-only

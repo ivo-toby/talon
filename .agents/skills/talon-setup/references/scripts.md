@@ -11,7 +11,7 @@ Talon starts script containers through the Docker socket. Access to a rootful Do
 - talond itself. If an attacker gets code to run inside talond, that code has the socket.
 - A persona with `nativeTools: true`. It has a host shell as the daemon user, and that shell can use the socket.
 
-Rootless Docker runs the Docker daemon as the daemon user. Access to its socket is then equal to that user, not root. That is the setup to aim for. The script containers themselves are locked down in both modes: no capabilities, `no-new-privileges`, a read-only root filesystem, no network unless the manifest asks for it on a live run, memory and pids limits, user `10001:10001`, and an image pinned by digest.
+Rootless Docker runs the Docker daemon as the daemon user. Access to its socket is then equal to that user, not root. That is the setup to aim for. The script containers themselves are locked down in both modes: no capabilities, `no-new-privileges`, a read-only root filesystem, no network unless the manifest asks for it on a live run (a script with `network: true` uses the default Docker bridge, so it can reach the host, other containers on that bridge and the LAN, not only internet hosts), memory and pids limits, user `10001:10001`, and an image pinned by digest.
 
 ## Ask where Talon runs
 
