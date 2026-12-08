@@ -10,8 +10,9 @@ Every config change goes through these commands. Skill formats for `add-skill` a
 | `npx talonctl add-skill --name <n> --persona <p> [--format <fmt>]` | Add a skill to a persona |
 | `npx talonctl bind --persona <p> --channel <c>` | Bind persona to channel |
 | `npx talonctl unbind --persona <p> --channel <c>` | Remove binding |
-| `npx talonctl add-mcp --skill <s> --name <n> --transport stdio --command <c>` | Add MCP server |
-| `npx talonctl add-provider --name <n> --command <c> [--context both]` | Add a provider |
+| `npx talonctl add-mcp --skill <s> --name <n> --transport <stdio\|sse\|http> ...` | Add MCP server |
+| `npx talonctl auth-mcp <skill>:<server>` | Authorize an HTTP MCP server with OAuth |
+| `npx talonctl add-provider --name <n> --command <c> [--context both] [--type <t>]` | Add a provider |
 | `npx talonctl set-default-provider --name <n> --context <ctx>` | Set default provider |
 | `npx talonctl test-provider --name <n>` | Test a provider works |
 | `npx talonctl list-providers` | Show all providers |
@@ -27,11 +28,13 @@ Every config change goes through these commands. Skill formats for `add-skill` a
 | `npx talonctl set-capabilities --persona <p> --remove <labels>` | Remove capabilities from persona |
 | `npx talonctl set-capabilities --persona <p> --show` | Show persona's current capabilities |
 | `npx talonctl env-check` | Audit env var placeholders |
-| `npx talonctl config-show` | Show effective config (secrets masked) |
+| `npx talonctl config-show` | Show effective config for local inspection; do not paste output |
 | `npx talonctl remove-channel --name <n>` | Remove a channel |
 | `npx talonctl remove-persona --name <n>` | Remove a persona |
 | `npx talonctl migrate` | Run database migrations |
 | `npx talonctl doctor` | Validate configuration |
+
+`config-show` masks only a fixed list of secret key names. It is not a redaction boundary for every field, such as MCP `headers`, `env` values or URLs. Read its output yourself and never paste it into the chat or a log.
 
 ## Skill formats
 

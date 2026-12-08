@@ -1,6 +1,6 @@
 # Allowlist for skills that ship in the Talon + Postgram starter stack.
 # One skill directory name per line. Lines starting with `#` are comments.
-# The source is `.claude/skills/<name>/` at the repo root.
+# The source is `.agents/skills/<name>/` at the repo root.
 # Run scripts/sync-starter-skills.sh to populate starter-stack/.claude/skills/.
 
 # Top-level guided flow — docker-aware variant.

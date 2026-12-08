@@ -26,7 +26,7 @@ function listSkillDirs(dir: string): string[] {
 // Sync skills before running assertions so the test passes on a fresh clone.
 // Note: this writes into the working tree (`<bundle>/.claude/skills/`). On a
 // clean tree it's idempotent; if a developer has uncommitted edits in
-// `.claude/skills/`, those will be reflected in the bundle dirs afterwards.
+// `.agents/skills/`, those will be reflected in the bundle dirs afterwards.
 beforeAll(() => {
   const script = resolve(ROOT, 'scripts/sync-starter-skills.sh');
   execSync(`bash "${script}" starter`, { stdio: 'ignore' });
@@ -41,7 +41,7 @@ for (const bundle of ['starter', 'starter-stack'] as const) {
   describe(`${bundle}/.claude/skills`, () => {
     const allowlist = resolve(ROOT, bundle, '.claude/skills/INCLUDED.txt');
     const skillsDir = resolve(ROOT, bundle, '.claude/skills');
-    const sourceDir = resolve(ROOT, '.claude/skills');
+    const sourceDir = resolve(ROOT, '.agents/skills');
 
     it('has an INCLUDED.txt allowlist', () => {
       expect(existsSync(allowlist)).toBe(true);
