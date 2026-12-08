@@ -195,6 +195,6 @@ provider, enqueues work, or replays old work. Cookie retention depends on the
 browser cookie context; Safari home-screen contexts may need a fresh login.
 Background/lock-screen audio and physical iPhone retention are not promised.
 
-See [the browser voice guide](../../../docs/guides/voice.mdx) and [the config
-reference](../../../docs/reference/config-schema.mdx) for the route list and
+See [the browser voice guide](../../../docs/manual/voice.md) and [the config
+reference](../../../docs/manual/config-reference.md#voice) for the route list and
 validation boundaries.

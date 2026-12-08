@@ -173,7 +173,7 @@ export async function addProvider(
 
   if (ctx === 'background' && options.contextEnabled === true) {
     throw new Error(
-      'Background providers do not support context management. See the README for agentRunner-only context management.',
+      'Background providers do not support context management. See docs/context-management.md for agentRunner-only context management.',
     );
   }
 

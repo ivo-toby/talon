@@ -41,10 +41,10 @@ channels:
     name: personal-telegram          # unique name (used in bindings + logs)
     enabled: true                    # set false to disable without removing
     config:
-      token: ${TELEGRAM_BOT_TOKEN}   # bot token (from @BotFather)
-      allowedUserIds:                # restrict to these Telegram user IDs
-        - 123456789
-      pollIntervalMs: 1000           # long-poll interval for updates (ms)
+      botToken: ${TELEGRAM_BOT_TOKEN}   # bot token (from @BotFather)
+      allowedChatIds:                   # restrict to these Telegram chat IDs (strings)
+        - '123456789'
+      pollingTimeoutSec: 30             # long-poll timeout for updates (s)
 
   # WhatsApp Cloud API (with embedded webhook server)
   # Requires a Meta Business account and a public URL (reverse proxy / ngrok for local dev).
@@ -167,7 +167,7 @@ backgroundAgent:
         defaultModel: gemini-2.5-pro
 
 # ---------------------------------------------------------------------------
-# Scheduler — cron/interval/one-shot task execution engine
+# Scheduler — cron task execution engine
 # ---------------------------------------------------------------------------
 scheduler:
   tickIntervalMs: 5000               # how often the scheduler checks for due tasks (ms)

@@ -117,14 +117,14 @@ First confirm that the selected CLI is installed and already authenticated as
 the same OS user that runs `talond`, or that the official
 `CLAUDE_CODE_OAUTH_TOKEN` is supplied for a headless subscription setup. For
 Codex, first ensure Docker or rootless Podman is available on Linux/macOS, then
-follow the README's managed runner login and container commands using a dedicated
+follow the managed runner login and container commands in `docs/manual/sub-agents.md` (Codex runner deployment) using a dedicated
 Codex account; never add the user's host `~/.codex` directory as a Talon mount
 or start `node dist/codex-runner/index.js` on the Talon host. For a Linux
 systemd deployment, use `deploy/install-service.sh --codex-runner`; it starts
 the contained runner before Talon automatically on future boots. On macOS, use
 the documented `--restart unless-stopped` container and a container runtime that
 starts at login. Show the user the `subagentCli`, `subagentSandbox`, and
-`subagents` example from the README's **Subscription-backed sub-agents** section. Explain the limits before
+`subagents` example from the **Subscription-backed sub-agents** section of `docs/manual/sub-agents.md`. Explain the limits before
 they enable it: one isolated generation per task, no Talon tools/MCP/persona
 tool access, no persistent session, and no estimated API-dollar cost. Claude
 Code has tools disabled. Codex runs only in the `codex-runner` container with

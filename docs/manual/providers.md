@@ -1,0 +1,118 @@
+# Providers
+
+Choose the model runtime that fits your deployment. Talon keeps personas, channels, scheduling, and host-tool policy in its own layer while provider adapters execute the model call.
+
+Under the hood, the provider layer separates the daemon from the model runtime, so changing or adding a provider does not require changes to the runner, queue, or context management. Each provider prepares an execution invocation, parses output, estimates context usage, and creates a runtime strategy. The daemon resolves providers separately for foreground and background agents.
+
+The current provider matrix is deliberately implementation detail: Claude Code is the default; Gemini CLI and Codex CLI are supported; and the **experimental** Mastra-backed OpenAI-compatible provider can use Ollama, vLLM, Groq, and other compatible endpoints. Provider entries can set `type` to reuse an implementation under another name, such as `ollama-mac` alongside an Ollama Cloud entry.
+
+This matters because it means you can:
+
+- Run different providers for foreground vs background work (e.g., Claude for interactive, a local model for batch tasks)
+- Add new providers without touching core pipeline code — implement the interface, register in config, done
+- Configure provider-specific context windows and context-management policy per agent-runner provider
+- Keep provider defaults simple while failing fast on removed legacy `context` config that now requires migration
+
+```yaml
+agentRunner:
+  defaultProvider: claude-code
+  providers:
+    claude-code:
+      enabled: true
+      command: claude
+      contextWindowTokens: 200000
+      contextManagement:
+        enabled: true
+        triggerMetric: cache_read_input_tokens
+        thresholdRatio: 0.5
+        recentMessageCount: 10
+        summarizer: session-summarizer
+    codex-cli:
+      enabled: false
+      command: codex
+      contextWindowTokens: 400000
+      contextManagement:
+        enabled: true
+        triggerMetric: cache_read_input_tokens
+        thresholdRatio: 0.8
+        recentMessageCount: 10
+        summarizer: session-summarizer
+      options:
+        defaultModel: gpt-5.4
+    openai-compatible: # experimental
+      enabled: false
+      command: node
+      contextWindowTokens: 256000
+      contextManagement:
+        enabled: true
+        triggerMetric: input_tokens
+        thresholdRatio: 0.75
+        recentMessageCount: 10
+        summarizer: session-summarizer
+      options:
+        baseUrl: http://127.0.0.1:11434/v1
+        defaultModel: qwen3-coder:30b
+        providerId: ollama
+    ollama-mac: # alias using the same implementation
+      enabled: false
+      type: openai-compatible
+      command: node
+      contextWindowTokens: 128000
+      contextManagement:
+        enabled: true
+        triggerMetric: input_tokens
+        thresholdRatio: 0.75
+        recentMessageCount: 10
+        summarizer: session-summarizer
+      options:
+        baseUrl: http://mac.local:11434/v1
+        defaultModel: qwen3-coder:30b
+        providerId: ollama-mac
+        providerOptions:
+          chat_template_kwargs:
+            enable_thinking: false
+
+backgroundAgent:
+  enabled: true
+  maxConcurrent: 3
+  defaultProvider: openai-compatible
+  providers:
+    openai-compatible:
+      enabled: true
+      command: node
+      contextWindowTokens: 256000
+      options:
+        baseUrl: http://mac.local:11434/v1
+        defaultModel: qwen3-coder:30b
+        providerId: ollama-mac
+    claude-code:
+      enabled: true
+      command: claude
+      contextWindowTokens: 200000
+    codex-cli:
+      enabled: false
+      command: codex
+      contextWindowTokens: 400000
+      options:
+        defaultModel: gpt-5.4
+    openai-compatible:
+      enabled: false
+      command: node
+      contextWindowTokens: 256000
+      options:
+        baseUrl: http://127.0.0.1:11434/v1
+        defaultModel: qwen3-coder:30b
+        providerId: ollama
+    ollama-mac:
+      enabled: false
+      type: openai-compatible
+      command: node
+      contextWindowTokens: 128000
+      options:
+        baseUrl: http://mac.local:11434/v1
+        defaultModel: qwen3-coder:30b
+        providerId: ollama-mac
+        providerOptions:
+          chat_template_kwargs:
+            enable_thinking: false
+```

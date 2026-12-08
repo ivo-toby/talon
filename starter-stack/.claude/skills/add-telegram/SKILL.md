@@ -240,7 +240,7 @@ Restart talond; channel settings and bindings are applied at startup. Then tell 
 > 2. Send a message in a second topic and check that the bot does not remember the first one.
 > 3. If you bound personas: ask each topic "who are you?" and check the answer matches.
 
-If something is off, see `docs/guides/telegram-topics.mdx`, section Troubleshooting. The two log lines that explain most problems:
+If something is off, see `docs/manual/telegram-topics.md`, section Troubleshooting. The two log lines that explain most problems:
 
 - `telegram message from disallowed chat, dropping` — the group ID is missing from `allowedChatIds`.
 - `telegram group chat is ignored because allowGroupChats is not enabled` — `allowGroupChats` is off.

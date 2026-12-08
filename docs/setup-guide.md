@@ -7,7 +7,7 @@ Talon runs on a dedicated VM or server, receives messages from your chat channel
 A Linux server with at least 2 cores, 4GB RAM, and a stable internet connection. A small VPS or home server works. Talon uses SQLite, not Postgres, so storage requirements are minimal.
 
 Software:
-- Node.js 22+ (Talon uses `process.loadEnvFile`)
+- Node.js 24+ (Talon uses `process.loadEnvFile`)
 - Git
 - One or more AI providers installed and authenticated:
   - **Claude Code** (`claude` CLI from Anthropic)

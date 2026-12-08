@@ -306,7 +306,7 @@ context:
     expect(result.isErr()).toBe(true);
     if (result.isErr()) {
       expect(result.error.message).toMatch(/context.*removed/i);
-      expect(result.error.message).toMatch(/README\.md/);
+      expect(result.error.message).toMatch(/docs\/manual\/providers\.md/);
     }
   });
 
@@ -322,7 +322,7 @@ context:
     expect(result.isErr()).toBe(true);
     if (result.isErr()) {
       expect(result.error.message).toMatch(/context.*removed/i);
-      expect(result.error.message).toMatch(/README\.md/);
+      expect(result.error.message).toMatch(/docs\/manual\/providers\.md/);
     }
   });
 

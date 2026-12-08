@@ -112,8 +112,8 @@ optionally `--client-secret-env` when adding the server; keep client values in
 `.env`. OAuth-backed runs disable provider-native shell/filesystem tools while
 leaving Talon and configured MCP tools available. Codex CLI is rejected because
 it cannot enforce that restriction. Use `--scopes` to request only the OAuth
-permissions this persona needs. See the main README's
-[HTTP MCP Servers and OAuth](../README.md#http-mcp-servers-and-oauth) guide for
+permissions this persona needs. See the Talon manual's
+[HTTP MCP Servers and OAuth](https://github.com/ivo-toby/talon/blob/main/docs/manual/skills-and-mcp.md#http-mcp-servers-and-oauth) guide for
 the available token-endpoint methods. Re-run `auth-mcp` after changing the MCP
 resource URL or configured scopes; cached credentials are bound to both.
 
@@ -157,7 +157,7 @@ waits for its authenticated readiness endpoint whenever `codex-sandbox` is
 enabled; do not run a `codex-runner` Node process on the host.
 
 Add a `codex-sandbox` sub-agent model override as shown in the main
-[Subscription-backed sub-agents guide](https://github.com/ivo-toby/talon/blob/main/README.md#subscription-backed-sub-agents), then restart `talond`.
+[Subscription-backed sub-agents guide](https://github.com/ivo-toby/talon/blob/main/docs/manual/sub-agents.md#subscription-backed-sub-agents), then restart `talond`.
 
 ## Sharing files with the agent
 

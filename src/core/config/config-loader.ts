@@ -118,7 +118,7 @@ function hasLegacyContextConfig(raw: unknown): boolean {
 
 function legacyContextConfigError(source: string): ConfigError {
   return new ConfigError(
-    `Top-level "context" configuration has been removed. Migrate context management to agentRunner.providers.<name>.contextManagement. See README.md. (${source})`,
+    `Top-level "context" configuration has been removed. Migrate context management to agentRunner.providers.<name>.contextManagement. See docs/manual/providers.md and docs/context-management.md. (${source})`,
   );
 }
 
