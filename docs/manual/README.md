@@ -11,7 +11,7 @@ The reference for Talon, in reading order. The [project README](../../README.md)
 7. [Skills and MCP](skills-and-mcp.md): skill formats, lazy loading, MCP servers and OAuth.
 8. [Sub-agents](sub-agents.md): small models for mechanical tasks, model overrides, failover and the rolling context window.
 9. [Background agents](background-agents.md): long-running provider workers next to the foreground conversation.
-10. [Scheduling](scheduling.md): cron, interval and one-shot tasks, and task prompt files.
+10. [Scheduling](scheduling.md): cron schedules, schedules that run a script, and task prompt files.
 11. [Scripts](scripts.md): approved TypeScript routines that a schedule runs in a Docker container without a model.
 12. [Images](images.md): image upload, the vision sub-agent, retention and limits.
 13. [Browser voice](voice.md): the authenticated WebRTC voice channel.
