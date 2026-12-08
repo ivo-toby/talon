@@ -53,7 +53,7 @@ Build a first draft from the user's description.
 
 ### Name
 
-Slugify the purpose into a short persona name.
+Slugify the purpose into a short persona name. Never use `researcher` or `script-writer`: those names are reserved for the built-in background profiles, and a persona with one of them fails config load.
 
 Examples:
 

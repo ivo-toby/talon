@@ -336,7 +336,9 @@ backgroundAgent:
   defaultTimeoutMinutes: 30
   # Built-in profiles `researcher` and `script-writer` need openai-compatible.
   # The named provider must be enabled under backgroundAgent.providers, otherwise Talon falls back to the first enabled provider.
-  defaultProvider: openai-compatible
+  # This example leaves openai-compatible disabled, so it names claude-code. Enable
+  # openai-compatible below and set it here to use the built-in profiles.
+  defaultProvider: claude-code
   providers:
     claude-code:
       enabled: true
@@ -696,7 +698,9 @@ scripts:
   dockerSocket: /var/run/docker.sock
   runTimeoutMs: 120000      # 1000-600000
   maxCallsPerRun: 200       # 1-2000
-  judgeTimeoutMs: 60000     # 1000-300000
+  judgeTimeoutMs: 60000     # 1000-300000, also bounds model.decide
+  # model.decide (decision model) is on only when TYPESAFE_API_KEY and
+  # TYPESAFE_BASE_URL are set in .env. TYPESAFE_MODEL is optional.
   approvalTtlMinutes: 1440  # 5-10080
   network: true             # approved live runs of a script with `network: true` get internet
   toolClasses: {}           # e.g. { "mailbox.send": write, "mailbox.list": read }

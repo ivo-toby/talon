@@ -1,6 +1,6 @@
 # Script specification and phone review
 
-Status: design, 2026-12-05, approved by the user. Approved approach: option 1 (a required `spec.md` file). Not built.
+Status: design, 2026-12-05, approved by the user. Approved approach: option 1 (a required `spec.md` file). Built on branch `feat/talon-scripts`.
 
 ## Intent
 

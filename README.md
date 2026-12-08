@@ -650,8 +650,8 @@ personas:
 
 Talon ships two background profiles for research and script building:
 
-- `researcher` finds out what a tool returns before you promise it. Spawn it with `action: "spawn"`, `profile: "researcher"` and `wait: true`. Set `tools` to 1 to 10 read tools, each named `<server>.<tool>`. Put one question in `prompt`. It returns `result`, at most 4,000 characters. The researcher needs the script runtime. When scripts are disabled, the spawn fails with `built-in researcher needs the script runtime`.
-- `script-writer` writes and tests one script from an approved specification. Spawn it with `action: "spawn"`, `profile: "script-writer"` and `wait: true`. Put the full `spec.md` and the research answers in `prompt`. It returns the script name, the `versionId`, the test result and unfinished parts. It never requests approval.
+- `researcher` finds out what a tool returns before you promise it. Spawn it with `action: "spawn"`, `profile: "researcher"` and `wait: true`. Set `tools` to 1 to 10 read tools, each named `<server>.<tool>`. Put one question in `prompt`. It returns `result`, at most 4,000 characters. The researcher needs the script runtime. When scripts are disabled, the spawn fails with `built-in researcher needs the script runtime`. The read tools must come from MCP servers in the skills of the calling persona.
+- `script-writer` writes and tests one script from an approved specification. Spawn it with `action: "spawn"`, `profile: "script-writer"` and `wait: true`. Put the full `spec.md` and the research answers in `prompt`. It returns the script name, the `versionId`, the test result and unfinished parts. It never requests approval. The calling persona needs `script.manage`.
 
 A built-in agent sees only its task, so put everything it needs in the task. A wait lasts at most 30 minutes. On timeout the call returns `status: "running"`, and the result arrives later as a message.
 
@@ -1906,9 +1906,8 @@ Agent run completes → selected trigger metric exceeds threshold?
             │ [Latest session summary / recent observations,      │
             │  bounded by a char budget]                          │
             │ ### Recent Messages                                 │
-            │ [Turns AFTER the most recent rotation, up to        │
-            │  recentMessageCount, tagged as                      │
-            │  "[previous turn, user]: ..."]                      │
+            │ [Every turn AFTER the most recent rotation (safety  │
+            │  cap 200), tagged as "[turn N, user, <time>]: ..."] │
             └─────────────────────────────────────────────────────┘
 ```
 
@@ -1916,10 +1915,10 @@ Agent run completes → selected trigger metric exceeds threshold?
 
 - **80K threshold** — leaves headroom for current turn I/O (~10-20K) within Sonnet's 200K window. Fresh sessions start at ~10-15K, giving ~70K of organic conversation before the next rotation.
 - **Summaries are memory items** — stored as `memory_items` with type `summary`, so they're subject to `memory-groomer` consolidation. Old summaries get merged/pruned automatically.
-- **Daemon-side, not agent-side** — the agent never knows its session was rotated. Context injection happens in the system prompt before the agent sees its first message.
+- **Daemon-side, not agent-side** — the agent never knows its session was rotated. The system prompt stays stable so prompt-prefix caches stay valid. The history block and the current time go at the start of the live prompt, before the user's message. Voice runs keep the time in the system prompt.
 - **Awaited, not fire-and-forget** — rotation completes before the next queue item is processed, preventing race conditions.
-- **Prompt injection mitigation** — injected historical content is framed as "prior-conversation state" and replayed turns use bracketed state tags (`[previous turn, user]: …`) rather than `User:` / `Assistant:` role markers, so the main agent doesn't mistake historical context for live instructions. Recent Messages is scoped to turns AFTER the most recent rotation via `metadata.rotatedThroughTs`; pre-rotation turns are already compressed in the summary/observation.
-- **Bounded observation replay** — for the observational-memory path, the ContextAssembler replays observations up to a character budget (~20K) rather than concatenating the full log. This keeps prompt size flat over the thread's lifetime while preserving the newest state snapshot plus recent consolidated history.
+- **Prompt injection mitigation** — injected historical content is framed as "prior-conversation state" and replayed turns use bracketed state tags (`[turn N, user, <time>]: …`) rather than `User:` / `Assistant:` role markers, so the main agent doesn't mistake historical context for live instructions. Recent Messages holds every turn AFTER the most recent rotation via `metadata.rotatedThroughTs` (safety cap 200), so rotation, not a fixed window, bounds the history; pre-rotation turns are already compressed in the summary/observation.
+- **Bounded observation replay** — for the observational-memory path, the ContextAssembler replays observations up to a character budget (`max(20,000, reflectionThresholdChars)`) rather than concatenating the full log. This keeps prompt size flat over the thread's lifetime while preserving the newest state snapshot plus recent consolidated history.
 - **Scheduled messages keep the session** — when a scheduled task (or another conversation, or a background task) sends into a chat with `channel.send` or `channel.broadcast`, the chat's provider session is kept. The next resumed run in that chat is shown every message it missed, oldest first, ahead of the user's message:
 
   ```

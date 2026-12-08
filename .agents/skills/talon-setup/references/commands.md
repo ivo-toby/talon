@@ -21,7 +21,9 @@ Every config change goes through these commands. Skill formats for `add-skill` a
 | `npx talonctl list-skills` | Show skills |
 | `npx talonctl list-schedules` | Show scheduled tasks |
 | `npx talonctl add-schedule --persona <p> --channel <c> --cron <expr> --label <l> --prompt <text>` | Add scheduled task |
+| `npx talonctl add-schedule --persona <p> --channel <c> --cron <expr> --label <l> --script <name> [--input <json>]` | Schedule an approved script |
 | `npx talonctl remove-schedule <id>` | Remove a scheduled task |
+| `npx talonctl script list\|show\|diff\|runs ...` | Inspect scripts, versions, diffs and runs |
 | `npx talonctl list-capabilities` | Show all available capability labels |
 | `npx talonctl set-capabilities --persona <p> --allow <labels>` | Set persona capabilities |
 | `npx talonctl set-capabilities --persona <p> --add <labels>` | Add capabilities to persona |
