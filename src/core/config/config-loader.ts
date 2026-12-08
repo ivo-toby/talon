@@ -198,21 +198,6 @@ export function loadConfig(filePath: string): Result<TalondConfig, ConfigError> 
 }
 
 /**
- * True when the config file sets `agentRunner.defaultProvider` itself. The parsed
- * config always holds a value, so this reads the file again to tell a set value
- * from a resolved one. Unreadable or invalid files count as not set.
- */
-export function isAgentRunnerDefaultProviderSet(filePath: string): boolean {
-  try {
-    const raw = yaml.load(readFileSync(filePath, 'utf-8'));
-    if (!isRecord(raw) || !isRecord(raw['agentRunner'])) return false;
-    return typeof raw['agentRunner']['defaultProvider'] === 'string';
-  } catch {
-    return false;
-  }
-}
-
-/**
  * Validates a talond configuration from a YAML string.
  *
  * Useful for testing and for the `talonctl doctor` command which may

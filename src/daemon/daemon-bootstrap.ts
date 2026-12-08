@@ -19,7 +19,7 @@ import { createRequire } from 'node:module';
 import { ok, err, type Result } from 'neverthrow';
 import type pino from 'pino';
 
-import { loadConfig, isAgentRunnerDefaultProviderSet } from '../core/config/config-loader.js';
+import { loadConfig } from '../core/config/config-loader.js';
 import type { TalondConfig } from '../core/config/config-types.js';
 import { createDatabase } from '../core/database/connection.js';
 import { runMigrations } from '../core/database/migrations/runner.js';
@@ -189,10 +189,9 @@ export async function bootstrap(
   }
 
   logger.info({ logLevel: config.logLevel }, 'bootstrap: config loaded');
-  const agentRunnerDefaultSource = isAgentRunnerDefaultProviderSet(configPath) ? 'set' : 'resolved';
   logger.info(
-    { defaultProvider: config.agentRunner.defaultProvider, source: agentRunnerDefaultSource },
-    `bootstrap: agentRunner default provider is ${config.agentRunner.defaultProvider} (${agentRunnerDefaultSource})`,
+    { defaultProvider: config.agentRunner.defaultProvider },
+    `bootstrap: agentRunner default provider is ${config.agentRunner.defaultProvider}`,
   );
   for (const warning of checkContextBudget(config).warnings) {
     logger.warn({ path: warning.path.join('.') }, `bootstrap: context budget: ${warning.message}`);

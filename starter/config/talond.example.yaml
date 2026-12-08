@@ -56,7 +56,8 @@ bindings:
 # Agent runtime
 # ---------------------------------------------------------------------------
 agentRunner:
-  # defaultProvider is not set here. Not set means: an enabled openai-compatible provider (by name or type),
+  # defaultProvider is not set here. Not set means: an enabled openai-compatible
+  # provider (a provider named openai-compatible wins over one matched by type),
   # else an enabled claude-code, else the first enabled provider. To use an
   # OpenAI-compatible endpoint (hosted API, Ollama, vLLM), uncomment the
   # openai-compatible block below, set the variables in .env, and change the

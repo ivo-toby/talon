@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { writeFileSync, unlinkSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { loadConfig, loadConfigFromString, validateConfig, isAgentRunnerDefaultProviderSet } from '../../../../src/core/config/config-loader.js';
+import { loadConfig, loadConfigFromString, validateConfig } from '../../../../src/core/config/config-loader.js';
 import { ConfigError } from '../../../../src/core/errors/index.js';
 
 // ---------------------------------------------------------------------------
@@ -756,20 +756,5 @@ describe('validateConfig', () => {
     if (result.isErr()) {
       expect(result.error.message).toMatch(/and \d+ more/);
     }
-  });
-});
-
-describe('isAgentRunnerDefaultProviderSet', () => {
-  it('tells a set default from an unset one', () => {
-    writeFileSync(tmpFile, 'agentRunner:\n  defaultProvider: gemini-cli\n');
-    expect(isAgentRunnerDefaultProviderSet(tmpFile)).toBe(true);
-    writeFileSync(tmpFile, 'agentRunner:\n  steering: true\n');
-    expect(isAgentRunnerDefaultProviderSet(tmpFile)).toBe(false);
-    writeFileSync(tmpFile, 'logLevel: info\n');
-    expect(isAgentRunnerDefaultProviderSet(tmpFile)).toBe(false);
-  });
-
-  it('counts a missing file as not set', () => {
-    expect(isAgentRunnerDefaultProviderSet(tmpFile)).toBe(false);
   });
 });
