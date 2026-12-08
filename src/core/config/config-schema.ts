@@ -428,14 +428,28 @@ export const AgentRunnerConfigSchema = z.object({
 // Background agent
 // ---------------------------------------------------------------------------
 
+/**
+ * The background default provider when `backgroundAgent.defaultProvider` is not
+ * set: an enabled `openai-compatible`, else an enabled `claude-code`, else the
+ * first enabled provider in config order (the one the registry falls back to).
+ * With nothing enabled, `claude-code`.
+ */
+export function resolveUnsetBackgroundDefaultProvider(
+  providers: Readonly<Record<string, { enabled?: boolean }>>,
+): string {
+  if (providers['openai-compatible']?.enabled) return 'openai-compatible';
+  if (providers['claude-code']?.enabled) return 'claude-code';
+  return Object.entries(providers).find(([, p]) => p.enabled)?.[0] ?? 'claude-code';
+}
+
 export const BackgroundAgentConfigSchema = z
   .object({
     enabled: z.boolean().default(true),
     maxConcurrent: z.number().int().min(1).max(10).default(3),
     defaultTimeoutMinutes: z.number().int().min(15).max(480).default(30),
     /**
-     * Not set: `openai-compatible` when a background provider of that name is
-     * enabled, else `claude-code`. An explicit value is kept as it is.
+     * Not set: an enabled `openai-compatible`, else an enabled `claude-code`,
+     * else the first enabled provider. An explicit value is kept as it is.
      */
     defaultProvider: z.string().optional(),
     providers: z
@@ -446,8 +460,7 @@ export const BackgroundAgentConfigSchema = z
   .transform((value) => ({
     ...value,
     defaultProvider:
-      value.defaultProvider ??
-      (value.providers['openai-compatible']?.enabled ? 'openai-compatible' : 'claude-code'),
+      value.defaultProvider ?? resolveUnsetBackgroundDefaultProvider(value.providers),
   }));
 
 export const SpritesConfigSchema = z

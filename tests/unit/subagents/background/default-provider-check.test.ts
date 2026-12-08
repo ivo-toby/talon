@@ -68,4 +68,16 @@ describe('warnIfDefaultBackgroundProviderDisabled', () => {
     );
     expect(logger.warn).not.toHaveBeenCalled();
   });
+
+  it('stays quiet when only gemini-cli is enabled and no default is set', () => {
+    const logger = { warn: vi.fn() };
+    const { backgroundAgent } = TalondConfigSchema.parse({
+      backgroundAgent: { providers: { 'gemini-cli': { enabled: true, command: 'gemini' } } },
+    });
+    expect(backgroundAgent.defaultProvider).toBe('gemini-cli');
+    expect(warnIfDefaultBackgroundProviderDisabled(backgroundAgent, registry(['gemini-cli']), logger)).toBe(
+      false,
+    );
+    expect(logger.warn).not.toHaveBeenCalled();
+  });
 });

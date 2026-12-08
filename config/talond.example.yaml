@@ -335,8 +335,8 @@ backgroundAgent:
   maxConcurrent: 3
   defaultTimeoutMinutes: 30
   # Built-in profiles `researcher` and `script-writer` need openai-compatible.
-  # defaultProvider is not set here. Not set means: openai-compatible if it is enabled
-  # under providers below, else claude-code. Enable openai-compatible below to use the
+  # defaultProvider is not set here. Not set means: an enabled openai-compatible, else an
+  # enabled claude-code, else the first enabled provider below. Enable openai-compatible below to use the
   # built-in profiles. An explicit defaultProvider is kept as it is; if it is not
   # enabled, Talon warns at start and falls back to the first enabled provider.
   providers:

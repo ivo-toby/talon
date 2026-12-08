@@ -596,6 +596,14 @@ describe('BackgroundAgentConfigSchema', () => {
     ).toBe('openai-compatible');
   });
 
+  it('defaults to the first enabled provider when only another one is enabled', () => {
+    expect(
+      BackgroundAgentConfigSchema.parse({
+        providers: { 'gemini-cli': { enabled: true, command: 'gemini' } },
+      }).defaultProvider,
+    ).toBe('gemini-cli');
+  });
+
   it('keeps an explicit background default provider', () => {
     expect(
       BackgroundAgentConfigSchema.parse({
@@ -1534,6 +1542,19 @@ describe('TalondConfigSchema', () => {
         expect(issue?.message).toMatch(
           /background runs fall back to backgroundAgent\.defaultProvider "codex-cli".*native tools are off by default/,
         );
+      });
+
+      it('checks the first enabled provider when an explicit default is not enabled', () => {
+        const parsed = TalondConfigSchema.safeParse({
+          personas: [{ name: 'bot', capabilities: { allow: ['subagent.background'] } }],
+          backgroundAgent: {
+            defaultProvider: 'claude-code',
+            providers: { 'codex-cli': { enabled: true, command: 'codex' } },
+          },
+        });
+        expect(parsed.success).toBe(false);
+        const issue = parsed.error!.issues.find((i) => i.path.join('.') === 'personas.0.backgroundProvider');
+        expect(issue?.message).toMatch(/fall back to the first enabled background provider "codex-cli"/);
       });
 
       it('rejects a persona whose own provider is a codex-cli background provider', () => {

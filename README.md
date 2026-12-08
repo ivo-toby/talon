@@ -579,7 +579,7 @@ backgroundAgent:
 | `enabled`               | Globally enable or disable background workers                                       |
 | `maxConcurrent`         | Maximum number of background provider workers allowed at once                       |
 | `defaultTimeoutMinutes` | Default wall-clock timeout when a tool call does not provide one                    |
-| `defaultProvider`       | Provider used for tasks that do not name one. Not set: `openai-compatible` if it is enabled under `providers`, else `claude-code`. An explicit value is kept |
+| `defaultProvider`       | Provider used for tasks that do not name one. Not set: an enabled `openai-compatible`, else an enabled `claude-code`, else the first enabled provider. An explicit value is kept |
 | `providers`             | Per-provider config; mirrors `agentRunner.providers`             |
 
 ##### Per-persona override
@@ -664,7 +664,7 @@ A wait has these limits:
 
 Built-in profiles run only on a background provider that enforces MCP `allowedTools`. Today only `openai-compatible` does. Other providers need a filtering MCP proxy first, which [issue #363](https://github.com/ivo-toby/talon/issues/363) tracks.
 
-> **Default provider:** when `backgroundAgent.defaultProvider` is not set, it is `openai-compatible` if that provider is enabled under `backgroundAgent.providers`, else `claude-code`. A config that sets nothing keeps running its background agents on `claude-code`. An explicit value is kept as it is. The daemon logs a warning at startup only for an explicit default that is not enabled there. Spawns then use the first enabled provider, and the warning names it. Built-in profiles fail unless that provider enforces `allowedTools`.
+> **Default provider:** when `backgroundAgent.defaultProvider` is not set, it is an enabled `openai-compatible`, else an enabled `claude-code`, else the first enabled provider under `backgroundAgent.providers` in config order. A config that sets nothing and keeps `claude-code` enabled keeps running its background agents on `claude-code`. An explicit value is kept as it is. The daemon logs a warning at startup only for an explicit default that is not enabled there. Spawns then use the first enabled provider, and the warning names it. Built-in profiles fail unless that provider enforces `allowedTools`.
 
 A persona with the name `researcher` or `script-writer` wins over the built-in profile of that name: `profile: "researcher"` then spawns the persona. Talon logs a warning at start and on reload, and the built-in profile is not available until you rename the persona. To run built-in profiles, enable `openai-compatible` under `backgroundAgent.providers`, with `options.baseUrl` and `options.defaultModel` set. It then becomes the default when you do not set `defaultProvider`. A persona whose own `provider` is enabled under `backgroundAgent.providers` runs its background agents on that provider instead. For such a persona, set `backgroundProvider: openai-compatible` to run built-in profiles.
 
@@ -3193,7 +3193,7 @@ filesystem MCP server.
 |---|---|
 | The persona's `provider` (or `agentRunner.defaultProvider`) | Add `nativeTools: true`, or use another provider |
 | The persona's `backgroundProvider` | Add `nativeTools: true`, or use another provider |
-| The implicit background fallback, for personas with `subagent.background`: their own `provider` if it is enabled under `backgroundAgent.providers`, otherwise `backgroundAgent.defaultProvider` | Set a non-codex `backgroundProvider`, or add `nativeTools: true` |
+| The implicit background fallback, for personas with `subagent.background`: their own `provider` if it is enabled under `backgroundAgent.providers`, otherwise `backgroundAgent.defaultProvider` if enabled, else the first enabled background provider | Set a non-codex `backgroundProvider`, or add `nativeTools: true` |
 
 The error says whether native tools are off because the value is unset (the
 default) or because the persona sets `nativeTools: false`. Two cases can only

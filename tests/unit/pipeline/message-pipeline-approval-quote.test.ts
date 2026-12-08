@@ -33,6 +33,7 @@ describe('MessagePipeline — approval message quotes', () => {
   let pipeline: MessagePipeline;
   let counter: number;
   let code: string;
+  let sendReply: ReturnType<typeof vi.fn>;
 
   function makeEvent(overrides: Partial<InboundEvent> = {}): InboundEvent {
     counter += 1;
@@ -102,6 +103,7 @@ describe('MessagePipeline — approval message quotes', () => {
 
     counter = 0;
     enqueue = vi.fn().mockReturnValue(ok({ id: 'queue-item-1' }));
+    sendReply = vi.fn().mockResolvedValue(ok(undefined));
     pipeline = new MessagePipeline(
       messages,
       new ThreadRepository(db),
@@ -133,7 +135,7 @@ describe('MessagePipeline — approval message quotes', () => {
             content: text,
           }),
       },
-      vi.fn().mockResolvedValue(ok(undefined)),
+      sendReply,
     );
   });
 
@@ -156,6 +158,7 @@ describe('MessagePipeline — approval message quotes', () => {
 
     const decision = await pipeline.handleInboundEvent(makeEvent({ content: `/approve ${code}` }));
     expect(decision._unsafeUnwrap()).toBe('ignored');
+    expect(sendReply).toHaveBeenCalledWith(CHANNEL_NAME, CHAT, 'approved');
   });
 
   it('redacts a quote of one part of a split approval message', async () => {
@@ -178,5 +181,26 @@ describe('MessagePipeline — approval message quotes', () => {
     );
     expect(enqueuedContent()).toContain('Do you want a summary?');
     expect(enqueuedContent()).not.toContain('[approval message]');
+  });
+
+  it('redacts a ledger excerpt of the quoted message when the connector sends no text', async () => {
+    const threads = new ThreadRepository(db);
+    const channel = new ChannelRepository(db).findByName(CHANNEL_NAME)._unsafeUnwrap()!;
+    const thread = threads
+      .insert({ id: uuid(), channel_id: channel.id, external_id: CHAT, metadata: '{}' })
+      ._unsafeUnwrap();
+    refs
+      .record({
+        thread_id: thread.id,
+        external_id: '80',
+        direction: 'outbound',
+        text: `run it? /approve ${code}`,
+      })
+      ._unsafeUnwrap();
+    await pipeline.handleInboundEvent(
+      makeEvent({ content: 'yes', replyTo: { externalMessageId: '80' } }),
+    );
+    expect(enqueuedContent()).toContain('[approval message]');
+    expect(enqueuedContent()).not.toContain(code);
   });
 });

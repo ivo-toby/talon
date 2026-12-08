@@ -1622,7 +1622,7 @@ describe('BackgroundAgentHandler built-in profiles', () => {
         { action: 'spawn', prompt: 'x', profile, tools: ['a.b'] },
         ctx,
       );
-      expect(r.error).toBe('tools is only allowed for the researcher profile');
+      expect(r.error).toBe('tools is only allowed for the built-in researcher profile (a persona named researcher replaces it)');
     }
   });
 

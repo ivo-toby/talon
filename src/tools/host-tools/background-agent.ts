@@ -193,7 +193,7 @@ export class BackgroundAgentHandler {
       return this.errorResult(requestId, `Built-in profile "${builtinName}" is not loaded`);
     }
     if (args.tools !== undefined && builtinName !== 'researcher') {
-      return this.errorResult(requestId, 'tools is only allowed for the researcher profile');
+      return this.errorResult(requestId, 'tools is only allowed for the built-in researcher profile (a persona named researcher replaces it)');
     }
 
     const personaRowResult = this.deps.personaRepository.findById(context.personaId);
