@@ -30,6 +30,17 @@ describe('enforcesMcpAllowedTools per provider', () => {
   });
 });
 
+describe('honorsMcpServerTimeout per provider', () => {
+  const config = {} as ProviderConfig;
+
+  it('is true only for openai-compatible', () => {
+    expect(new OpenAiCompatibleProvider(config).honorsMcpServerTimeout).toBe(true);
+    expect(new ClaudeCodeProvider(config).honorsMcpServerTimeout).not.toBe(true);
+    expect(new GeminiCliProvider(config).honorsMcpServerTimeout).not.toBe(true);
+    expect(new CodexCliProvider(config, {} as never).honorsMcpServerTimeout).not.toBe(true);
+  });
+});
+
 describe('findMcpServersWithIgnoredAllowedTools', () => {
   it('returns nothing for a provider that enforces allowedTools', () => {
     expect(

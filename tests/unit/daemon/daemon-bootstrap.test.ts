@@ -9,6 +9,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ok, err } from 'neverthrow';
+import { loadBuiltinProfiles } from '../../../src/subagents/background/builtin-profiles.js';
 import type pino from 'pino';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -18,6 +19,10 @@ import { join } from 'node:path';
 // Module-level mocks
 // ---------------------------------------------------------------------------
 
+vi.mock('../../../src/subagents/background/builtin-profiles.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../src/subagents/background/builtin-profiles.js')>();
+  return { ...actual, loadBuiltinProfiles: vi.fn(actual.loadBuiltinProfiles) };
+});
 vi.mock('../../../src/core/config/config-loader.js', () => ({
   loadConfig: vi.fn(),
 }));
@@ -612,6 +617,35 @@ describe('bootstrap', () => {
       expect(observability.shutdown).toHaveBeenCalledOnce();
     });
 
+    it('returns error when built-in profiles fail to load and closes db', async () => {
+      const config = makeConfig();
+      const db = makeMockDb();
+      const observability = {
+        observe: vi.fn(),
+        observeWithTraceparent: vi.fn(),
+        shutdown: vi.fn().mockResolvedValue(undefined),
+      };
+      vi.mocked(loadConfig).mockReturnValue(ok(config as any));
+      vi.mocked(createDatabase).mockReturnValue(ok(db as any));
+      vi.mocked(runMigrations).mockReturnValue(ok(0));
+      vi.mocked(createObservabilityService).mockResolvedValue(observability as any);
+      vi.mocked(PersonaLoader).mockImplementation(() => ({
+        loadFromConfig: vi.fn().mockResolvedValue(ok(undefined)),
+        getByName: vi.fn().mockReturnValue(ok({})),
+      }) as any);
+      vi.mocked(SkillLoader).mockImplementation(() => ({
+        loadFromPersonaConfig: vi.fn().mockResolvedValue(ok([])),
+      }) as any);
+      vi.mocked(loadBuiltinProfiles).mockReturnValueOnce(err(new Error('profiles missing')) as any);
+
+      const result = await bootstrap('/config.yaml', logger);
+
+      expect(result.isErr()).toBe(true);
+      expect(result._unsafeUnwrapErr().message).toContain('Failed to load built-in background profiles');
+      expect(db.close).toHaveBeenCalledOnce();
+      expect(observability.shutdown).toHaveBeenCalledOnce();
+    });
+
     it('fails bootstrap when a loaded manifest needs Codex but the contained runner is disabled', async () => {
       vi.doMock('../../../src/subagents/subagent-loader.js', () => ({
         SubAgentLoader: vi.fn().mockImplementation(() => ({
@@ -1104,7 +1138,13 @@ describe('bootstrap', () => {
           images: expect.any(Object),
           findings: expect.any(Object),
         }),
+        // The built-in background profiles load from templates/background-profiles.
+        expect.objectContaining({
+          get: expect.any(Function),
+        }),
       );
+      const profiles = vi.mocked(HostToolsBridge).mock.calls[0][2] as ReadonlyMap<string, unknown>;
+      expect([...profiles.keys()].sort()).toEqual(['researcher', 'script-writer']);
       const ctx = result._unsafeUnwrap();
       expect(ctx.hostToolsBridge).toBeDefined();
     });

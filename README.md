@@ -175,8 +175,16 @@ agentRunner:
 backgroundAgent:
   enabled: true
   maxConcurrent: 3
-  defaultProvider: claude-code
+  defaultProvider: openai-compatible
   providers:
+    openai-compatible:
+      enabled: true
+      command: node
+      contextWindowTokens: 256000
+      options:
+        baseUrl: http://mac.local:11434/v1
+        defaultModel: qwen3-coder:30b
+        providerId: ollama-mac
     claude-code:
       enabled: true
       command: claude
@@ -549,22 +557,29 @@ backgroundAgent:
   enabled: true
   maxConcurrent: 3
   defaultTimeoutMinutes: 30
-  defaultProvider: claude-code
+  defaultProvider: openai-compatible # the default; built-in profiles need it
   providers:
+    openai-compatible:
+      enabled: true
+      command: node
+      contextWindowTokens: 256000
+      options:
+        baseUrl: ${OLLAMA_BASE_URL}
+        defaultModel: ${OLLAMA_AGENT_MODEL}
+        providerId: ollama
     claude-code:
       enabled: true
       command: claude
       contextWindowTokens: 200000
-    # Any of the other providers (gemini-cli, codex-cli, openai-compatible)
-    # can be enabled here the same way they are in `agentRunner.providers`.
+    # gemini-cli and codex-cli can be enabled here the same way they are in `agentRunner.providers`.
 ```
 
-| Option                  | Meaning                                                          |
-| ----------------------- | ---------------------------------------------------------------- |
-| `enabled`               | Globally enable or disable background workers                    |
-| `maxConcurrent`         | Maximum number of background provider workers allowed at once    |
-| `defaultTimeoutMinutes` | Default wall-clock timeout when a tool call does not provide one |
-| `defaultProvider`       | Provider used for tasks that do not specify one explicitly       |
+| Option                  | Meaning                                                                             |
+| ----------------------- | ----------------------------------------------------------------------------------- |
+| `enabled`               | Globally enable or disable background workers                                       |
+| `maxConcurrent`         | Maximum number of background provider workers allowed at once                       |
+| `defaultTimeoutMinutes` | Default wall-clock timeout when a tool call does not provide one                    |
+| `defaultProvider`       | Provider used for tasks that do not name one. Default: `openai-compatible`          |
 | `providers`             | Per-provider config; mirrors `agentRunner.providers`             |
 
 ##### Per-persona override
@@ -602,7 +617,7 @@ backgroundAgent:
   enabled: true
   maxConcurrent: 2
   defaultTimeoutMinutes: 30
-  defaultProvider: openai-compatible # or keep claude-code and opt in per task
+  defaultProvider: openai-compatible # the default
   providers:
     openai-compatible:
       enabled: true
@@ -619,7 +634,7 @@ Notes:
 - **Credentials are shared.** The background factory resolves them the same way the foreground one does — `auth.providers.<options.providerId>` first (e.g. `auth.providers.ollama`), falling back to `auth.providers.openai-compatible`. Nothing extra under `auth:` is needed if the agentRunner entry already works.
 - **Background runs don't stream.** The wrapper still runs Mastra's streaming API internally, but only emits a terminal summary on stdout and writes the full response to a temp `last-message.txt` file. This bypasses the 100 KB stdout buffer cap, so long outputs are never truncated.
 - **Tool calls still execute.** The background worker uses the same filtered host-tools MCP bridge as `claude-code`/`codex-cli` background workers; per-persona capabilities apply. Tool-call messages just aren't streamed to a channel because background runs don't have a live connection.
-- **Per-task override.** If you'd rather keep `defaultProvider: claude-code` and only route specific tasks through `openai-compatible`, pass the provider explicitly when dispatching the background task (same mechanism as routing to `codex-cli`).
+- **Per-task override.** Pass a provider explicitly when you dispatch a background task (same mechanism as routing to `codex-cli`). Built-in profiles run only on `openai-compatible`, so keep that provider for them.
 
 To let a persona use the feature, grant `subagent.background`:
 
@@ -630,6 +645,30 @@ personas:
       allow:
         - subagent.background
 ```
+
+#### Built-in background profiles
+
+Talon ships two background profiles for research and script building:
+
+- `researcher` finds out what a tool returns before you promise it. Spawn it with `action: "spawn"`, `profile: "researcher"` and `wait: true`. Set `tools` to 1 to 10 read tools, each named `<server>.<tool>`. Put one question in `prompt`. It returns `result`, at most 4,000 characters. The researcher needs the script runtime. When scripts are disabled, the spawn fails with `built-in researcher needs the script runtime`.
+- `script-writer` writes and tests one script from an approved specification. Spawn it with `action: "spawn"`, `profile: "script-writer"` and `wait: true`. Put the full `spec.md` and the research answers in `prompt`. It returns the script name, the `versionId`, the test result and unfinished parts. It never requests approval.
+
+A built-in agent sees only its task, so put everything it needs in the task. A wait lasts at most 30 minutes. On timeout the call returns `status: "running"`, and the result arrives later as a message.
+
+A wait has these limits:
+
+- Only a main agent on `openai-compatible` waits. Its MCP client gives a host tool call the full 30 minutes. Claude Code, Codex CLI and Gemini CLI use shorter tool call timeouts. On those providers `wait: true` acts as `wait: false`. The call returns `status: "running"` with a `note`, and the result arrives as a message.
+- A wait ends 30 seconds before the main agent's own query timeout (`queryTimeoutMinutes`, default 10). With less than 30 seconds left, the spawn does not wait at all.
+- `/stop` cancels a task that the run still waits for.
+- When the run ends any other way (it finishes, times out or fails), the task keeps running. Its result arrives as a message.
+
+Built-in profiles run only on a background provider that enforces MCP `allowedTools`. Today only `openai-compatible` does. Other providers need a filtering MCP proxy first, which [issue #363](https://github.com/ivo-toby/talon/issues/363) tracks.
+
+> **Upgrading:** `backgroundAgent.defaultProvider` used to default to `claude-code`. It now defaults to `openai-compatible`. An existing install that relies on the old default must set `backgroundAgent.defaultProvider: claude-code`, or enable `openai-compatible` under `backgroundAgent.providers`. The daemon logs a warning at startup when the default provider is not enabled there. Spawns then use the first enabled provider, and the warning names it. Built-in profiles fail unless that provider enforces `allowedTools`.
+
+Persona names `researcher` and `script-writer` are reserved. Config load fails if a persona uses either name. `backgroundAgent.defaultProvider` defaults to `openai-compatible`. That provider must still be enabled under `backgroundAgent.providers`, with `options.baseUrl` and `options.defaultModel` set. A persona whose own `provider` is enabled under `backgroundAgent.providers` runs its background agents on that provider instead. For such a persona, set `backgroundProvider: openai-compatible` to run built-in profiles.
+
+Parallel tool calls: When the main agent runs on `openai-compatible`, Mastra runs up to 10 tool calls from one step at the same time. This is the Mastra default tool call concurrency of 10. Talon does not set a lower limit. At most `backgroundAgent.maxConcurrent` (default 3) background tasks run at once. A spawn with `wait: true` waits for a free slot within the same wait bound, then fails. A run that stops or ends during that slot wait starts nothing. If any tool in the active set needs approval or can suspend, all tool calls run one at a time. This comes from reading the code and is not verified in a live run.
 
 ---
 

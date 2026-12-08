@@ -573,6 +573,10 @@ describe('VoiceConfigSchema', () => {
 // ---------------------------------------------------------------------------
 
 describe('BackgroundAgentConfigSchema', () => {
+  it('defaults the background provider to openai-compatible', () => {
+    expect(BackgroundAgentConfigSchema.parse({}).defaultProvider).toBe('openai-compatible');
+  });
+
   it('parses an empty object with defaults', () => {
     const result = BackgroundAgentConfigSchema.safeParse({});
     expect(result.success).toBe(true);
@@ -581,7 +585,7 @@ describe('BackgroundAgentConfigSchema', () => {
         enabled: true,
         maxConcurrent: 3,
         defaultTimeoutMinutes: 30,
-        defaultProvider: 'claude-code',
+        defaultProvider: 'openai-compatible',
         providers: {
           'claude-code': {
             enabled: true,
@@ -1149,6 +1153,18 @@ describe('ImagesConfigSchema', () => {
 // TalondConfigSchema (root)
 // ---------------------------------------------------------------------------
 
+describe('TalondConfigSchema built-in profile names', () => {
+  it('refuses a persona named after a built-in profile', () => {
+    const r = TalondConfigSchema.safeParse({
+      personas: [{ name: 'researcher', model: 'claude-sonnet-4-6' }],
+    });
+    expect(r.success).toBe(false);
+    expect(r.error?.issues.map((issue) => issue.message)).toContain(
+      '"researcher" is a built-in background profile; choose another persona name',
+    );
+  });
+});
+
 describe('TalondConfigSchema', () => {
   it('parses an empty object — all defaults applied', () => {
     const result = TalondConfigSchema.safeParse({});
@@ -1186,7 +1202,7 @@ describe('TalondConfigSchema', () => {
         enabled: true,
         maxConcurrent: 3,
         defaultTimeoutMinutes: 30,
-        defaultProvider: 'claude-code',
+        defaultProvider: 'openai-compatible',
         providers: {
           'claude-code': {
             enabled: true,

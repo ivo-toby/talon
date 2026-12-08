@@ -8,6 +8,7 @@
  * The daemon orchestrator calls start methods after receiving the context.
  */
 
+import { loadBuiltinProfiles } from '../subagents/background/builtin-profiles.js';
 import { checkContextBudget, observerTranscriptMaxChars } from '../core/config/context-budget.js';
 import { RunRegistry } from './run-registry.js';
 import { RunStopService, StopCommandHandler } from './run-stop.js';
@@ -61,6 +62,7 @@ import { migrateLegacySchedules } from '../scheduler/legacy-schedule-migration.j
 import { DaemonError } from '../core/errors/error-types.js';
 import { PolicyError } from '../core/errors/index.js';
 import { AuditLogger } from '../core/logging/audit-logger.js';
+import { warnIfDefaultBackgroundProviderDisabled } from '../subagents/background/default-provider-check.js';
 import { RepositoryAuditStore } from '../core/database/repositories/audit-repository.js';
 import { PersonaLoader } from '../personas/persona-loader.js';
 import { buildPersonaRuntimeContext } from '../personas/persona-runtime-context.js';
@@ -356,6 +358,22 @@ export async function bootstrap(
     logger.warn('bootstrap: the script authoring guide was not found');
   }
 
+  // 8a''. The built-in background profiles. A load error stops the boot.
+  const builtinProfilesResult = loadBuiltinProfiles([
+    join(import.meta.dirname, '../templates/background-profiles'),
+    join(process.cwd(), 'templates/background-profiles'),
+  ]);
+  if (builtinProfilesResult.isErr()) {
+    await cleanupBootstrapFailure(db, observability, logger);
+    return err(
+      new DaemonError(
+        `Failed to load built-in background profiles: ${builtinProfilesResult.error.message}`,
+        builtinProfilesResult.error,
+      ),
+    );
+  }
+  const builtinProfiles = builtinProfilesResult.value;
+
   // 8b. Load sub-agents (optional — if the directory does not exist, skip)
   //     Load from three sources in priority order (later overrides earlier):
   //       1. Built-in default sub-agents (compiled alongside daemon code)
@@ -581,6 +599,10 @@ export async function bootstrap(
       );
     }
   }
+
+  // The default background provider changed to openai-compatible. Warn, do
+  // not fail, when an older config never enabled it.
+  warnIfDefaultBackgroundProviderDisabled(config.backgroundAgent, backgroundProviderRegistry, logger);
 
   // 9b. Context roller (needs configured summarizer sub-agents)
   let contextRoller: ContextRoller | null = null;
@@ -1407,10 +1429,14 @@ export async function bootstrap(
     imageContextSource,
   } as Omit<DaemonContext, 'hostToolsBridge'> & { hostToolsBridge?: HostToolsBridge };
 
-  const hostToolsBridge = new HostToolsBridge(partialCtx as DaemonContext, {
-    images: imageLookupAccess,
-    findings: findingRepository,
-  });
+  const hostToolsBridge = new HostToolsBridge(
+    partialCtx as DaemonContext,
+    {
+      images: imageLookupAccess,
+      findings: findingRepository,
+    },
+    builtinProfiles,
+  );
   backgroundAgentManager?.setHostToolsBridge(hostToolsBridge);
   partialCtx.hostToolsBridge = hostToolsBridge;
   hostToolsBridge.setScriptGuide(scriptGuide);

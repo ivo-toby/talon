@@ -429,4 +429,25 @@ describe('ScriptManageHandler', () => {
     const r = await makeHandler(makeService()).execute({ action: 'list' }, context);
     expect(typeof r.result).toBe('object');
   });
+
+  describe('script-writer gate', () => {
+    it('refuses request_approval for the script-writer', async () => {
+      const handler = makeHandler(makeService());
+      const r = await handler.execute(
+        { action: 'request_approval', name: 'x' } as never,
+        { ...context, builtinProfile: 'script-writer' },
+      );
+      expect(r.status).toBe('error');
+      expect(r.error).toContain('the script-writer cannot use request_approval');
+    });
+
+    it('allows save for the script-writer', async () => {
+      const handler = makeHandler(makeService());
+      const r = await handler.execute(
+        { action: 'list' },
+        { ...context, builtinProfile: 'script-writer' },
+      );
+      expect(r.status).toBe('success');
+    });
+  });
 });

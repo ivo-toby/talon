@@ -37,6 +37,7 @@ function makeTask(overrides: Partial<BackgroundTask> = {}): BackgroundTask {
     parentTraceparent: null,
     sandboxEnabled: false,
     primaryExecutionEnvId: null,
+    profileName: null,
     ...overrides,
   };
 }
@@ -53,6 +54,30 @@ function makeResult(overrides: Partial<BackgroundTaskResult> = {}): BackgroundTa
   };
 }
 
+const SEARCH_SKILL_SERVERS = [
+  {
+    name: 'some-skill-server',
+    config: {
+      transport: 'stdio',
+      command: 'node',
+      args: ['some-skill-server.js'],
+    },
+  },
+  {
+    name: 'perplexity',
+    config: {
+      transport: 'stdio',
+      command: 'npx',
+      args: ['perplexity-mcp'],
+      // SkillLoader expands env references before the runtime context
+      // is built, so the resolver hands over already-resolved values.
+      env: {
+        API_KEY: 'secret',
+      },
+    },
+  },
+];
+
 function createHandler(overrides: Record<string, unknown> = {}) {
   const backgroundAgentManager = {
     spawn: vi.fn().mockResolvedValue(ok('task-1')),
@@ -60,6 +85,7 @@ function createHandler(overrides: Record<string, unknown> = {}) {
     getTask: vi.fn().mockReturnValue(ok(makeTask())),
     cancel: vi.fn().mockResolvedValue(ok(true)),
     getResult: vi.fn().mockReturnValue(ok(makeResult())),
+    waitForTask: vi.fn().mockResolvedValue(null),
   };
 
   // Default: hasProvider returns true for any name — preserves existing tests'
@@ -110,29 +136,12 @@ function createHandler(overrides: Record<string, unknown> = {}) {
     } as any,
     skillResolver: {
       mergePromptFragments: vi.fn().mockReturnValue('Skill instructions.'),
-      collectMcpServers: vi.fn().mockReturnValue([
-        {
-          name: 'some-skill-server',
-          config: {
-            transport: 'stdio',
-            command: 'node',
-            args: ['some-skill-server.js'],
-          },
-        },
-        {
-          name: 'perplexity',
-          config: {
-            transport: 'stdio',
-            command: 'npx',
-            args: ['perplexity-mcp'],
-            // SkillLoader expands env references before the runtime context
-            // is built, so the resolver hands over already-resolved values.
-            env: {
-              API_KEY: 'secret',
-            },
-          },
-        },
-      ]),
+      // Returns only the servers of the skills it is given, like the real resolver.
+      collectMcpServers: vi
+        .fn()
+        .mockImplementation((skills: { resolvedMcpServers: unknown[] }[]) =>
+          skills.flatMap((skill) => skill.resolvedMcpServers),
+        ),
     } as any,
     contextAssembler: {
       assemble: vi.fn().mockReturnValue({
@@ -145,10 +154,12 @@ function createHandler(overrides: Record<string, unknown> = {}) {
     loadedSkills: [
       {
         manifest: { name: 'search-skill' },
-        resolvedMcpServers: [],
+        resolvedMcpServers: SEARCH_SKILL_SERVERS,
       },
     ] as any,
     toolInstructions: new Map(),
+    builtinProfiles: new Map(),
+    getScriptService: () => null,
     logger: makeLogger(),
     ...overrides,
   };
@@ -1502,5 +1513,363 @@ describe('regression: openai-compatible persona spawning background agents', () 
     const spawnArgs = backgroundAgentManager.spawn.mock.calls[0][0];
     expect(spawnArgs.provider).toBeUndefined(); // manager picks defaultProvider
     expect(spawnArgs.model).toBeUndefined(); // no cross-provider model leak
+  });
+});
+
+describe('BackgroundAgentHandler built-in profiles', () => {
+  const ctx = { runId: 'r', threadId: 'thread-1', personaId: 'persona-1', requestId: 'q' };
+  const waitCtx = { ...ctx, toolWaitSupported: true };
+  const builtinProfiles = new Map([
+    [
+      'researcher',
+      {
+        name: 'researcher',
+        description: 'Reads',
+        inherit: 'named-tools',
+        hostTools: [],
+        resultLimit: 1_000,
+        prompt: 'p',
+      },
+    ],
+    [
+      'script-writer',
+      {
+        name: 'script-writer',
+        description: 'Writes scripts',
+        inherit: 'none',
+        hostTools: ['script_manage'],
+        resultLimit: 2_000,
+        prompt: 'p',
+      },
+    ],
+  ]) as any;
+
+  function scriptService(toolClass: string) {
+    return {
+      listTools: vi
+        .fn()
+        .mockImplementation((input: { name: string }) =>
+          Promise.resolve(ok([{ name: input.name, toolClass }])),
+        ),
+    };
+  }
+
+  function withCaps(allow: string[]) {
+    return {
+      personaLoader: {
+        getByName: vi.fn().mockReturnValue(
+          ok({
+            config: { skills: ['search-skill'], provider: 'openai-compatible' },
+            resolvedCapabilities: { allow, requireApproval: [] },
+          }),
+        ),
+        listNames: vi.fn().mockReturnValue([]),
+        listProfiles: vi.fn().mockReturnValue([{ name: 'TestBot', description: 'A test bot' }]),
+      } as any,
+    };
+  }
+
+  it('refuses a researcher on a write tool before any spawn', async () => {
+    const { handler, backgroundAgentManager } = createHandler({
+      builtinProfiles,
+      getScriptService: () => scriptService('write'),
+    });
+    const r = await handler.execute(
+      { action: 'spawn', prompt: 'x', profile: 'researcher', tools: ['perplexity.search'] },
+      ctx,
+    );
+    expect(r.status).toBe('error');
+    expect(r.error).toContain('perplexity.search is not a read tool');
+    expect(backgroundAgentManager.spawn).not.toHaveBeenCalled();
+  });
+
+  it('gives a researcher only the named servers, narrowed to the named tools', async () => {
+    const { handler, backgroundAgentManager } = createHandler({
+      builtinProfiles,
+      getScriptService: () => scriptService('read'),
+    });
+    const r = await handler.execute(
+      { action: 'spawn', prompt: 'x', profile: 'researcher', tools: ['perplexity.search'] },
+      ctx,
+    );
+    expect(r.status).toBe('success');
+    const input = backgroundAgentManager.spawn.mock.calls[0][0];
+    expect(Object.keys(input.mcpServers)).toEqual(['perplexity']);
+    expect(input.mcpServers.perplexity.allowedTools).toEqual(['search']);
+    expect(input.allowedMcpTools).toEqual([]);
+    expect(input.workerPersonaId).toBe('persona-1');
+    expect(input.disableNativeTools).toBe(true);
+    expect(input.hasSkills).toBe(false);
+    expect(input.threadContext).toBeUndefined();
+    expect(input.channelContext).toBeUndefined();
+    expect(input.builtinProfile.name).toBe('researcher');
+    expect(input.profileName).toBe('researcher');
+  });
+
+  it('fails a researcher when the script runtime is off', async () => {
+    const { handler } = createHandler({ builtinProfiles });
+    const r = await handler.execute(
+      { action: 'spawn', prompt: 'x', profile: 'researcher', tools: ['perplexity.search'] },
+      ctx,
+    );
+    expect(r.error).toBe('built-in researcher needs the script runtime');
+  });
+
+  it('refuses tools for a script-writer and a persona profile', async () => {
+    const { handler } = createHandler({ builtinProfiles });
+    for (const profile of ['script-writer', 'TestBot', undefined]) {
+      const r = await handler.execute(
+        { action: 'spawn', prompt: 'x', profile, tools: ['a.b'] },
+        ctx,
+      );
+      expect(r.error).toBe('tools is only allowed for the researcher profile');
+    }
+  });
+
+  it('refuses a script-writer without script.manage', async () => {
+    const { handler, backgroundAgentManager } = createHandler({
+      builtinProfiles,
+      ...withCaps(['subagent.background']),
+    });
+    const r = await handler.execute({ action: 'spawn', prompt: 'x', profile: 'script-writer' }, ctx);
+    expect(r.error).toBe('script-writer needs script.manage');
+    expect(backgroundAgentManager.spawn).not.toHaveBeenCalled();
+  });
+
+  it('spawns a script-writer with only script_manage and no servers', async () => {
+    const { handler, backgroundAgentManager } = createHandler({
+      builtinProfiles,
+      ...withCaps(['subagent.background', 'script.manage:own']),
+    });
+    const r = await handler.execute({ action: 'spawn', prompt: 'x', profile: 'script-writer' }, ctx);
+    expect(r.status).toBe('success');
+    const input = backgroundAgentManager.spawn.mock.calls[0][0];
+    expect(input.mcpServers).toEqual({});
+    expect(input.allowedMcpTools).toEqual(['script_manage']);
+    expect(input.disableNativeTools).toBe(true);
+    expect(input.threadContext).toBeUndefined();
+  });
+
+  it('returns the cut result when it waited', async () => {
+    const { handler, backgroundAgentManager } = createHandler();
+    backgroundAgentManager.waitForTask.mockResolvedValue(
+      makeTask({ status: 'completed', output: 'a'.repeat(5_000) }),
+    );
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    let r;
+    try {
+      r = await handler.execute({ action: 'spawn', prompt: 'x', wait: true }, waitCtx);
+    } finally {
+      clock.mockRestore();
+    }
+    expect(r.status).toBe('success');
+    const res = r.result as { result: string; cut: boolean; status: string; taskId: string };
+    expect(res.result).toHaveLength(4_000);
+    expect(res.cut).toBe(true);
+    expect(res.status).toBe('completed');
+    expect(backgroundAgentManager.spawn.mock.calls[0][0].waitForSlotMs).toBe(30 * 60_000);
+  });
+
+  it('shows the error, not partial output, for a failed waited task', async () => {
+    const { handler, backgroundAgentManager } = createHandler();
+    backgroundAgentManager.waitForTask.mockResolvedValue(
+      makeTask({ status: 'failed', output: 'partial text', error: 'provider crashed' }),
+    );
+    const r = await handler.execute({ action: 'spawn', prompt: 'x', wait: true }, waitCtx);
+    expect(r.result).toMatchObject({ status: 'failed', result: 'provider crashed' });
+  });
+
+  it('cuts a built-in result at the profile limit', async () => {
+    const { handler, backgroundAgentManager } = createHandler({
+      builtinProfiles,
+      ...withCaps(['subagent.background', 'script.manage:own']),
+    });
+    backgroundAgentManager.waitForTask.mockResolvedValue(
+      makeTask({ status: 'completed', output: 'a'.repeat(5_000) }),
+    );
+    const r = await handler.execute(
+      { action: 'spawn', prompt: 'x', profile: 'script-writer', wait: true },
+      waitCtx,
+    );
+    expect((r.result as { result: string }).result).toHaveLength(2_000);
+  });
+
+  it('returns running when the wait timed out', async () => {
+    const { handler } = createHandler();
+    const r = await handler.execute({ action: 'spawn', prompt: 'x', wait: true }, waitCtx);
+    expect(r.status).toBe('success');
+    expect(r.result).toEqual({ taskId: 'task-1', status: 'running' });
+  });
+
+  it('cancels the waited task when the run stops', async () => {
+    const { handler, backgroundAgentManager } = createHandler();
+    const abort = new AbortController();
+    abort.abort();
+    const r = await handler.execute(
+      { action: 'spawn', prompt: 'x', wait: true },
+      { ...waitCtx, abortSignal: abort.signal },
+    );
+    expect(r.status).toBe('error');
+    expect(r.error).toBe('Run stopped; background task task-1 cancelled');
+    expect(backgroundAgentManager.cancel).toHaveBeenCalledWith('task-1');
+  });
+
+  it('keeps a waited result deliverable when the run ends without a stop', async () => {
+    const { handler, backgroundAgentManager } = createHandler();
+    const detach = new AbortController();
+    backgroundAgentManager.waitForTask.mockImplementation(
+      (_id: string, _ms: number, signal: AbortSignal) =>
+        new Promise((resolve) => {
+          signal.addEventListener('abort', () => resolve(null), { once: true });
+          detach.abort();
+        }),
+    );
+    const r = await handler.execute(
+      { action: 'spawn', prompt: 'x', wait: true },
+      { ...waitCtx, abortSignal: new AbortController().signal, detachSignal: detach.signal },
+    );
+    expect(r.status).toBe('success');
+    expect(r.result).toEqual({ taskId: 'task-1', status: 'running' });
+    expect(backgroundAgentManager.cancel).not.toHaveBeenCalled();
+  });
+
+  it('passes the stop and end signals into the slot wait', async () => {
+    const { handler, backgroundAgentManager } = createHandler();
+    const abort = new AbortController();
+    const detach = new AbortController();
+    await handler.execute(
+      { action: 'spawn', prompt: 'x', wait: true },
+      { ...waitCtx, abortSignal: abort.signal, detachSignal: detach.signal },
+    );
+    const input = backgroundAgentManager.spawn.mock.calls[0][0];
+    expect(input.abortSignal).toBe(abort.signal);
+    expect(input.detachSignal).toBe(detach.signal);
+  });
+
+  it('does not wait when the main agent cannot wait that long', async () => {
+    const { handler, backgroundAgentManager } = createHandler();
+    const r = await handler.execute({ action: 'spawn', prompt: 'x', wait: true }, ctx);
+    expect(r.status).toBe('success');
+    expect(r.result).toEqual({
+      taskId: 'task-1',
+      status: 'running',
+      note: 'wait needs an openai-compatible main agent; the result arrives as a message',
+    });
+    expect(backgroundAgentManager.spawn.mock.calls[0][0].waitForSlotMs).toBeUndefined();
+    expect(backgroundAgentManager.waitForTask).not.toHaveBeenCalled();
+  });
+
+  it('clamps the wait to the run time left minus a 30 s margin', async () => {
+    const { handler, backgroundAgentManager } = createHandler();
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      await handler.execute(
+        { action: 'spawn', prompt: 'x', wait: true },
+        { ...waitCtx, runDeadline: now + 5 * 60_000 },
+      );
+    } finally {
+      clock.mockRestore();
+    }
+    const bound = 5 * 60_000 - 30_000;
+    expect(backgroundAgentManager.spawn.mock.calls[0][0].waitForSlotMs).toBe(bound);
+    expect(backgroundAgentManager.waitForTask.mock.calls[0][1]).toBe(bound);
+  });
+
+  it('does not wait when the run has no time left to wait', async () => {
+    const { handler, backgroundAgentManager } = createHandler();
+    const r = await handler.execute(
+      { action: 'spawn', prompt: 'x', wait: true },
+      { ...waitCtx, runDeadline: Date.now() + 20_000 },
+    );
+    expect(r.status).toBe('success');
+    expect(r.result).toMatchObject({ taskId: 'task-1', status: 'running' });
+    expect(backgroundAgentManager.spawn).toHaveBeenCalledTimes(1);
+    expect(backgroundAgentManager.spawn.mock.calls[0][0].waitForSlotMs).toBeUndefined();
+    expect(backgroundAgentManager.waitForTask).not.toHaveBeenCalled();
+  });
+
+  it('counts the researcher pre-check against the wait bound', async () => {
+    let now = 1_000_000;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const { handler, backgroundAgentManager } = createHandler({
+      builtinProfiles,
+      getScriptService: () => ({
+        listTools: vi.fn().mockImplementation((input: { name: string }) => {
+          now += 9_000;
+          return Promise.resolve(ok([{ name: input.name, toolClass: 'read' }]));
+        }),
+      }),
+    });
+    try {
+      await handler.execute(
+        {
+          action: 'spawn',
+          prompt: 'x',
+          profile: 'researcher',
+          tools: ['perplexity.search'],
+          wait: true,
+          timeoutMinutes: 5,
+        },
+        waitCtx,
+      );
+    } finally {
+      clock.mockRestore();
+    }
+    const bound = 5 * 60_000 - 9_000;
+    expect(backgroundAgentManager.spawn.mock.calls[0][0].waitForSlotMs).toBe(bound);
+    expect(backgroundAgentManager.waitForTask.mock.calls[0][1]).toBe(bound);
+  });
+
+  it('gives a researcher the servers of the caller persona skills', async () => {
+    const { SkillResolver } = await import('../../../src/skills/skill-resolver.js');
+    const { handler, backgroundAgentManager } = createHandler({
+      builtinProfiles,
+      skillResolver: new SkillResolver(makeLogger()),
+      getScriptService: () => scriptService('read'),
+    });
+    const r = await handler.execute(
+      { action: 'spawn', prompt: 'x', profile: 'researcher', tools: ['perplexity.search'] },
+      ctx,
+    );
+    expect(r.status).toBe('success');
+    const input = backgroundAgentManager.spawn.mock.calls[0][0];
+    expect(input.mcpServers).toEqual({
+      perplexity: {
+        transport: 'stdio',
+        command: 'npx',
+        args: ['perplexity-mcp'],
+        env: { API_KEY: 'secret' },
+        allowedTools: ['search'],
+      },
+    });
+    expect(input.hasSkills).toBe(false);
+    expect(input.personaPrompt).not.toContain('search-skill');
+  });
+
+  it('refuses a researcher when the caller skills give no MCP servers', async () => {
+    const { handler, backgroundAgentManager } = createHandler({
+      builtinProfiles,
+      loadedSkills: [{ manifest: { name: 'search-skill' }, resolvedMcpServers: [] }],
+      getScriptService: () => scriptService('read'),
+    });
+    const r = await handler.execute(
+      { action: 'spawn', prompt: 'x', profile: 'researcher', tools: ['perplexity.search'] },
+      ctx,
+    );
+    expect(r.status).toBe('error');
+    expect(r.error).toBe(
+      "researcher needs MCP servers from the caller persona's skills; none are available",
+    );
+    expect(backgroundAgentManager.spawn).not.toHaveBeenCalled();
+  });
+
+  it('lists built-in profiles first', async () => {
+    const { handler } = createHandler({ builtinProfiles });
+    const r = await handler.execute({ action: 'profiles' }, ctx);
+    const profiles = (r.result as { profiles: any[] }).profiles;
+    expect(profiles[0]).toEqual({ name: 'researcher', description: 'Reads', builtIn: true });
+    expect(profiles[1].name).toBe('script-writer');
+    expect(profiles[2].name).toBe('TestBot');
   });
 });
