@@ -416,7 +416,7 @@ backgroundAgent: {}
       expect(result.value.backgroundAgent.enabled).toBe(true);
       expect(result.value.backgroundAgent.maxConcurrent).toBe(3);
       expect(result.value.backgroundAgent.defaultTimeoutMinutes).toBe(30);
-      expect(result.value.backgroundAgent.defaultProvider).toBe('claude-code');
+      expect(result.value.backgroundAgent.defaultProvider).toBe('openai-compatible');
       expect(result.value.backgroundAgent.providers['claude-code']).toMatchObject({
         enabled: true,
         command: 'claude',
