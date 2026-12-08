@@ -216,11 +216,13 @@ describe('checkScriptDockerRootless', () => {
     const logger = pino({ level: 'silent' });
     const warn = vi.spyOn(logger, 'warn');
     const infoLog = vi.spyOn(logger, 'info');
-    await checkScriptDockerRootless(
-      { dockerSocket: '/s' },
-      logger,
-      info({ SecurityOptions: ['name=seccomp,profile=builtin', 'name=rootless'] }),
-    );
+    await expect(
+      checkScriptDockerRootless(
+        { dockerSocket: '/s' },
+        logger,
+        info({ SecurityOptions: ['name=seccomp,profile=builtin', 'name=rootless'] }),
+      ),
+    ).resolves.toBe('rootless');
     expect(warn).not.toHaveBeenCalled();
     expect(infoLog).toHaveBeenCalledTimes(1);
   });
@@ -228,11 +230,13 @@ describe('checkScriptDockerRootless', () => {
   it('warns when the daemon is not rootless', async () => {
     const logger = pino({ level: 'silent' });
     const warn = vi.spyOn(logger, 'warn');
-    await checkScriptDockerRootless(
-      { dockerSocket: '/s' },
-      logger,
-      info({ SecurityOptions: ['name=seccomp,profile=builtin'] }),
-    );
+    await expect(
+      checkScriptDockerRootless(
+        { dockerSocket: '/s' },
+        logger,
+        info({ SecurityOptions: ['name=seccomp,profile=builtin'] }),
+      ),
+    ).resolves.toBe('rootful');
     expect(warn).toHaveBeenCalledWith(
       'scripts: the Docker daemon is not rootless. Access to its socket is root on the host. Prefer rootless Docker or a dedicated VM',
     );
@@ -242,17 +246,20 @@ describe('checkScriptDockerRootless', () => {
     const logger = pino({ level: 'silent' });
     const warn = vi.spyOn(logger, 'warn');
     const bad = 'scripts: could not check whether Docker is rootless';
-    await checkScriptDockerRootless({ dockerSocket: '/s' }, logger, info({}, 500));
-    await checkScriptDockerRootless({ dockerSocket: '/s' }, logger, info({ SecurityOptions: 5 }));
-    await checkScriptDockerRootless({ dockerSocket: '/s' }, logger, {
-      request: () => Promise.reject(new Error('x')),
-    } as never);
-    await checkScriptDockerRootless(
-      { dockerSocket: '/s' },
-      logger,
-      { request: () => new Promise(() => {}) } as never,
-      20,
-    );
+    const results = [
+      await checkScriptDockerRootless({ dockerSocket: '/s' }, logger, info({}, 500)),
+      await checkScriptDockerRootless({ dockerSocket: '/s' }, logger, info({ SecurityOptions: 5 })),
+      await checkScriptDockerRootless({ dockerSocket: '/s' }, logger, {
+        request: () => Promise.reject(new Error('x')),
+      } as never),
+      await checkScriptDockerRootless(
+        { dockerSocket: '/s' },
+        logger,
+        { request: () => new Promise(() => {}) } as never,
+        20,
+      ),
+    ];
+    expect(results).toEqual(['unknown', 'unknown', 'unknown', 'unknown']);
     expect(warn).toHaveBeenCalledTimes(4);
     for (const call of warn.mock.calls) expect(call[call.length - 1]).toBe(bad);
   });

@@ -751,7 +751,10 @@ export class TalondDaemon {
 
     // The scripts section is fixed, but personas just changed: repeat the
     // host-safety warning for the new persona set.
-    const nativeToolsWarning = nativeToolsWithScriptsWarning(newConfig);
+    const nativeToolsWarning = nativeToolsWithScriptsWarning(
+      newConfig,
+      this.ctx.scriptDockerMode ?? 'unknown',
+    );
     if (nativeToolsWarning) {
       this.logger.warn(
         { personas: nativeToolsWarning.personas, dockerSocket: nativeToolsWarning.dockerSocket },

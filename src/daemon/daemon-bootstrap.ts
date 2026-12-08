@@ -150,7 +150,7 @@ import {
   reapScriptContainers,
   checkScriptDockerRootless,
 } from '../scripts/daemon-wiring.js';
-import { nativeToolsWithScriptsWarning } from '../scripts/host-safety.js';
+import { nativeToolsWithScriptsWarning, type ScriptDockerMode } from '../scripts/host-safety.js';
 import type { ScriptService } from '../scripts/service.js';
 import { DaemonImageContextSource, ImageLookupAccessAdapter } from './image-context-source.js';
 
@@ -1448,6 +1448,7 @@ export async function bootstrap(
   // here one time. With the section off nothing below runs and the pipeline
   // and the scheduler behave exactly as before.
   let scriptService: ScriptService | null = null;
+  let scriptDockerMode: ScriptDockerMode = 'unknown';
   if (config.scripts?.enabled === true) {
     const scriptRuntime = buildScriptRuntime({
       config: config.scripts,
@@ -1477,8 +1478,8 @@ export async function bootstrap(
     scriptService = scriptRuntime.value;
     hostToolsBridge.setScriptService(scriptService);
     await reapScriptContainers(config.scripts, logger);
-    await checkScriptDockerRootless(config.scripts, logger);
-    const nativeToolsWarning = nativeToolsWithScriptsWarning(config);
+    scriptDockerMode = await checkScriptDockerRootless(config.scripts, logger);
+    const nativeToolsWarning = nativeToolsWithScriptsWarning(config, scriptDockerMode);
     if (nativeToolsWarning) {
       logger.warn(
         { personas: nativeToolsWarning.personas, dockerSocket: nativeToolsWarning.dockerSocket },
@@ -1497,6 +1498,7 @@ export async function bootstrap(
     logger.info('bootstrap: script runtime ready');
   }
   (partialCtx as { scriptService?: ScriptService | null }).scriptService = scriptService;
+  (partialCtx as { scriptDockerMode?: ScriptDockerMode }).scriptDockerMode = scriptDockerMode;
 
   const ctx = partialCtx as DaemonContext;
   liveConfig = (): TalondConfig => ctx.config;
