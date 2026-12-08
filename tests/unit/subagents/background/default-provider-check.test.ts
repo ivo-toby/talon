@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { TalondConfigSchema } from '../../../../src/core/config/config-schema.js';
 import { warnIfDefaultBackgroundProviderDisabled } from '../../../../src/subagents/background/default-provider-check.js';
 
 function registry(names: string[]) {
@@ -52,6 +53,19 @@ describe('warnIfDefaultBackgroundProviderDisabled', () => {
         logger,
       ),
     ).toBe(false);
+    expect(logger.warn).not.toHaveBeenCalled();
+  });
+
+  it('stays quiet for an empty config, which resolves to claude-code', () => {
+    const logger = { warn: vi.fn() };
+    const { backgroundAgent } = TalondConfigSchema.parse({});
+    expect(backgroundAgent.defaultProvider).toBe('claude-code');
+    const enabled = Object.keys(backgroundAgent.providers).filter(
+      (name) => backgroundAgent.providers[name]?.enabled,
+    );
+    expect(warnIfDefaultBackgroundProviderDisabled(backgroundAgent, registry(enabled), logger)).toBe(
+      false,
+    );
     expect(logger.warn).not.toHaveBeenCalled();
   });
 });

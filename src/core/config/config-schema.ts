@@ -428,16 +428,27 @@ export const AgentRunnerConfigSchema = z.object({
 // Background agent
 // ---------------------------------------------------------------------------
 
-export const BackgroundAgentConfigSchema = z.object({
-  enabled: z.boolean().default(true),
-  maxConcurrent: z.number().int().min(1).max(10).default(3),
-  defaultTimeoutMinutes: z.number().int().min(15).max(480).default(30),
-  defaultProvider: z.string().default('openai-compatible'),
-  providers: z
-    .record(z.string(), ProviderConfigSchema)
-    .default(() => ({ 'claude-code': defaultClaudeProviderConfig() })),
-  claudePath: z.string().optional(),
-});
+export const BackgroundAgentConfigSchema = z
+  .object({
+    enabled: z.boolean().default(true),
+    maxConcurrent: z.number().int().min(1).max(10).default(3),
+    defaultTimeoutMinutes: z.number().int().min(15).max(480).default(30),
+    /**
+     * Not set: `openai-compatible` when a background provider of that name is
+     * enabled, else `claude-code`. An explicit value is kept as it is.
+     */
+    defaultProvider: z.string().optional(),
+    providers: z
+      .record(z.string(), ProviderConfigSchema)
+      .default(() => ({ 'claude-code': defaultClaudeProviderConfig() })),
+    claudePath: z.string().optional(),
+  })
+  .transform((value) => ({
+    ...value,
+    defaultProvider:
+      value.defaultProvider ??
+      (value.providers['openai-compatible']?.enabled ? 'openai-compatible' : 'claude-code'),
+  }));
 
 export const SpritesConfigSchema = z
   .object({
@@ -972,10 +983,16 @@ export const TalondConfigSchema = z
           const implicit =
             persona.provider && enabledBackgroundProviders.has(persona.provider)
               ? { name: persona.provider, via: 'its own provider' }
-              : {
-                  name: value.backgroundAgent.defaultProvider,
-                  via: 'backgroundAgent.defaultProvider',
-                };
+              : enabledBackgroundProviders.has(value.backgroundAgent.defaultProvider)
+                ? {
+                    name: value.backgroundAgent.defaultProvider,
+                    via: 'backgroundAgent.defaultProvider',
+                  }
+                : {
+                    // A default that is not enabled: the registry uses the first enabled provider.
+                    name: [...enabledBackgroundProviders][0] ?? value.backgroundAgent.defaultProvider,
+                    via: 'the first enabled background provider',
+                  };
           if (isCodex(implicit.name, value.backgroundAgent.providers[implicit.name]?.type)) {
             ctx.addIssue({
               code: z.ZodIssueCode.custom,

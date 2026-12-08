@@ -557,7 +557,7 @@ backgroundAgent:
   enabled: true
   maxConcurrent: 3
   defaultTimeoutMinutes: 30
-  defaultProvider: openai-compatible # the default; built-in profiles need it
+  # defaultProvider is not set: with openai-compatible enabled below, it is the default
   providers:
     openai-compatible:
       enabled: true
@@ -579,7 +579,7 @@ backgroundAgent:
 | `enabled`               | Globally enable or disable background workers                                       |
 | `maxConcurrent`         | Maximum number of background provider workers allowed at once                       |
 | `defaultTimeoutMinutes` | Default wall-clock timeout when a tool call does not provide one                    |
-| `defaultProvider`       | Provider used for tasks that do not name one. Default: `openai-compatible`          |
+| `defaultProvider`       | Provider used for tasks that do not name one. Not set: `openai-compatible` if it is enabled under `providers`, else `claude-code`. An explicit value is kept |
 | `providers`             | Per-provider config; mirrors `agentRunner.providers`             |
 
 ##### Per-persona override
@@ -617,7 +617,7 @@ backgroundAgent:
   enabled: true
   maxConcurrent: 2
   defaultTimeoutMinutes: 30
-  defaultProvider: openai-compatible # the default
+  # no defaultProvider: openai-compatible is enabled here, so it is the default
   providers:
     openai-compatible:
       enabled: true
@@ -664,9 +664,9 @@ A wait has these limits:
 
 Built-in profiles run only on a background provider that enforces MCP `allowedTools`. Today only `openai-compatible` does. Other providers need a filtering MCP proxy first, which [issue #363](https://github.com/ivo-toby/talon/issues/363) tracks.
 
-> **Upgrading:** `backgroundAgent.defaultProvider` used to default to `claude-code`. It now defaults to `openai-compatible`. An existing install that relies on the old default must set `backgroundAgent.defaultProvider: claude-code`, or enable `openai-compatible` under `backgroundAgent.providers`. The daemon logs a warning at startup when the default provider is not enabled there. Spawns then use the first enabled provider, and the warning names it. Built-in profiles fail unless that provider enforces `allowedTools`.
+> **Default provider:** when `backgroundAgent.defaultProvider` is not set, it is `openai-compatible` if that provider is enabled under `backgroundAgent.providers`, else `claude-code`. A config that sets nothing keeps running its background agents on `claude-code`. An explicit value is kept as it is. The daemon logs a warning at startup only for an explicit default that is not enabled there. Spawns then use the first enabled provider, and the warning names it. Built-in profiles fail unless that provider enforces `allowedTools`.
 
-A persona with the name `researcher` or `script-writer` wins over the built-in profile of that name: `profile: "researcher"` then spawns the persona. Talon logs a warning at start and on reload, and the built-in profile is not available until you rename the persona. `backgroundAgent.defaultProvider` defaults to `openai-compatible`. That provider must still be enabled under `backgroundAgent.providers`, with `options.baseUrl` and `options.defaultModel` set. A persona whose own `provider` is enabled under `backgroundAgent.providers` runs its background agents on that provider instead. For such a persona, set `backgroundProvider: openai-compatible` to run built-in profiles.
+A persona with the name `researcher` or `script-writer` wins over the built-in profile of that name: `profile: "researcher"` then spawns the persona. Talon logs a warning at start and on reload, and the built-in profile is not available until you rename the persona. To run built-in profiles, enable `openai-compatible` under `backgroundAgent.providers`, with `options.baseUrl` and `options.defaultModel` set. It then becomes the default when you do not set `defaultProvider`. A persona whose own `provider` is enabled under `backgroundAgent.providers` runs its background agents on that provider instead. For such a persona, set `backgroundProvider: openai-compatible` to run built-in profiles.
 
 Parallel tool calls: When the main agent runs on `openai-compatible`, Mastra runs up to 10 tool calls from one step at the same time. This is the Mastra default tool call concurrency of 10. Talon does not set a lower limit. At most `backgroundAgent.maxConcurrent` (default 3) background tasks run at once. A spawn with `wait: true` waits for a free slot within the same wait bound, then fails. A run that stops or ends during that slot wait starts nothing. If any tool in the active set needs approval or can suspend, all tool calls run one at a time. This comes from reading the code and is not verified in a live run.
 

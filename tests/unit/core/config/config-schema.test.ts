@@ -573,8 +573,39 @@ describe('VoiceConfigSchema', () => {
 // ---------------------------------------------------------------------------
 
 describe('BackgroundAgentConfigSchema', () => {
-  it('defaults the background provider to openai-compatible', () => {
-    expect(BackgroundAgentConfigSchema.parse({}).defaultProvider).toBe('openai-compatible');
+  it('defaults the background provider to claude-code when openai-compatible is not enabled', () => {
+    expect(BackgroundAgentConfigSchema.parse({}).defaultProvider).toBe('claude-code');
+    expect(
+      BackgroundAgentConfigSchema.parse({
+        providers: {
+          'claude-code': { enabled: true, command: 'claude' },
+          'openai-compatible': { enabled: false, command: '' },
+        },
+      }).defaultProvider,
+    ).toBe('claude-code');
+  });
+
+  it('defaults the background provider to openai-compatible when it is enabled', () => {
+    expect(
+      BackgroundAgentConfigSchema.parse({
+        providers: {
+          'claude-code': { enabled: true, command: 'claude' },
+          'openai-compatible': { enabled: true, command: '' },
+        },
+      }).defaultProvider,
+    ).toBe('openai-compatible');
+  });
+
+  it('keeps an explicit background default provider', () => {
+    expect(
+      BackgroundAgentConfigSchema.parse({
+        defaultProvider: 'claude-code',
+        providers: {
+          'claude-code': { enabled: true, command: 'claude' },
+          'openai-compatible': { enabled: true, command: '' },
+        },
+      }).defaultProvider,
+    ).toBe('claude-code');
   });
 
   it('parses an empty object with defaults', () => {
@@ -585,7 +616,7 @@ describe('BackgroundAgentConfigSchema', () => {
         enabled: true,
         maxConcurrent: 3,
         defaultTimeoutMinutes: 30,
-        defaultProvider: 'openai-compatible',
+        defaultProvider: 'claude-code',
         providers: {
           'claude-code': {
             enabled: true,
@@ -1201,7 +1232,7 @@ describe('TalondConfigSchema', () => {
         enabled: true,
         maxConcurrent: 3,
         defaultTimeoutMinutes: 30,
-        defaultProvider: 'openai-compatible',
+        defaultProvider: 'claude-code',
         providers: {
           'claude-code': {
             enabled: true,

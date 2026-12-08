@@ -143,7 +143,8 @@ backgroundAgent:
   enabled: true
   maxConcurrent: 2
   defaultTimeoutMinutes: 30
-  defaultProvider: openai-compatible
+  # No defaultProvider: openai-compatible is enabled below, so it is the default.
+  # Not set means openai-compatible if enabled, else claude-code.
   providers:
     openai-compatible:
       enabled: true
