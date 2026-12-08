@@ -2,6 +2,16 @@
 
 Talon runs on a dedicated VM or server, receives messages from your chat channels, processes them through an AI provider (Claude Code, Codex CLI, Gemini CLI, or an OpenAI-compatible endpoint), and sends responses back. This guide gets you from zero to a working deployment.
 
+## Set up with a coding agent
+
+You can let a coding agent do these steps with you. Clone the repository, or extract the starter bundle, and open a coding agent in that folder. Use Claude Code, Codex or another agent that reads `.agents/skills/`. Ask it to set up Talon.
+
+- `talon-setup` is for an install from source. It checks the environment, helps you pick a provider and channels, writes the config with `talonctl` commands, and checks the result with `talonctl doctor` and `talonctl test-provider`.
+- `talon-setup-docker` is for the starter bundle. It asks about the provider and the channel one question at a time, helps you fill in `.env` and `config/talond.yaml`, starts the daemon, and checks it with `talonctl doctor`.
+- The `add-<channel>` skills add one channel later.
+
+The skills never ask for a secret. The manual steps below work without an agent.
+
 ## What you need
 
 A Linux server with at least 2 cores, 4GB RAM, and a stable internet connection. A small VPS or home server works. Talon uses SQLite, not Postgres, so storage requirements are minimal.

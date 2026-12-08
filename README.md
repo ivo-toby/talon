@@ -42,6 +42,18 @@ Talon is self-hosted software, not a hosted AI service. Talon keeps its data in 
 
 ---
 
+## Set up with a coding agent
+
+A coding agent can set up Talon with you. Clone the repository, or extract the starter bundle, and open a coding agent in that folder. Use Claude Code, Codex or another agent that reads `.agents/skills/`. Ask it to set up Talon.
+
+- `talon-setup` is for an install from source. It checks the environment, helps you pick a provider and channels, writes the config with `talonctl` commands, and checks the result with `talonctl doctor` and `talonctl test-provider`.
+- `talon-setup-docker` is for the starter bundle. It asks about the provider and the channel one question at a time, helps you fill in `.env` and `config/talond.yaml`, starts the daemon, and checks it with `talonctl doctor`.
+- The `add-<channel>` skills (for example `add-telegram` and `add-slack`) add one channel later.
+
+The skills never ask for a secret. Real tokens go in `.env`. If you prefer to do it by hand, use the quick starts below.
+
+---
+
 ## Quick start (Docker)
 
 This is the fastest way to run Talon. You do not clone, build or install a toolchain. Download
@@ -68,9 +80,7 @@ The daemon image is at `ghcr.io/ivo-toby/talond`, for linux/amd64 and linux/arm6
 with a `:latest` tag and a tag for each release. The compose file pulls the image.
 You build nothing.
 
-**Guided setup with Claude Code.** The bundle has a setup skill. Run
-`claude` in the extracted folder and type `/talon-setup-docker`. The skill
-helps you select a provider, set up a channel and start Talon for the first time.
+**Guided setup.** The bundle has a setup skill. See [Set up with a coding agent](#set-up-with-a-coding-agent).
 
 **Scripts are not supported in the Docker deployment.** Talon starts a script container through the Docker socket. Do not mount that socket into the talond container. To use scripts, run Talon from source. See [Host safety](docs/manual/scripts.md#host-safety).
 
