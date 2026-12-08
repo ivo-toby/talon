@@ -1,6 +1,9 @@
 /** Default maximum time a host-tool roundtrip may take over the MCP bridge. */
 export const HOST_TOOLS_REQUEST_TIMEOUT_MS = 5 * 60 * 1000;
 
+/** Budget of a script tool roundtrip: a live script run can take up to ten minutes. */
+export const SCRIPT_TOOL_REQUEST_TIMEOUT_MS = 11 * 60 * 1000;
+
 /** Extra transport headroom so a tool can return a structured timeout first. */
 export const HOST_TOOLS_TIMEOUT_GRACE_MS = 5_000;
 
@@ -36,6 +39,12 @@ export function resolvePersonaTaskWaitMs(requestedMs?: unknown, fallbackMs?: num
   return Math.min(requestedMs, PERSONA_TASK_WAIT_MAX_MS);
 }
 
+/** Bound of a `background_agent` spawn with `wait: true`: the task timeout, at most 30 minutes. */
+export function resolveBackgroundWaitMs(timeoutMinutes?: number): number {
+  const minutes = timeoutMinutes !== undefined && timeoutMinutes > 0 ? timeoutMinutes : 30;
+  return Math.min(minutes * 60_000, PERSONA_TASK_WAIT_MAX_MS);
+}
+
 export function getHostToolRequestTimeoutMs(
   normalizedToolName: string,
   args: Record<string, unknown>,
@@ -46,6 +55,18 @@ export function getHostToolRequestTimeoutMs(
 
   if (normalizedToolName === 'persona.task_status') {
     return resolvePersonaTaskWaitMs(args.wait_ms, 0) + HOST_TOOLS_TIMEOUT_GRACE_MS;
+  }
+
+  if (normalizedToolName === 'subagent.background' && args.wait === true) {
+    return (
+      resolveBackgroundWaitMs(
+        typeof args.timeoutMinutes === 'number' ? args.timeoutMinutes : undefined,
+      ) + HOST_TOOLS_TIMEOUT_GRACE_MS
+    );
+  }
+
+  if (normalizedToolName === 'script.manage' || normalizedToolName === 'script.run') {
+    return SCRIPT_TOOL_REQUEST_TIMEOUT_MS;
   }
 
   return HOST_TOOLS_REQUEST_TIMEOUT_MS;

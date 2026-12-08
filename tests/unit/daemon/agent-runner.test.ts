@@ -7,6 +7,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ok, err } from 'neverthrow';
+import { HOST_TOOLS_MCP_CLIENT_TIMEOUT_MS } from '../../../src/tools/tool-timeouts.js';
 
 // ---------------------------------------------------------------------------
 // Module-level mocks
@@ -1127,12 +1128,12 @@ describe('AgentRunner', () => {
       );
     });
 
-    it('uses the selected provider recentMessageCount when assembling fresh-session context', async () => {
+    it('replays everything since the last rotation when rotation is enabled', async () => {
       await runner.run(makeQueueItem());
 
       expect(ctx.contextAssembler.assemble).toHaveBeenCalledWith(
         'thread-001',
-        10,
+        200,
         expect.any(Object),
       );
     });
@@ -3114,12 +3115,13 @@ describe('AgentRunner', () => {
       expect(result.isOk()).toBe(true);
       const call = mockQuery.mock.calls[0]![0] as { prompt: string; options: { resume?: string } };
       expect(call.options.resume).toBe('live-session');
-      expect(call.prompt).toBe(
+      // The time context follows the message at the end of the live prompt.
+      expect(call.prompt.startsWith(
         '[You sent this message to this chat at 2026-11-28 08:00, from a scheduled task (id 4521)]\n' +
           'What is on your plate today?\n\n' +
           '[New message in this chat]\n' +
-          'Mostly meetings',
-      );
+          'Mostly meetings\n\nCurrent time:',
+      )).toBe(true);
       expect(ctx.repos.run.findCompletedRunWatermark).toHaveBeenCalledWith(
         'thread-001',
         5_000,
@@ -3143,7 +3145,7 @@ describe('AgentRunner', () => {
 
       const call = mockQuery.mock.calls[0]![0] as { prompt: string; options: { resume?: string } };
       expect(call.options.resume).toBeUndefined();
-      expect(call.prompt).toBe('Mostly meetings');
+      expect(call.prompt.split('\n\nCurrent time:')[0]).toBe('Mostly meetings');
       expect(ctx.repos.message.findCrossThreadOutbound).not.toHaveBeenCalled();
     });
 
@@ -3163,7 +3165,7 @@ describe('AgentRunner', () => {
       const second = mockQuery.mock.calls[1]![0] as { prompt: string; options: { resume?: string } };
       expect(first.prompt).toContain('What is on your plate today?');
       expect(second.options.resume).toBeUndefined();
-      expect(second.prompt).toBe('Mostly meetings');
+      expect(second.prompt.split('\n\nCurrent time:')[0]).toBe('Mostly meetings');
     });
 
     it('keeps schedule runs isolated: no resume, no notices', async () => {
@@ -3195,7 +3197,7 @@ describe('AgentRunner', () => {
       expect(result.isOk()).toBe(true);
       const call = mockQuery.mock.calls[0]![0] as { prompt: string; options: { resume?: string } };
       expect(call.options.resume).toBe('live-session');
-      expect(call.prompt).toBe('Mostly meetings');
+      expect(call.prompt.split('\n\nCurrent time:')[0]).toBe('Mostly meetings');
       expect(ctx.logger.warn).toHaveBeenCalledWith(
         expect.objectContaining({ threadId: 'thread-001' }),
         'agent-runner: failed to load cross-thread outbound notices',
@@ -3293,6 +3295,18 @@ describe('AgentRunner', () => {
       );
     });
 
+    it('tells the roller the context window of a stateless provider, and not of a resumable one', async () => {
+      useOpenAiCompatible({ resumable: false, summarizer: 'session-observer' });
+      await runner.run(makeQueueItem());
+      expect(vi.mocked(ctx.contextRoller!.checkAndRotateOM).mock.calls[0]![11]).toEqual({
+        statelessContextWindowTokens: 250_000,
+      });
+
+      useOpenAiCompatible({ resumable: true, summarizer: 'session-observer' });
+      await runner.run(makeQueueItem());
+      expect(vi.mocked(ctx.contextRoller!.checkAndRotateOM).mock.calls[0]![11]).toEqual({});
+    });
+
     it('runs the summarizers under their provider fallback names when those are bound', async () => {
       useOpenAiCompatible({ resumable: false, summarizer: 'session-observer' });
       (ctx.contextRoller as any).summarizerNameFor = (name: string, provider: string) =>
@@ -3364,7 +3378,8 @@ describe('AgentRunner', () => {
 
       await runner.run(makeQueueItem());
 
-      expect(ctx.contextAssembler.assemble).toHaveBeenCalledWith('thread-001', 10, expect.anything());
+      // No 2 × window: rotation, not the recent window, bounds its history.
+      expect(ctx.contextAssembler.assemble).toHaveBeenCalledWith('thread-001', 200, expect.anything());
       expect(ctx.contextRoller!.observeRecentWindowOverflow).not.toHaveBeenCalled();
     });
 
@@ -4803,6 +4818,58 @@ describe('AgentRunner', () => {
       expect(queryCall.timeoutMs).toBe(45 * 60 * 1000);
     });
 
+    function registryWith(providerExtra: Record<string, unknown>) {
+      return {
+        getDefault: vi.fn().mockReturnValue({
+          provider: {
+            name: 'timeout-sdk',
+            ...providerExtra,
+            createExecutionStrategy: () => ({
+              type: 'sdk' as const,
+              supportsSessionResumption: true as const,
+              run: vi.fn(() => makeProviderStream()),
+            }),
+            prepareBackgroundInvocation: vi.fn(),
+            parseBackgroundResult: vi.fn(),
+            estimateContextUsage: vi.fn().mockReturnValue({
+              inputTokens: 0,
+              metrics: { input_tokens: 0 },
+            }),
+          },
+          config: makeAgentRunnerProviderConfig({
+            command: 'timeout-sdk',
+            contextWindowTokens: 1000,
+            contextManagement: makeContextManagement({ triggerMetric: 'input_tokens' }),
+          }),
+        }),
+      } as any;
+    }
+
+    it('registers the run deadline from the query timeout with the bridge', async () => {
+      ctx.config.agentRunner.defaultProvider = 'timeout-sdk';
+      ctx.providerRegistry = registryWith({});
+      const before = Date.now();
+      await runner.run(makeQueueItem());
+      const after = Date.now();
+      const auth = ctx.hostToolsBridge.registerRunAuthentication.mock.calls[0]?.[0] as {
+        runDeadline?: number;
+        toolWaitSupported?: boolean;
+      };
+      expect(auth.runDeadline).toBeGreaterThanOrEqual(before + 10 * 60 * 1000);
+      expect(auth.runDeadline).toBeLessThanOrEqual(after + 10 * 60 * 1000);
+      expect(auth.toolWaitSupported).toBeUndefined();
+    });
+
+    it('marks tool waits as supported when the provider honours the MCP server timeout', async () => {
+      ctx.config.agentRunner.defaultProvider = 'timeout-sdk';
+      ctx.providerRegistry = registryWith({ honorsMcpServerTimeout: true });
+      await runner.run(makeQueueItem());
+      const auth = ctx.hostToolsBridge.registerRunAuthentication.mock.calls[0]?.[0] as {
+        toolWaitSupported?: boolean;
+      };
+      expect(auth.toolWaitSupported).toBe(true);
+    });
+
     it('calls return() on the active iterator when timeout fires on a slow-resolving stream', async () => {
       // Use a very short timeout so the test is fast.
       const shortRunner = new AgentRunner(ctx, { queryTimeoutMs: 50 });
@@ -5008,6 +5075,41 @@ describe('AgentRunner', () => {
       expect(systemPrompt).toContain('Available channels');
     });
 
+    describe('pinned scripts', () => {
+      function setupScripts(allow: string[]): ReturnType<typeof vi.fn> {
+        (runner as any).ctx.toolInstructions = new Map([['script.run', '## Script Run\n\nRun scripts.']]);
+        const pinnedPromptBlock = vi.fn(() => '### Pinned scripts\n- `agenda` (no input): Agenda.');
+        (runner as any).ctx.scriptService = { pinnedPromptBlock };
+        const loader = (runner as any).ctx.personaLoader;
+        loader.getByName.mockImplementation(() =>
+          ok({
+            config: { name: 'main', model: 'claude-sonnet-4-20250514', skills: [], capabilities: { allow: [] } },
+            systemPromptContent: 'You are a test bot.',
+            resolvedCapabilities: { allow, requireApproval: [] },
+          }),
+        );
+        return pinnedPromptBlock;
+      }
+
+      it('appends the pinned scripts to the script_run instructions', async () => {
+        const block = setupScripts(['script.run:*']);
+        await runner.run(makeQueueItem());
+        const queryCall = mockQuery.mock.calls[0]![0] as { options: { systemPrompt: string } };
+        expect(block).toHaveBeenCalled();
+        expect(queryCall.options.systemPrompt).toContain(
+          '## Script Run\n\nRun scripts.\n\n### Pinned scripts\n- `agenda` (no input): Agenda.',
+        );
+      });
+
+      it('adds no block when the persona cannot run scripts', async () => {
+        const block = setupScripts([]);
+        await runner.run(makeQueueItem());
+        const queryCall = mockQuery.mock.calls[0]![0] as { options: { systemPrompt: string } };
+        expect(block).not.toHaveBeenCalled();
+        expect(queryCall.options.systemPrompt).not.toContain('Pinned scripts');
+      });
+    });
+
     describe('persona roster', () => {
       function setupRoster(allow: string[]): void {
         (runner as any).ctx.toolInstructions = new Map([
@@ -5063,6 +5165,53 @@ describe('AgentRunner', () => {
         expect(queryCall.options.systemPrompt).not.toContain('Available personas:');
         expect(queryCall.options.systemPrompt).not.toContain('Persona Delegation');
       });
+    });
+
+    it('keeps the system prompt identical between turns and grows only the end of the prompt', async () => {
+      const turn1History = '## Prior-conversation state (read-only)\n\n### Recent Messages\n\n[previous turn, user]: q0\n[previous turn, agent]: a0';
+      const turn2History = `${turn1History}\n[previous turn, user]: q1\n[previous turn, agent]: a1`;
+      const assemble = vi.mocked(ctx.contextAssembler.assemble);
+      const assembled = (text: string) => ({
+        text,
+        summaryFound: false,
+        recentMessageCount: 2,
+        charCount: text.length,
+      });
+
+      assemble.mockReturnValueOnce(assembled(turn1History));
+      await runner.run(makeQueueItem());
+      assemble.mockReturnValueOnce(assembled(turn2History));
+      await runner.run(makeQueueItem());
+
+      const [first, second] = mockQuery.mock.calls.map(
+        (call) => call[0] as { prompt: string; options: { systemPrompt: string } },
+      );
+
+      // Nothing that changes per turn lives in the system prompt.
+      expect(second!.options.systemPrompt).toBe(first!.options.systemPrompt);
+      expect(first!.options.systemPrompt).not.toContain('[previous turn');
+      expect(first!.options.systemPrompt).not.toContain('Current time:');
+
+      // The history block opens the live prompt, and turn N+1 extends turn N
+      // as a pure append: the whole of turn N's history is a prefix of turn N+1's.
+      expect(first!.prompt.startsWith(turn1History)).toBe(true);
+      expect(second!.prompt.startsWith(turn1History)).toBe(true);
+      expect(second!.prompt.startsWith(turn2History)).toBe(true);
+
+      // The new user message and the time context come last.
+      expect(second!.prompt).toMatch(/## New user message\n\nHello agent\n\nCurrent time: between /);
+    });
+
+    it('keeps the time context out of the system prompt so the prefix cache stays valid', async () => {
+      await runner.run(makeQueueItem());
+
+      const queryCall = mockQuery.mock.calls[0]![0] as {
+        prompt: string;
+        options: { systemPrompt: string };
+      };
+
+      expect(queryCall.options.systemPrompt).not.toContain('Current time:');
+      expect(queryCall.prompt).toContain('Current time: between');
     });
 
     it('includes personalityContent between system prompt and channel context', async () => {
@@ -5420,6 +5569,9 @@ describe('AgentRunner', () => {
       const queryInput = cliRun.mock.calls[0]?.[0] as {
         mcpServers: Record<string, any>;
       };
+
+      // Long host tool calls (wait: true) must outlive the 60 s MCP client default.
+      expect(queryInput.mcpServers.__talond_host_tools?.timeoutMs).toBe(HOST_TOOLS_MCP_CLIENT_TIMEOUT_MS);
 
       expect(queryInput.mcpServers.__talond_skill_loader).toEqual({
         transport: 'stdio',
@@ -6527,7 +6679,7 @@ describe('AgentRunner image-aware context (ADR-0002)', () => {
     expect(imageSource.listThreadFindings).not.toHaveBeenCalled();
     expect(ctx.contextAssembler.assemble).not.toHaveBeenCalled();
     const { prompt } = mockQuery.mock.calls[0]![0] as { prompt: string };
-    expect(prompt).toBe('Hello agent');
+    expect(prompt).toMatch(/^Hello agent\n\nCurrent time: between \d{2}:\d{2} and /);
   });
 
   it('injects live descriptors but no inventory on a resumed first-image turn', async () => {
@@ -6590,7 +6742,7 @@ describe('AgentRunner image-aware context (ADR-0002)', () => {
     expect(imageSource.listThreadFindings).not.toHaveBeenCalled();
     expect(ctx.contextAssembler.assemble).not.toHaveBeenCalled();
     const { prompt } = mockQuery.mock.calls[0]![0] as { prompt: string };
-    expect(prompt).toBe('Hello agent');
+    expect(prompt).toMatch(/^Hello agent\n\nCurrent time: between \d{2}:\d{2} and /);
   });
 
   it('replays inventory and Findings on a fresh session for a message without a messageId', async () => {
@@ -6622,7 +6774,7 @@ describe('AgentRunner image-aware context (ADR-0002)', () => {
     );
     // No live block is injected into the prompt for an image-less message.
     const { prompt } = mockQuery.mock.calls[0]![0] as { prompt: string };
-    expect(prompt).toBe('Hello agent');
+    expect(prompt).toMatch(/^Hello agent\n\nCurrent time: between \d{2}:\d{2} and /);
   });
 
   it('derives image_lookup exposure from the actual filtered tool set', async () => {
@@ -6655,7 +6807,7 @@ describe('AgentRunner image-aware context (ADR-0002)', () => {
 
     expect(result.isOk()).toBe(true);
     const { prompt } = mockQuery.mock.calls[0]![0] as { prompt: string };
-    expect(prompt).toBe('Hello agent');
+    expect(prompt).toMatch(/^Hello agent\n\nCurrent time: between \d{2}:\d{2} and /);
     expect(ctx.logger.warn).toHaveBeenCalledWith(
       expect.objectContaining({ threadId: 'thread-001', messageId: 'msg-001' }),
       expect.stringContaining('live image descriptor resolution failed'),
@@ -6721,12 +6873,78 @@ describe('AgentRunner image-aware context (ADR-0002)', () => {
 
     expect(result.isOk()).toBe(true);
     const { prompt } = mockQuery.mock.calls[0]![0] as { prompt: string };
-    expect(prompt).toBe('Hello agent');
-    expect(ctx.contextAssembler.assemble).toHaveBeenCalledWith(
-      'thread-001',
-      expect.any(Number),
-      { excludeMessageId: 'msg-001' },
+    expect(prompt).toMatch(/^Hello agent\n\nCurrent time: between \d{2}:\d{2} and /);
+    // Rotation is enabled in the default test provider: it bounds the history,
+    // so the replay cap is the safety net (200), not recentMessageCount (10).
+    expect(ctx.contextAssembler.assemble).toHaveBeenCalledWith('thread-001', 200, {
+      excludeMessageId: 'msg-001',
+    });
+  });
+
+  it('replays observations up to the reflection threshold with observational memory', async () => {
+    ctx.providerRegistry = new ProviderRegistry(
+      {
+        'claude-code': makeAgentRunnerProviderConfig({
+          contextManagement: makeContextManagement({
+            summarizer: 'session-observer',
+            reflectionThresholdChars: 45_000,
+          }),
+        }) as any,
+      },
+      { 'claude-code': (config) => new ClaudeCodeProvider(config) },
+    ) as any;
+
+    await new AgentRunner(ctx).run(makeQueueItem({ messageId: 'msg-001' }));
+
+    expect(ctx.contextAssembler.assemble).toHaveBeenCalledWith('thread-001', 200, {
+      excludeMessageId: 'msg-001',
+      observationReplayBudgetChars: 45_000,
+    });
+  });
+
+  it('warns once when the fixed system prompt uses more than half of the rotation point', async () => {
+    ctx.providerRegistry = new ProviderRegistry(
+      {
+        // Rotation point: 1,000 × 0.4 = 400 tokens; the test persona prompt
+        // plus channel context is far above 200 tokens.
+        'claude-code': makeAgentRunnerProviderConfig({ contextWindowTokens: 1_000 }) as any,
+      },
+      { 'claude-code': (config) => new ClaudeCodeProvider(config) },
+    ) as any;
+    (ctx.personaLoader.getByName as any).mockReturnValue(
+      ok({
+        config: { name: 'main', model: 'claude-sonnet-4-20250514', skills: [], capabilities: { allow: [] } },
+        systemPromptContent: 'p'.repeat(2_000),
+        resolvedCapabilities: { allow: [], requireApproval: [] },
+      }),
     );
+    const runner = new AgentRunner(ctx);
+
+    await runner.run(makeQueueItem({ messageId: 'msg-001' }));
+    await runner.run(makeQueueItem({ messageId: 'msg-002' }));
+
+    const warnings = (ctx.logger.warn as any).mock.calls.filter(
+      (call: unknown[]) => typeof call[1] === 'string' && call[1].includes('fixed system prompt'),
+    );
+    expect(warnings).toHaveLength(1);
+  });
+
+  it('keeps the recentMessageCount window when rotation is disabled', async () => {
+    ctx.providerRegistry = new ProviderRegistry(
+      {
+        'claude-code': makeAgentRunnerProviderConfig({
+          contextManagement: makeContextManagement({ enabled: false, recentMessageCount: 7 }),
+        }) as any,
+      },
+      { 'claude-code': (config) => new ClaudeCodeProvider(config) },
+    ) as any;
+    const plainRunner = new AgentRunner(ctx);
+
+    await plainRunner.run(makeQueueItem({ messageId: 'msg-001' }));
+
+    expect(ctx.contextAssembler.assemble).toHaveBeenCalledWith('thread-001', 7, {
+      excludeMessageId: 'msg-001',
+    });
   });
 });
 

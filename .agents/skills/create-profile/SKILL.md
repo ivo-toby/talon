@@ -6,12 +6,12 @@ description: |
   "new background agent", "create a persona", "add a profile", or
   "background agent profile".
 triggers:
-  - 'create a profile'
-  - 'add a persona'
-  - 'new background agent'
-  - 'create a persona'
-  - 'add a profile'
-  - 'background agent profile'
+  - "create a profile"
+  - "add a persona"
+  - "new background agent"
+  - "create a persona"
+  - "add a profile"
+  - "background agent profile"
 ---
 
 # Create Profile
@@ -53,7 +53,7 @@ Build a first draft from the user's description.
 
 ### Name
 
-Slugify the purpose into a short persona name.
+Slugify the purpose into a short persona name. Avoid `researcher` and `script-writer`: a persona with one of these names wins over the built-in background profile of that name and makes the built-in profile unavailable (Talon logs a warning).
 
 Examples:
 
@@ -67,17 +67,19 @@ Examples:
 - Infer a tier first, then map it to a provider-specific model.
 - If unclear, default to `balanced`.
 
-| Tier       | Use when intent suggests                    | Codex provider     | Gemini provider    |
-| ---------- | ------------------------------------------- | ------------------ | ------------------ |
-| `strong`   | review, audit, analyze, plan, architect     | `Codex-opus-4-6`   | `gemini-2.5-pro`   |
-| `balanced` | summarize, draft, write, general assistance | `Codex-sonnet-5-5` | `gemini-2.5-flash` |
-| `fast`     | classify, tag, triage, quick, simple        | `Codex-haiku-5-5`  | `gemini-2.5-flash` |
+| Tier | Use when intent suggests | Claude provider | Gemini provider |
+|---|---|---|---|
+| `strong` | review, audit, analyze, plan, architect | `claude-opus-4-6` | `gemini-2.5-pro` |
+| `balanced` | summarize, draft, write, general assistance | `claude-sonnet-5-5` | `gemini-2.5-flash` |
+| `fast` | classify, tag, triage, quick, simple | `claude-haiku-5-5` | `gemini-2.5-flash` |
 
-**`backgroundProvider`** _(optional)_ — provider used when this persona spawns a background agent. Resolution order: explicit tool arg → `backgroundProvider` → persona's foreground `provider` (only if it is also enabled under `backgroundAgent.providers`) → `backgroundAgent.defaultProvider`. Set when the foreground provider is unsuitable for background work (e.g. local Ollama running short-context models). Must be enabled under `backgroundAgent.providers` — the daemon refuses to start otherwise.
+**`backgroundProvider`** *(optional)* — provider used when this persona spawns a background agent. Resolution order: explicit tool arg → `backgroundProvider` → persona's foreground `provider` (only if it is also enabled under `backgroundAgent.providers`) → `backgroundAgent.defaultProvider`. Set when the foreground provider is unsuitable for background work (e.g. local Ollama running short-context models). Must be enabled under `backgroundAgent.providers` — the daemon refuses to start otherwise.
 
-**`backgroundModel`** _(optional)_ — model passed to the background provider. Paired with `backgroundProvider`; the daemon refuses to start if `backgroundModel` is set without `backgroundProvider`. Useful for sending background work to a more capable model than the foreground.
+**`backgroundModel`** *(optional)* — model passed to the background provider. Paired with `backgroundProvider`; the daemon refuses to start if `backgroundModel` is set without `backgroundProvider`. Useful for sending background work to a more capable model than the foreground.
 
-**`reasoningEffort`** _(optional)_ — persona-level effort for Codex CLI and OpenAI-compatible Responses models. Codex CLI accepts `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, and `ultra`; omit the field to use its default because it does not support `none`. OpenAI-compatible Responses additionally accepts `none`. Use the base model name; do not invent model-name suffix aliases. Only suggest this for `codex-cli` or `openai-compatible` providers configured with `options.apiMode: responses`; invalid combinations are rejected at config load. `talonctl add-persona` does not expose a flag for this field, so mention the config key in the summary instead of adding a command-line option.
+**`reasoningEffort`** *(optional)* — persona-level effort for Codex CLI and OpenAI-compatible Responses models. Codex CLI accepts `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, and `ultra`; omit the field to use its default because it does not support `none`. OpenAI-compatible Responses additionally accepts `none`. Use the base model name; do not invent model-name suffix aliases. Only suggest this for `codex-cli` or `openai-compatible` providers configured with `options.apiMode: responses`; invalid combinations are rejected at config load. `talonctl add-persona` does not expose a flag for this field, so mention the config key in the summary instead of adding a command-line option.
+
+**`nativeTools`** *(optional, default `false`)* — set to `true` only when the persona needs a shell and file access on the host **and** only trusted people talk to it. Off means no provider-native shell/filesystem tools (Claude Bash/Read/Write, Mastra workspace tools, Gemini core tools). Those tools run with host authority and can reach other threads, the database, channel auth state and `.env`. The restriction also applies to background agents this persona spawns, including other profiles, and to personas it delegates to with `persona_send`. `codex-cli` cannot switch its tools off, so a persona using it as `provider` or `backgroundProvider` needs `nativeTools: true` or the daemon refuses to start. The same goes for a persona with `subagent.background` whose background runs would fall back to codex-cli (its own provider, or `backgroundAgent.defaultProvider`): give it a non-codex `backgroundProvider` instead. Ask: **"Does this persona need to run commands or edit files on this machine, and will only you (or trusted people) talk to it?"** Only if both are yes → `nativeTools: true`. Always write the value explicitly.
 
 ### Capabilities
 
@@ -85,17 +87,18 @@ Use these exact labels.
 
 **Host tools**
 
-| Intent hints                                      | `allow`               | `requireApproval` |
-| ------------------------------------------------- | --------------------- | ----------------- |
-| memory, remember, context, knowledge              | `memory.access:*`     |                   |
-| message, notify, send, communicate                |                       | `channel.send:*`  |
-| react, emoji, acknowledge, thumbs up              | `channel.react:*`     |                   |
-| search, fetch, http, api                          | `net.http`            |                   |
-| queue async work, background jobs                 | `subagent.background` |                   |
-| ask another agent inline, specialist consultation | `subagent.invoke`     |                   |
-| image, photo, screenshot, what does this show     | `image.read:thread`   |                   |
-| schedule, cron, recurring tasks                   |                       | `schedule.manage` |
-| query, database, SQL                              |                       | `db.query`        |
+| Intent hints | `allow` | `requireApproval` |
+|---|---|---|
+| memory, remember, context, knowledge | `memory.access:*` | |
+| message, notify, send, communicate | | `channel.send:*` |
+| react, emoji, acknowledge, thumbs up | `channel.react:*` | |
+| search, fetch, http, api | `net.http` | |
+| queue async work, background jobs | `subagent.background` | |
+| ask another agent inline, specialist consultation | `subagent.invoke` | |
+| delegate to / hand work to another persona | `persona.send:<persona-name>` (one label per allowed target; `persona.send:*` for any) | |
+| image, photo, screenshot, what does this show | `image.read:thread` | |
+| schedule, cron, recurring tasks | | `schedule.manage` |
+| query, database, SQL | | `db.query` |
 
 `image.read:thread` exposes `image_lookup`: text-only discovery of the thread's
 Images and saved Findings. It never returns pixels, never calls a model, and needs
@@ -111,10 +114,10 @@ the image file expires (default 24h) and can appear in replies.
 
 **Provider-native**
 
-| Intent hints                             | `allow`     | `requireApproval`    |
-| ---------------------------------------- | ----------- | -------------------- |
-| code, review, file, read, analyze source | `fs.read:*` |                      |
-| write, edit, fix, refactor, implement    | `fs.read:*` | `fs.write:workspace` |
+| Intent hints | `allow` | `requireApproval` |
+|---|---|---|
+| code, review, file, read, analyze source | `fs.read:*` | |
+| write, edit, fix, refactor, implement | `fs.read:*` | `fs.write:workspace` |
 
 Rules:
 
@@ -134,7 +137,10 @@ Default to no skills unless the user explicitly asks for one.
 Generate a 1-2 sentence description of the persona's purpose and strengths.
 This is written as YAML frontmatter in `system.md` and exposed via the
 `background_agent profiles` action so that agents can discover available
-profiles at runtime.
+profiles at runtime. It is also what other personas see when choosing a
+`persona_send` delegation target (roster in their system prompt and
+`persona_list`), so state what tasks the persona should receive and what it
+returns.
 
 Good descriptions are specific enough to differentiate profiles:
 
@@ -148,7 +154,7 @@ The system prompt file (`system.md`) uses YAML frontmatter for metadata:
 
 ```markdown
 ---
-description: '<the description from above>'
+description: "<the description from above>"
 ---
 
 # <name> — System Prompt
@@ -170,8 +176,8 @@ Show a readable summary before doing anything:
 ```text
 Name:             code-reviewer
 Description:      Senior code reviewer — focused security and performance analysis
-Provider:         Codex
-Model:            Codex-opus-4-6
+Provider:         claude-code
+Model:            claude-opus-4-6
 Allow:            fs.read:*, memory.access:*
 Require approval: channel.send:*, fs.write:workspace
 Skills:           (none)

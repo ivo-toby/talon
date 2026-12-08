@@ -41,6 +41,11 @@ import { resolveThreadRecipient } from './schedule-thread-utils.js';
 import { resolveScheduleOriginThread } from './schedule-origin.js';
 import { buildTimeContext } from '../core/time-context.js';
 import {
+  CHARS_PER_TOKEN,
+  OBSERVER_SUBAGENT,
+  observationReplayBudgetChars,
+} from '../core/config/context-budget.js';
+import {
   loadPendingCrossThreadOutbound,
   NO_PENDING_CROSS_THREAD_OUTBOUND,
   type PendingCrossThreadOutbound,
@@ -121,6 +126,8 @@ export interface AgentRunnerOptions {
  */
 export class AgentRunner {
   private readonly ctx: DaemonContext;
+  /** Persona/provider pairs already warned about a large fixed prompt. */
+  private readonly fixedPromptWarnings = new Set<string>();
   private readonly queryTimeoutMs: number;
   private readonly voiceOutputSink?: VoiceOutputSink;
   private readonly voiceExecutionGate?: VoiceExecutionGate;
@@ -150,6 +157,32 @@ export class AgentRunner {
    * never predicted from a hardcoded capability string. Personas without the
    * capability receive neutral omission notices everywhere.
    */
+  /**
+   * Warn once per persona and provider when the fixed system prompt alone uses
+   * more than half of the rotation point: each rotation then frees little
+   * room. Estimated from the system prompt text; tool definitions that the
+   * provider adds are not counted, so the real share is higher.
+   */
+  private warnOnLargeFixedPrompt(
+    systemPrompt: string,
+    personaName: string,
+    providerName: string,
+    contextWindowTokens: number | undefined,
+    thresholdRatio: number | undefined,
+  ): void {
+    if (contextWindowTokens === undefined || thresholdRatio === undefined) return;
+    const key = `${personaName}\u0000${providerName}`;
+    if (this.fixedPromptWarnings.has(key)) return;
+    const rotationTokens = contextWindowTokens * thresholdRatio;
+    const fixedTokens = Math.round(systemPrompt.length / CHARS_PER_TOKEN);
+    if (fixedTokens <= rotationTokens / 2) return;
+    this.fixedPromptWarnings.add(key);
+    this.ctx.logger.warn(
+      { persona: personaName, provider: providerName, fixedTokens, rotationTokens },
+      'agent-runner: the fixed system prompt uses more than half of the rotation point; rotations free little room',
+    );
+  }
+
   private imageLookupExposure(allowedMcpTools: readonly string[]): boolean {
     const entry = HOST_TOOL_REGISTRY.find((toolEntry) => toolEntry.internalName === 'image.lookup');
     return entry !== undefined && allowedMcpTools.includes(entry.mcpName);
@@ -727,6 +760,11 @@ export class AgentRunner {
       threadId: item.threadId,
       personaId,
       bridgeSecret,
+      // The query starts after registration, so this deadline is a little early.
+      runDeadline: Date.now() + queryTimeoutMs,
+      ...(providerEntry.provider.honorsMcpServerTimeout === true
+        ? { toolWaitSupported: true }
+        : {}),
       ...(scheduleOriginThreadId !== undefined ? { originThreadId: scheduleOriginThreadId } : {}),
       ...(isScheduleTask ? { scheduleRun: true } : {}),
       ...(voiceToolAccess
@@ -840,7 +878,10 @@ export class AgentRunner {
               .filter(Boolean)
               .join('\n');
 
-            // Generate a cache-friendly time context (10-min window instead of exact timestamp).
+            // Time context rides at the END of the live user prompt, never in the
+            // system prompt: it changes every window, and anything that changes
+            // inside the system prompt invalidates the provider's prefix cache
+            // for everything after it (history included).
             const timeContext = buildTimeContext();
             const existingSessionId = strategy.supportsSessionResumption
               ? isVoiceTask
@@ -1009,11 +1050,22 @@ export class AgentRunner {
               !strategy.supportsSessionResumption &&
               enabledContextManagement?.summarizer === 'session-observer' &&
               enabledContextManagement.recentMessageCount >= 1;
+            // Otherwise, with rotation enabled, the rotation itself bounds the
+            // history: the block holds every message since the last rotation
+            // boundary and only moves when rotation compresses the thread. A
+            // fixed N-message window would slide on every turn and invalidate
+            // the provider's prefix cache from the first replayed message
+            // onward. The cap is only a safety net for threads whose token
+            // growth never reaches the rotation threshold.
+            const ROTATION_GOVERNED_MESSAGE_CAP = 200;
             const freshSessionRecentMessageCount = enabledContextManagement
               ? usesRecentWindowObservation
                 ? enabledContextManagement.recentMessageCount * 2
-                : enabledContextManagement.recentMessageCount
+                : !isVoiceTask
+                  ? Math.max(enabledContextManagement.recentMessageCount, ROTATION_GOVERNED_MESSAGE_CAP)
+                  : enabledContextManagement.recentMessageCount
               : (contextManagement?.recentMessageCount ?? DEFAULT_FRESH_SESSION_RECENT_MESSAGES);
+            // Voice keeps its fixed window (see the live prompt note below).
             const getPreviousContext = async (imageReplay: {
               live: LiveImageDescriptorBlock;
               imageLookupExposed: boolean;
@@ -1067,6 +1119,13 @@ export class AgentRunner {
                         excludeMessageId: item.messageId,
                         ...(isVoiceTask ? { excludeVoiceSessionId: voiceRequest.sessionId } : {}),
                         ...(images ? { images } : {}),
+                        ...(enabledContextManagement?.summarizer === OBSERVER_SUBAGENT
+                          ? {
+                              observationReplayBudgetChars: observationReplayBudgetChars(
+                                enabledContextManagement.reflectionThresholdChars,
+                              ),
+                            }
+                          : {}),
                       },
                     );
                     retrieverObservation.update({
@@ -1153,27 +1212,36 @@ export class AgentRunner {
                 outboundNotices.omitted,
                 content,
               );
-              const livePrompt =
+              const livePromptBody =
                 liveImages !== undefined && liveImages.text.length > 0
                   ? `${liveContent}\n\n${liveImages.text}`
                   : liveContent;
 
+              // Pinned scripts follow the script_run instructions. The block
+              // changes only when a script is pinned, unpinned or approved, so
+              // the system prompt (and its prefix cache) stays stable.
+              const pinnedScripts = allowedMcpTools.includes('script_run')
+                ? (this.ctx.scriptService?.pinnedPromptBlock(personaId) ?? '')
+                : '';
               const toolInstructionsBlock = resolveToolInstructions(
                 this.ctx.toolInstructions,
                 allowedMcpTools,
-                buildPersonaRosterAppendix(
-                  this.ctx.personaLoader,
-                  allowedMcpTools,
-                  loadedPersona.config.name ?? personaName,
-                  loadedPersona.resolvedCapabilities,
-                ),
+                {
+                  ...buildPersonaRosterAppendix(
+                    this.ctx.personaLoader,
+                    allowedMcpTools,
+                    loadedPersona.config.name ?? personaName,
+                    loadedPersona.resolvedCapabilities,
+                  ),
+                  ...(pinnedScripts !== '' ? { 'script.run': pinnedScripts } : {}),
+                },
                 loadedPersona.resolvedCapabilities,
               );
               const systemPromptParts = [
                 personaRuntimeContext.personaPrompt,
                 toolInstructionsBlock,
                 channelContext,
-                timeContext,
+                ...(isVoiceTask ? [timeContext] : []),
                 ...(isVoiceTask
                   ? [
                       [
@@ -1186,6 +1254,7 @@ export class AgentRunner {
               // A2A delegations are isolated: they receive only the delegated
               // message (plus the persona's own prompt), never the source
               // thread's summary, recent messages or image inventory/Findings.
+              let historyBlock = '';
               if (!resumeSessionId && !isScheduleTask && !isA2ATask) {
                 // Fresh-session image replay is independent of the current
                 // message's live association: foreground messages without a
@@ -1200,11 +1269,41 @@ export class AgentRunner {
                   imageLookupExposed,
                 });
                 if (previous.text) {
-                  systemPromptParts.push(previous.text);
+                  if (isVoiceTask) {
+                    systemPromptParts.push(previous.text);
+                  } else {
+                    historyBlock = previous.text;
+                  }
                 }
               }
 
+              // Prefix-cache layout: everything that is stable between turns (persona,
+              // tool instructions, channel context) stays in the system prompt, and
+              // everything that grows or changes per turn goes at the END of the live
+              // prompt. Servers that render tools after the system text (llama.cpp
+              // chat templates) otherwise see the grown history in the middle of the
+              // prompt and re-process all content behind it on every turn.
+              // Voice requests pass the server-admitted text verbatim as the prompt, so
+              // they keep the history and the time context in the system prompt.
+              const livePrompt = isVoiceTask
+                ? livePromptBody
+                : [
+                    historyBlock,
+                    historyBlock ? '## New user message' : '',
+                    livePromptBody,
+                    timeContext,
+                  ]
+                    .filter(Boolean)
+                    .join('\n\n');
+
               const systemPrompt = systemPromptParts.filter(Boolean).join('\n\n');
+              this.warnOnLargeFixedPrompt(
+                systemPrompt,
+                personaName,
+                providerEntry.name,
+                providerEntry.config.contextWindowTokens,
+                enabledContextManagement?.thresholdRatio,
+              );
 
               return await observeRun(
                 {
@@ -2084,6 +2183,11 @@ export class AgentRunner {
                             : undefined,
                           rotationImage,
                           rotationDiagnostics,
+                          // A stateless provider replays only the stored
+                          // history, not the tool output of this run.
+                          strategy.supportsSessionResumption
+                            ? {}
+                            : { statelessContextWindowTokens: providerEntry.config.contextWindowTokens },
                         )
                       : await this.ctx.contextRoller.checkAndRotate(
                           item.threadId,

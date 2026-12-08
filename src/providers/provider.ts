@@ -182,6 +182,12 @@ export interface AgentProvider {
    * the runners log a warning (see `warnIfMcpAllowedToolsIgnored`).
    */
   readonly enforcesMcpAllowedTools: boolean;
+  /**
+   * Whether the provider's MCP client applies the `timeoutMs` of a canonical
+   * MCP server entry. Only then can a host tool call block as long as the
+   * longest host tool (a waited `background_agent` spawn). Unset means no.
+   */
+  readonly honorsMcpServerTimeout?: boolean;
   createExecutionStrategy(): ExecutionStrategy;
   prepareBackgroundInvocation(
     input: ProviderSpawnInput,

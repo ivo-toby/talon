@@ -20,6 +20,7 @@ import fs from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 
+import { isBuiltinProfileName } from '../../subagents/background/builtin-profiles.js';
 import {
   DEFAULT_CONFIG_PATH,
   validateName,
@@ -221,6 +222,11 @@ export async function addPersonaCommand(options: AddPersonaOptions): Promise<voi
     console.log(`Created system prompt:     ${entry.systemPromptFile}`);
     console.log(`Created personality folder: ${path.join(path.dirname(entry.systemPromptFile), 'personality')}`);
     console.log(`Created prompts folder:    ${path.join(path.dirname(entry.systemPromptFile), 'prompts')}`);
+    if (isBuiltinProfileName(entry.name)) {
+      console.warn(
+        `Warning: "${entry.name}" is also the name of a built-in background profile. While this persona exists, the built-in profile of that name is not available. Rename the persona to make it available.`,
+      );
+    }
     console.log(`Added persona "${entry.name}" to "${options.configPath ?? DEFAULT_CONFIG_PATH}".`);
     console.log(`Edit "${entry.systemPromptFile}" to customise the system prompt.`);
     console.log(`Add .md files to the personality/ folder to enhance the agent's personality.`);

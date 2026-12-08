@@ -10,6 +10,7 @@
  */
 
 import { z } from 'zod';
+import { SCRIPT_IMAGE_DIGEST_RE } from './script-image.js';
 import { isUnsafeCodexSandboxToken } from '../../subagents/codex-sandbox-protocol.js';
 import {
   INFERENCE_PROVIDERS,
@@ -18,6 +19,7 @@ import {
   isInferenceProvider,
 } from '../../subagents/model-resolver.js';
 import { VISION_SUBAGENT_NAME } from '../../subagents/subagent-model-chain.js';
+import { checkContextBudget } from './context-budget.js';
 
 import {
   MAX_HOPS,
@@ -426,16 +428,40 @@ export const AgentRunnerConfigSchema = z.object({
 // Background agent
 // ---------------------------------------------------------------------------
 
-export const BackgroundAgentConfigSchema = z.object({
-  enabled: z.boolean().default(true),
-  maxConcurrent: z.number().int().min(1).max(10).default(3),
-  defaultTimeoutMinutes: z.number().int().min(15).max(480).default(30),
-  defaultProvider: z.string().default('claude-code'),
-  providers: z
-    .record(z.string(), ProviderConfigSchema)
-    .default(() => ({ 'claude-code': defaultClaudeProviderConfig() })),
-  claudePath: z.string().optional(),
-});
+/**
+ * The background default provider when `backgroundAgent.defaultProvider` is not
+ * set: an enabled `openai-compatible`, else an enabled `claude-code`, else the
+ * first enabled provider in config order (the one the registry falls back to).
+ * With nothing enabled, `claude-code`.
+ */
+export function resolveUnsetBackgroundDefaultProvider(
+  providers: Readonly<Record<string, { enabled?: boolean }>>,
+): string {
+  if (providers['openai-compatible']?.enabled) return 'openai-compatible';
+  if (providers['claude-code']?.enabled) return 'claude-code';
+  return Object.entries(providers).find(([, p]) => p.enabled)?.[0] ?? 'claude-code';
+}
+
+export const BackgroundAgentConfigSchema = z
+  .object({
+    enabled: z.boolean().default(true),
+    maxConcurrent: z.number().int().min(1).max(10).default(3),
+    defaultTimeoutMinutes: z.number().int().min(15).max(480).default(30),
+    /**
+     * Not set: an enabled `openai-compatible`, else an enabled `claude-code`,
+     * else the first enabled provider. An explicit value is kept as it is.
+     */
+    defaultProvider: z.string().optional(),
+    providers: z
+      .record(z.string(), ProviderConfigSchema)
+      .default(() => ({ 'claude-code': defaultClaudeProviderConfig() })),
+    claudePath: z.string().optional(),
+  })
+  .transform((value) => ({
+    ...value,
+    defaultProvider:
+      value.defaultProvider ?? resolveUnsetBackgroundDefaultProvider(value.providers),
+  }));
 
 export const SpritesConfigSchema = z
   .object({
@@ -610,6 +636,12 @@ export const SubAgentModelOverrideSchema = z.object({
   provider: SubAgentModelProviderSchema,
   name: z.string().min(1),
   maxTokens: z.number().int().positive().optional(),
+  /**
+   * Context window of this model. On session-observer and session-reflector
+   * models, Talon derives the observer transcript cap and checks the
+   * reflection threshold from it (smallest window in the chain).
+   */
+  contextWindowTokens: z.number().int().positive().optional(),
   timeoutMs: z.number().int().min(1000).optional(),
   providerOptions: z.record(z.string(), z.unknown()).optional(),
 });
@@ -662,6 +694,35 @@ export const ImagesConfigSchema = z.object({
    */
   retentionHours: z.number().positive().default(24),
 });
+
+// ---------------------------------------------------------------------------
+// Scripts
+// ---------------------------------------------------------------------------
+
+export { SCRIPT_IMAGE_DIGEST_RE };
+
+/** Model-written scripts that run in a hardened Docker container. Off by default. */
+export const ScriptsConfigSchema = z.object({
+  enabled: z.boolean().default(false),
+  /** Directory of script files; relative paths resolve against the working directory. */
+  root: z.string().default('data/scripts'),
+  /** Digest-pinned Node.js image, `name@sha256:<64 hex>`. Required when enabled. */
+  image: z.string().default(''),
+  dockerSocket: z.string().default('/var/run/docker.sock'),
+  runTimeoutMs: z.number().int().min(1000).max(600_000).default(120_000),
+  maxCallsPerRun: z.number().int().min(1).max(2000).default(200),
+  judgeTimeoutMs: z.number().int().min(1000).max(300_000).default(60_000),
+  approvalTtlMinutes: z.number().int().min(5).max(10_080).default(1440),
+  /**
+   * Approved live runs of a script whose manifest sets `network: true` get the
+   * default Docker bridge network. Unit cases and dry runs never have network.
+   */
+  network: z.boolean().default(true),
+  /** Overrides the read/write class of an MCP tool by its script name `<server>.<tool>`. */
+  toolClasses: z.record(z.string(), z.enum(['read', 'write'])).default({}),
+});
+
+export type ScriptsConfig = z.infer<typeof ScriptsConfigSchema>;
 
 // ---------------------------------------------------------------------------
 // Outbound attachments
@@ -752,11 +813,21 @@ export const TalondConfigSchema = z
     subagents: SubAgentsConfigSchema.default({}),
     a2a: A2AConfigSchema.default(() => A2AConfigSchema.parse({})),
     images: ImagesConfigSchema.default(() => ImagesConfigSchema.parse({})),
+    scripts: ScriptsConfigSchema.default(() => ScriptsConfigSchema.parse({})),
     attachments: AttachmentsConfigSchema.default(() => AttachmentsConfigSchema.parse({})),
     logLevel: z.enum(['trace', 'debug', 'info', 'warn', 'error', 'fatal']).default('info'),
     dataDir: z.string().default('data'),
   })
   .superRefine((value, ctx) => {
+    if (value.scripts.enabled && !SCRIPT_IMAGE_DIGEST_RE.test(value.scripts.image)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['scripts', 'image'],
+        message:
+          'scripts.image must be pinned by digest as name@sha256:<64 hex> when scripts are enabled',
+      });
+    }
+
     if (value.voice.enabled) {
       value.channels.forEach((channel, index) => {
         if (channel.name === BROWSER_VOICE_CHANNEL_NAME) {
@@ -767,6 +838,10 @@ export const TalondConfigSchema = z
           });
         }
       });
+    }
+
+    for (const issue of checkContextBudget(value).errors) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: issue.path, message: issue.message });
     }
 
     for (const [subAgentName, override] of Object.entries(value.subagents)) {
@@ -921,10 +996,16 @@ export const TalondConfigSchema = z
           const implicit =
             persona.provider && enabledBackgroundProviders.has(persona.provider)
               ? { name: persona.provider, via: 'its own provider' }
-              : {
-                  name: value.backgroundAgent.defaultProvider,
-                  via: 'backgroundAgent.defaultProvider',
-                };
+              : enabledBackgroundProviders.has(value.backgroundAgent.defaultProvider)
+                ? {
+                    name: value.backgroundAgent.defaultProvider,
+                    via: 'backgroundAgent.defaultProvider',
+                  }
+                : {
+                    // A default that is not enabled: the registry uses the first enabled provider.
+                    name: [...enabledBackgroundProviders][0] ?? value.backgroundAgent.defaultProvider,
+                    via: 'the first enabled background provider',
+                  };
           if (isCodex(implicit.name, value.backgroundAgent.providers[implicit.name]?.type)) {
             ctx.addIssue({
               code: z.ZodIssueCode.custom,

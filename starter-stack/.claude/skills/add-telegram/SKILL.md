@@ -124,6 +124,8 @@ If the user mentions group chats, explain:
 
 Group chats are off by default. Set `allowGroupChats: true` on the channel, and add the group's chat ID to `allowedChatIds` if that list is set. To find the ID, send `/chatid@YourBotName` in the group.
 
+In a group with `requireMention` (the default), commands must address the bot: `/stop@YourBotName` and `/approve@YourBotName CODE` work, as do `@YourBotName /stop` and a native reply to the bot with the command. A plain `/stop` or `/approve CODE` is dropped.
+
 ## Topic Workspace (forum group)
 
 Use this flow when the user wants to use one Telegram group as several separate conversations, one per topic ("a groceries topic, a calendar topic"), with or without a different persona per topic. Each topic becomes its own Talon thread with its own history.
@@ -305,6 +307,10 @@ curl -s "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/getMe"
 # Check logs
 journalctl --user -u talond -f
 ```
+
+**Steering:** a message sent while the agent is still working reaches the running run mid-turn ("put 5 milk on the list… oh wait, make that 2"), no prefix needed. claude-code and openai-compatible personas only; on Gemini CLI and Codex CLI it runs next. Turn off with `agentRunner.steering: false`.
+
+**Stopping a run:** while the agent is working, `/stop` (or `/cancel`; in a group with `requireMention`, `@YourBotName /stop` or a reply to the bot) in the same conversation aborts the run and drops the messages sent while it was working; Talon replies "Stopped." (or "Nothing is running."). Only senders who pass this channel's gates can use it. From the host: `npx talonctl run list` and `npx talonctl run cancel <run-id|thread-id>`.
 
 ## Images (optional)
 

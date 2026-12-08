@@ -31,6 +31,7 @@ import {
   type VoicePrivacyClassification,
 } from '../observability/langfuse/voice-observation.js';
 import { providerFallbackSummarizerKey } from './summarizer-fallback.js';
+import { CHARS_PER_TOKEN } from '../core/config/context-budget.js';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -132,6 +133,23 @@ export interface ContextRotationResult {
   hasOpenThreads: boolean;
 }
 
+/**
+ * A stateless provider rebuilds its prompt from the database on every run, so
+ * only the stored history can shrink by a rotation. When the history since
+ * the last observation is under this share of the context window, the usage
+ * came from tool output inside the run and a rotation frees nothing.
+ */
+export const STATELESS_MIN_HISTORY_RATIO = 0.1;
+
+/** Options for {@link ContextRoller.checkAndRotateOM}. */
+export interface RotateOMOptions {
+  /**
+   * Set for a provider without a provider-side session: its context window.
+   * The roller then rotates only when the stored history is large enough.
+   */
+  statelessContextWindowTokens?: number;
+}
+
 /** What made the roller write an observation. */
 export type ObservationTrigger = 'threshold' | 'recent_window';
 
@@ -143,7 +161,13 @@ export interface RecentWindowObservationResult {
 
 /** An observation that was appended, with its log statistics. */
 interface AppendedObservations {
+  /** The messages that went into the observation: the oldest that fit the observer budget. */
+  observedMessages: MessageRow[];
+  /** The boundary of the observation: the timestamp of the last observed message. */
+  rotatedThroughTs: number;
   taskComplete: boolean;
+  /** The agent's last message waits for the user: never auto-continue. */
+  waitingForUser: boolean;
   suggestedContinuation: string;
   stats: {
     observationCount: number;
@@ -205,6 +229,11 @@ export interface ContextRollerDeps {
   logger: pino.Logger;
   /** Optional fallback context ratio threshold. */
   thresholdRatio?: number;
+  /**
+   * Observer transcript cap in chars for the named observer sub-agent,
+   * derived from its model's context window. Defaults to MAX_TRANSCRIPT_CHARS.
+   */
+  transcriptMaxCharsFor?: (observerName: string) => number;
 }
 
 // ---------------------------------------------------------------------------
@@ -477,6 +506,7 @@ export class ContextRoller {
     channelId?: string,
     imageContext?: RotationImageContext,
     diagnostics?: ContextRollerDiagnostics,
+    options: RotateOMOptions = {},
   ): Promise<ContextRotationResult> {
     const resolvedDiagnostics = normalizeContextRollerDiagnostics(diagnostics);
     const logger = contextRollerLogger(this.deps.logger, resolvedDiagnostics);
@@ -485,11 +515,6 @@ export class ContextRoller {
     if (contextUsage.ratio < threshold) {
       return noRotation;
     }
-
-    logger.info(
-      { threadId, contextUsage, thresholdRatio: threshold },
-      'context-roller-om: threshold exceeded, creating observations',
-    );
 
     // 1. Reconstruct transcript — only messages since the previous rotation so
     //    the observer sees new content rather than re-observing the full thread
@@ -519,14 +544,36 @@ export class ContextRoller {
       return noRotation;
     }
 
-    // Snapshot boundary — see comment in checkAndRotate above.
-    const rotatedThroughTs = messages[messages.length - 1].created_at;
+    const windowTokens = options.statelessContextWindowTokens;
+    if (windowTokens !== undefined) {
+      // A rotation replaces the pre-roll tail too, so a large tail counts.
+      const tails = this.deps.memoryRepo.findByThread(threadId, 'pre-roll-tail');
+      const tailChars = tails.isOk()
+        ? tails.value.reduce((sum, item) => sum + item.content.length, 0)
+        : 0;
+      const historyTokens = Math.round(
+        (messages.reduce((sum, msg) => sum + this.messageBody(msg).length, 0) + tailChars) /
+          CHARS_PER_TOKEN,
+      );
+      const minHistoryTokens = Math.round(windowTokens * STATELESS_MIN_HISTORY_RATIO);
+      if (historyTokens < minHistoryTokens) {
+        logger.info(
+          { threadId, contextUsage, historyTokens, minHistoryTokens },
+          'context-roller-om: usage came from tool output inside the run; the stored history is small, no rotation',
+        );
+        return noRotation;
+      }
+    }
+
+    logger.info(
+      { threadId, contextUsage, thresholdRatio: threshold },
+      'context-roller-om: threshold exceeded, creating observations',
+    );
 
     const appended = await this.appendObservations({
       threadId,
       personaId,
       messages,
-      rotatedThroughTs,
       contextUsage,
       observerName,
       threadMetadata,
@@ -540,7 +587,13 @@ export class ContextRoller {
     }
 
     // 6. Persist pre-roll tail — same as legacy path above.
-    this.savePreRollTail(threadId, messages, rotatedThroughTs, resolvedDiagnostics, logger);
+    this.savePreRollTail(
+      threadId,
+      appended.observedMessages,
+      appended.rotatedThroughTs,
+      resolvedDiagnostics,
+      logger,
+    );
 
     // 7. Rotate session.
     this.deps.sessionTracker.rotateSession(threadId);
@@ -565,7 +618,18 @@ export class ContextRoller {
     // taskComplete === false AND a non-empty suggestedContinuation. The
     // `taskComplete` local declared earlier (persisted to metadata) carries
     // the same semantics — reuse it here.
-    const hasOpenThreads = !appended.taskComplete && appended.suggestedContinuation.length > 0;
+    // A run that ended by asking the user something waits for them: a
+    // "continue" would let the agent answer its own question.
+    const hasOpenThreads =
+      !appended.taskComplete &&
+      !appended.waitingForUser &&
+      appended.suggestedContinuation.length > 0;
+    if (appended.waitingForUser) {
+      logger.info(
+        { threadId },
+        'context-roller-om: agent waits for the user, no continuation',
+      );
+    }
     return { rotated: true, hasOpenThreads };
   }
 
@@ -636,7 +700,6 @@ export class ContextRoller {
       return notObserved;
     }
     const toObserve = messages.slice(0, messages.length - keep);
-    const rotatedThroughTs = toObserve[toObserve.length - 1].created_at;
 
     logger.info(
       {
@@ -652,7 +715,6 @@ export class ContextRoller {
       threadId,
       personaId,
       messages: toObserve,
-      rotatedThroughTs,
       contextUsage: null,
       observerName: options.observerName ?? 'session-observer',
       ...(options.threadMetadata !== undefined ? { threadMetadata: options.threadMetadata } : {}),
@@ -716,7 +778,6 @@ export class ContextRoller {
     threadId: string;
     personaId: string;
     messages: MessageRow[];
-    rotatedThroughTs: number;
     contextUsage: ResolvedContextUsage | null;
     observerName: string;
     threadMetadata?: string | null;
@@ -729,8 +790,7 @@ export class ContextRoller {
     const {
       threadId,
       personaId,
-      messages,
-      rotatedThroughTs,
+      messages: candidateMessages,
       contextUsage,
       observerName,
       threadMetadata,
@@ -742,6 +802,31 @@ export class ContextRoller {
 
     // Image section first — see the budget note in checkAndRotate above.
     const imageSection = await this.imageContextSection(threadId, imageContext);
+    const transcriptMaxChars = Math.max(
+      1,
+      (this.deps.transcriptMaxCharsFor?.(observerName) ?? MAX_TRANSCRIPT_CHARS) - imageSection.length,
+    );
+
+    // Observe the OLDEST messages that fit and move the boundary to the last
+    // one included. Messages that do not fit stay after the boundary, so they
+    // remain in the replayed history and go into the next observation. Filling
+    // newest-first while moving the boundary to the newest message would drop
+    // the oldest messages from both the observations and the prompt.
+    const messages = this.selectOldestFittingMessages(candidateMessages, transcriptMaxChars);
+    if (messages.length < candidateMessages.length) {
+      logger.warn(
+        {
+          threadId,
+          observedMessages: messages.length,
+          pendingMessages: candidateMessages.length - messages.length,
+          transcriptMaxChars,
+        },
+        'context-roller-om: messages since the last boundary exceed the observer budget; the rest waits for the next observation',
+      );
+    }
+    // Snapshot boundary — see comment in checkAndRotate above.
+    const rotatedThroughTs = messages[messages.length - 1].created_at;
+
     const transcript =
       this.buildObservationTranscriptWithDiagnostics(
         threadId,
@@ -750,7 +835,7 @@ export class ContextRoller {
         channelId,
         resolvedDiagnostics,
         logger,
-        Math.max(1, MAX_TRANSCRIPT_CHARS - imageSection.length),
+        transcriptMaxChars,
       ) + imageSection;
 
     // 2. Resolve and call the observer.
@@ -782,6 +867,7 @@ export class ContextRoller {
     const observerData = observerResult.value.data as {
       observations?: Array<{ date: string; time: string; priority: string; text: string }>;
       taskComplete?: boolean;
+      waitingForUser?: boolean;
       currentTask?: string;
       suggestedContinuation?: string;
       memoryUpdates?: Array<{ key: string; value: string; mode: 'append' | 'replace' }>;
@@ -848,6 +934,10 @@ export class ContextRoller {
     // in the fresh-session prompt even though the prior turn completed
     // (issue #197).
     const taskComplete = observerData?.taskComplete !== false;
+    // The observer is a small model and can miss that the agent asked
+    // something, so the newest message is also checked directly.
+    const waitingForUser =
+      observerData?.waitingForUser === true || this.endsWithQuestionToUser(candidateMessages);
     const metadata: Record<string, unknown> = {
       source: 'context-roller-om',
       trigger: args.trigger ?? 'threshold',
@@ -857,6 +947,9 @@ export class ContextRoller {
       ...(contextUsage !== null ? { contextUsage } : {}),
       createdAt: new Date().toISOString(),
     };
+    if (waitingForUser) {
+      metadata.waitingForUser = true;
+    }
     if (!taskComplete && observerData?.currentTask) {
       metadata.currentTask = observerData.currentTask;
     }
@@ -932,7 +1025,10 @@ export class ContextRoller {
       ? (transcript.length / newObservationBlock.length).toFixed(1)
       : '0';
     return {
+      observedMessages: messages,
+      rotatedThroughTs,
       taskComplete,
+      waitingForUser,
       suggestedContinuation: (observerData?.suggestedContinuation ?? '').trim(),
       stats: {
         observationCount: observations.length,
@@ -1005,9 +1101,28 @@ export class ContextRoller {
       return;
     }
 
-    const consolidated = (reflectorResult.value.data as { consolidatedLog?: string })?.consolidatedLog;
-    if (!consolidated || consolidated.trim().length === 0) {
+    const reflectorData = reflectorResult.value.data as
+      | { consolidatedLog?: string; finishReason?: string }
+      | undefined;
+    const consolidated = reflectorData?.consolidatedLog?.trim();
+    if (!consolidated) {
       logger.warn({ threadId }, 'context-roller-om: reflector returned empty output');
+      return;
+    }
+    // The consolidated log replaces every observation, so reject output that
+    // was cut off or is not in the observation-log format.
+    if (reflectorData?.finishReason === 'length') {
+      logger.warn(
+        { threadId, consolidatedChars: consolidated.length },
+        'context-roller-om: reflector output hit the token limit, keeping current observations',
+      );
+      return;
+    }
+    if (!consolidated.startsWith('Date:')) {
+      logger.warn(
+        { threadId, consolidatedChars: consolidated.length },
+        'context-roller-om: reflector output does not start with "Date:", keeping current observations',
+      );
       return;
     }
 
@@ -1309,36 +1424,84 @@ export class ContextRoller {
   }
 
   /**
-   * Reconstruct a human-readable transcript from stored messages,
-   * capped at `maxChars` characters. Takes the newest messages first
-   * so recent context is always preserved.
+   * Whether the newest message is from the agent and ends with a question,
+   * so the agent waits for the user. Trailing markdown and quotes are
+   * ignored: "…of wil je iets anders?**" counts. Messages that share the
+   * newest timestamp have no reliable order, so a question among them
+   * counts: waiting for nothing costs one message from the user, a wrong
+   * "continue" lets the agent answer its own question.
    */
+  private endsWithQuestionToUser(messages: MessageRow[]): boolean {
+    let newestTs = -Infinity;
+    for (const msg of messages) newestTs = Math.max(newestTs, msg.created_at);
+    return messages.some(
+      (msg) =>
+        msg.created_at === newestTs &&
+        msg.direction === 'outbound' &&
+        /\?[\s*_`'"’”)\]»]*$/u.test(this.messageBody(msg)),
+    );
+  }
+
+  /** Body text of a stored message (JSON envelope or raw content). */
+  private messageBody(msg: MessageRow): string {
+    try {
+      const parsed = JSON.parse(msg.content) as Record<string, unknown>;
+      return typeof parsed.body === 'string' ? parsed.body : msg.content;
+    } catch {
+      return msg.content;
+    }
+  }
+
+  /**
+   * The longest chronological prefix of `messages` whose transcript lines fit
+   * in `maxChars`, measured exactly as buildTranscript projects them. Always
+   * keeps at least the first message so observation can make progress.
+   */
+  private selectOldestFittingMessages(messages: MessageRow[], maxChars: number): MessageRow[] {
+    let used = 0;
+    let count = 0;
+    for (const msg of messages) {
+      const role = msg.direction === 'inbound' ? 'user' : 'assistant';
+      const line = `[turn ${count + 1}, ${role}, ${this.formatTurnTime(msg.created_at)}]: ${this.messageBody(msg)}`;
+      const next = used + line.length + (count > 0 ? 1 : 0);
+      if (next > maxChars && count > 0) break;
+      used = next;
+      count++;
+    }
+    return messages.slice(0, Math.max(1, count));
+  }
+
+  /**
+   * Local `YYYY-MM-DD HH:MM` of a message. The observer must copy dates and
+   * times from the transcript; without them it invents a date and time.
+   */
+  private formatTurnTime(createdAt: number): string {
+    const d = new Date(createdAt);
+    const pad = (n: number): string => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
   private buildTranscript(messages: MessageRow[], maxChars: number): string {
     // Build lines from newest to oldest, stop when budget is exhausted.
     // Lines are numbered and role-tagged in brackets rather than "User:" /
     // "Assistant:" so downstream LLMs (observer/summarizer/reflector) do not
     // mistake transcript entries for live prompt turns and respond to the
     // most recent "User:" line instead of producing the structured output.
-    const entries: { n: number; role: string; body: string }[] = [];
+    const entries: { n: number; role: string; at: string; body: string }[] = [];
     let totalChars = 0;
 
     let turnNumber = messages.length;
     for (let i = messages.length - 1; i >= 0; i--) {
       const msg = messages[i];
       const role = msg.direction === 'inbound' ? 'user' : 'assistant';
-      let body: string;
-      try {
-        const parsed = JSON.parse(msg.content) as Record<string, unknown>;
-        body = typeof parsed.body === 'string' ? parsed.body : msg.content;
-      } catch {
-        body = msg.content;
-      }
-      const projected = `[turn ${turnNumber}, ${role}]: ${body}`;
+      const body = this.messageBody(msg);
+      const at = this.formatTurnTime(msg.created_at);
+      const projected = `[turn ${turnNumber}, ${role}, ${at}]: ${body}`;
 
       if (totalChars + projected.length > maxChars && entries.length > 0) {
         break;
       }
-      entries.push({ n: turnNumber, role, body });
+      entries.push({ n: turnNumber, role, at, body });
       totalChars += projected.length + 1; // +1 for newline
       turnNumber--;
     }
@@ -1348,7 +1511,7 @@ export class ContextRoller {
     // documented cap still holds: the assembled text is hard-capped.
     const transcript = entries
       .reverse()
-      .map((e) => `[turn ${e.n}, ${e.role}]: ${e.body}`)
+      .map((e) => `[turn ${e.n}, ${e.role}, ${e.at}]: ${e.body}`)
       .join('\n');
     return transcript.length > maxChars ? transcript.slice(0, maxChars) : transcript;
   }

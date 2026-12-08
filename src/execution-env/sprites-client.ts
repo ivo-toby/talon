@@ -522,7 +522,9 @@ export class SpritesClient implements SpritesClientAdapter {
     const listsItselfAsFile =
       entries.length === 1 &&
       only?.isDir === false &&
-      posix.basename(String(only.path ?? only.name ?? '')) === posix.basename(remotePath);
+      posix.basename(
+        typeof only.path === 'string' ? only.path : typeof only.name === 'string' ? only.name : '',
+      ) === posix.basename(remotePath);
     return !listsItselfAsFile;
   }
 

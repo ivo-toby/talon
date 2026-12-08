@@ -19,6 +19,7 @@ interface ObserverOutput {
     text: string;
   }>;
   taskComplete: boolean;
+  waitingForUser: boolean;
   currentTask: string;
   suggestedContinuation: string;
   memoryUpdates: Array<{
@@ -33,6 +34,7 @@ const JSON_FORMAT_SPEC = `{
     { "date": "YYYY-MM-DD", "time": "HH:MM", "priority": "high|medium|low", "text": "one sentence" }
   ],
   "taskComplete": true,
+  "waitingForUser": false,
   "currentTask": "what was being worked on when interrupted (empty string when taskComplete is true)",
   "suggestedContinuation": "what to do next to resume (empty string when taskComplete is true)",
   "memoryUpdates": [
@@ -44,7 +46,11 @@ const TASK_COMPLETE_GUIDANCE =
   'Set "taskComplete" to false ONLY when the agent was interrupted mid-step ' +
   '(unfinished tool call, explicit commitment not yet fulfilled, part-way ' +
   'through a declared multi-step plan). Default to true when the last ' +
-  'assistant turn reached a natural stopping point.';
+  'assistant turn reached a natural stopping point. ' +
+  'Set "waitingForUser" to true when the last assistant turn asked the user ' +
+  'a question, proposed something for the user to confirm, or asked for ' +
+  'approval, and no user answer follows it in the transcript. Work that ' +
+  'waits for the user is never resumed without them.';
 
 /**
  * Build the observer user prompt.
@@ -60,7 +66,16 @@ const TASK_COMPLETE_GUIDANCE =
  * escaped so a user cannot deliberately break out of the fence by typing
  * "</transcript>" in a message.
  */
-function buildObserverUserPrompt(transcript: string): string {
+function formatLocalNow(now: Date): string {
+  const pad = (n: number): string => String(n).padStart(2, '0');
+  const tz =
+    Intl.DateTimeFormat('en', { timeZoneName: 'short' })
+      .formatToParts(now)
+      .find((p) => p.type === 'timeZoneName')?.value ?? 'UTC';
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())} (${tz})`;
+}
+
+export function buildObserverUserPrompt(transcript: string, now: Date = new Date()): string {
   const safeTranscript = transcript.replaceAll('</transcript>', '</transcript-escaped>');
   return [
     'You are extracting structured observations from a captured conversation.',
@@ -72,6 +87,11 @@ function buildObserverUserPrompt(transcript: string): string {
     JSON_FORMAT_SPEC,
     '',
     TASK_COMPLETE_GUIDANCE,
+    '',
+    `The current local date and time is ${formatLocalNow(now)}. Each transcript turn ends its`,
+    'tag with the local date and time of that message (turn N, role, YYYY-MM-DD HH:MM).',
+    'Copy "date" and "time" for every observation from the turn it comes from. Never',
+    'invent a date, time or year, and prefix memoryUpdates values with the real date.',
     '',
     '<transcript>',
     safeTranscript,
@@ -113,6 +133,7 @@ export async function run(
 
     const parsed = JSON.parse(jsonStr) as Partial<ObserverOutput> & {
       taskComplete?: unknown;
+      waitingForUser?: unknown;
       currentTask?: unknown;
       suggestedContinuation?: unknown;
     };
@@ -128,6 +149,9 @@ export async function run(
     // NOT fire an auto-"continue" when the observer couldn't make up its
     // mind — treating "unknown" as "complete" keeps the safe default.
     const taskComplete = normalizeBoolean(parsed.taskComplete, true);
+    // Missing or unrecognized falls back to false: the roller also checks
+    // the last assistant message itself, so this hint only adds a stop.
+    const waitingForUser = normalizeBoolean(parsed.waitingForUser, false);
 
     // Coerce optional string fields. When taskComplete is true, hints are
     // meaningless; blank them out so downstream consumers (context-roller
@@ -142,6 +166,7 @@ export async function run(
     const normalized: ObserverOutput = {
       observations: parsed.observations,
       taskComplete,
+      waitingForUser,
       currentTask,
       suggestedContinuation,
       memoryUpdates: Array.isArray(parsed.memoryUpdates)

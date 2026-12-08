@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   HOST_TOOLS_MCP_CLIENT_TIMEOUT_MS,
+  HOST_TOOLS_REQUEST_TIMEOUT_MS,
   HOST_TOOLS_TIMEOUT_GRACE_MS,
   PERSONA_TASK_WAIT_MAX_MS,
   getHostToolRequestTimeoutMs,
@@ -27,5 +28,31 @@ describe('host-tools MCP client timeout', () => {
       },
     });
     expect(servers.__talond_host_tools?.timeout).toBe(HOST_TOOLS_MCP_CLIENT_TIMEOUT_MS);
+  });
+});
+
+describe('getHostToolRequestTimeoutMs for subagent.background', () => {
+  it('waits at most 30 minutes plus grace when wait is true', () => {
+    expect(
+      getHostToolRequestTimeoutMs('subagent.background', { wait: true, timeoutMinutes: 45 }),
+    ).toBe(30 * 60_000 + 5_000);
+  });
+
+  it('defaults to 30 minutes when wait is true without a timeout', () => {
+    expect(getHostToolRequestTimeoutMs('subagent.background', { wait: true })).toBe(
+      30 * 60_000 + 5_000,
+    );
+  });
+
+  it('keeps a shorter timeout when wait is true', () => {
+    expect(
+      getHostToolRequestTimeoutMs('subagent.background', { wait: true, timeoutMinutes: 10 }),
+    ).toBe(10 * 60_000 + 5_000);
+  });
+
+  it('keeps the default without wait', () => {
+    expect(getHostToolRequestTimeoutMs('subagent.background', { timeoutMinutes: 45 })).toBe(
+      HOST_TOOLS_REQUEST_TIMEOUT_MS,
+    );
   });
 });

@@ -1600,6 +1600,68 @@ describe('HostToolsBridge', () => {
     });
   });
 
+  describe('run end and wait context', () => {
+    const baseContext = {
+      runId: 'run-001',
+      threadId: 'thread-001',
+      personaId: 'persona-001',
+      requestId: 'req-1',
+    };
+
+    it('exposes the run deadline and wait support as server-owned context', () => {
+      bridge = new HostToolsBridge(mockCtx);
+      bridge.registerRunAuthentication({
+        runId: 'run-001',
+        threadId: 'thread-001',
+        personaId: 'persona-001',
+        bridgeSecret: validBridgeSecret,
+        runDeadline: 123_456,
+        toolWaitSupported: true,
+      });
+      const context = (bridge as any).getAuthenticatedContext(baseContext);
+      expect(context.runDeadline).toBe(123_456);
+      expect(context.toolWaitSupported).toBe(true);
+      expect(context.detachSignal).toBeInstanceOf(AbortSignal);
+      expect(context.detachSignal.aborted).toBe(false);
+    });
+
+    it('fires the detach signal, not the abort signal, when the run is unregistered', () => {
+      bridge = new HostToolsBridge(mockCtx);
+      registerActiveRunAuth();
+      const context = (bridge as any).getAuthenticatedContext(baseContext);
+      bridge.unregisterRunAuthentication('run-001');
+      expect(context.detachSignal.aborted).toBe(true);
+      expect(context.abortSignal.aborted).toBe(false);
+    });
+
+    it('fires the abort signal, not the detach signal, on abortRun', () => {
+      bridge = new HostToolsBridge(mockCtx);
+      registerActiveRunAuth();
+      const context = (bridge as any).getAuthenticatedContext(baseContext);
+      bridge.abortRun('run-001');
+      expect(context.abortSignal.aborted).toBe(true);
+      expect(context.detachSignal.aborted).toBe(false);
+    });
+
+    for (const key of ['detachSignal', 'runDeadline', 'toolWaitSupported']) {
+      it(`rejects a client-supplied ${key}`, async () => {
+        bridge = new HostToolsBridge(mockCtx);
+        registerActiveRunAuth();
+        bridge.start();
+        await waitForSocket(bridge.path);
+
+        const response = await sendRequest(bridge.path, {
+          id: randomUUID(),
+          tool: 'memory_access',
+          args: { operation: 'list' },
+          context: { ...baseContext, [key]: key === 'runDeadline' ? 1 : true },
+        });
+
+        expect(response.error).toBe('Origin thread context is server-owned');
+      });
+    }
+  });
+
   describe('image.lookup exposure and dispatch', () => {
     const grantImageRead = (): void => {
       vi.mocked(mockCtx.personaLoader.getByName).mockReturnValue(ok({
@@ -1799,6 +1861,100 @@ describe('HostToolsBridge', () => {
 
       expect(result.status).toBe('error');
       expect(result.error).toContain('image.read:thread');
+    });
+  });
+  describe('executeInProcess', () => {
+    const inProcessContext = {
+      runId: 'script-run-1',
+      threadId: 'thread-001',
+      personaId: 'persona-001',
+      requestId: 'req-inproc',
+    };
+
+    const setCapabilities = (allow: string[], requireApproval: string[] = []): void => {
+      vi.mocked(mockCtx.personaLoader.getByName).mockReturnValue(ok({
+        config: { skills: [] },
+        resolvedCapabilities: { allow, requireApproval },
+      }) as any);
+    };
+
+    it('reaches the handler without a bridge secret or a run row', async () => {
+      bridge = new HostToolsBridge(mockCtx);
+      const result = await bridge.executeInProcess('memory.access', { operation: 'list' }, inProcessContext);
+      expect(result.status).toBe('success');
+      expect(result.denied).toBeUndefined();
+      expect(result.result).toHaveProperty('items');
+      expect(mockCtx.repos.memory.findByThread).toHaveBeenCalledWith('thread-001', undefined);
+    });
+
+    it('refuses a persona without the capability and marks the result denied', async () => {
+      setCapabilities(['channel.send:*']);
+      bridge = new HostToolsBridge(mockCtx);
+      const result = await bridge.executeInProcess('memory.access', { operation: 'list' }, inProcessContext);
+      expect(result.status).toBe('error');
+      expect(result.denied).toBe(true);
+      expect(result.error).toContain('is not allowed for persona');
+      expect(mockCtx.repos.memory.findByThread).not.toHaveBeenCalled();
+    });
+
+    it('fails closed when the persona cannot be resolved', async () => {
+      vi.mocked(mockCtx.repos.persona.findById).mockReturnValue(ok(null) as any);
+      bridge = new HostToolsBridge(mockCtx);
+      const result = await bridge.executeInProcess('memory.access', { operation: 'list' }, inProcessContext);
+      expect(result.denied).toBe(true);
+    });
+
+    it('refuses a tool the persona holds only under requireApproval', async () => {
+      setCapabilities([], ['memory.access']);
+      bridge = new HostToolsBridge(mockCtx);
+      const result = await bridge.executeInProcess('memory.access', { operation: 'list' }, inProcessContext);
+      expect(result.status).toBe('error');
+      expect(result.denied).toBe(true);
+      expect(result.error).toContain('requires approval');
+      expect(mockCtx.repos.memory.findByThread).not.toHaveBeenCalled();
+    });
+
+    it('refuses a tool the persona holds under both allow and requireApproval', async () => {
+      setCapabilities(['memory.access'], ['memory.access']);
+      bridge = new HostToolsBridge(mockCtx);
+      const result = await bridge.executeInProcess('memory.access', { operation: 'list' }, inProcessContext);
+      expect(result.status).toBe('error');
+      expect(result.denied).toBe(true);
+      expect(result.error).toContain('requires approval');
+      expect(mockCtx.repos.memory.findByThread).not.toHaveBeenCalled();
+    });
+
+    it('turns a handler exception into an error result', async () => {
+      vi.mocked(mockCtx.repos.memory.findByThread).mockImplementation(() => {
+        throw new Error('db exploded');
+      });
+      bridge = new HostToolsBridge(mockCtx);
+      const result = await bridge.executeInProcess('memory.access', { operation: 'list' }, inProcessContext);
+      expect(result.status).toBe('error');
+      expect(result.denied).toBeUndefined();
+      expect(result.error).toContain('db exploded');
+    });
+
+    it('returns a timeout result when the handler outlives the time limit', async () => {
+      vi.useFakeTimers();
+      try {
+        // The memory handler is synchronous, so stall the dispatch itself.
+        bridge = new HostToolsBridge(mockCtx);
+        vi.spyOn(bridge as any, 'dispatch').mockReturnValue(new Promise(() => {}));
+        const pending = bridge.executeInProcess('memory.access', { operation: 'list' }, inProcessContext);
+        await vi.advanceTimersByTimeAsync(5 * 60 * 1000 + 1);
+        const result = await pending;
+        expect(result.status).toBe('timeout');
+        expect(result.denied).toBeUndefined();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('accepts the MCP spelling of a tool name', async () => {
+      bridge = new HostToolsBridge(mockCtx);
+      const result = await bridge.executeInProcess('memory_access', { operation: 'list' }, inProcessContext);
+      expect(result.status).toBe('success');
     });
   });
 });

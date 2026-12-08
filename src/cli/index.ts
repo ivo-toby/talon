@@ -38,6 +38,14 @@ import { configShowCommand } from './commands/config-show.js';
 import { addScheduleCommand } from './commands/add-schedule.js';
 import { authMcp, AuthMcpError } from './commands/auth-mcp.js';
 import { listSchedulesCommand } from './commands/list-schedules.js';
+import {
+  DEFAULT_RUN_LIMIT,
+  SCRIPT_NAME_PATTERN,
+  scriptDiffCommand,
+  scriptListCommand,
+  scriptRunsCommand,
+  scriptShowCommand,
+} from './commands/script.js';
 import { removeScheduleCommand } from './commands/remove-schedule.js';
 import { setScheduleOriginCommand } from './commands/set-schedule-origin.js';
 import { runSubAgentCommand } from './commands/run-subagent.js';
@@ -578,6 +586,8 @@ program
     '--prompt-file <name>',
     "Prompt file basename in the persona's prompts/ dir (without .md), resolved by the scheduler at fire time",
   )
+  .option('--script <name>', 'Stored script of the persona to run (mutually exclusive with --prompt and --prompt-file)')
+  .option('--input <json>', 'JSON input of the script run (needs --script)')
   .option(
     '--origin <chatId>',
     'Chat the schedule serves (e.g. a Telegram chat_id or <chat_id>:<topic_id>): outbound defaults to it and memory tools reach it with scope "conversation"',
@@ -591,18 +601,38 @@ program
       label: string;
       prompt?: string;
       promptFile?: string;
+      script?: string;
+      input?: string;
       origin?: string;
       config: string;
     }) => {
-      if (opts.prompt && opts.promptFile) {
-        console.error('Error: --prompt and --prompt-file are mutually exclusive');
-        process.exit(1);
-        return;
-      }
-      if (!opts.prompt && !opts.promptFile) {
-        console.error('Error: provide one of --prompt or --prompt-file');
-        process.exit(1);
-        return;
+      if (opts.script !== undefined) {
+        if (opts.prompt !== undefined || opts.promptFile !== undefined) {
+          console.error('Error: --script is mutually exclusive with --prompt and --prompt-file');
+          process.exit(1);
+          return;
+        }
+        if (!SCRIPT_NAME_PATTERN.test(opts.script)) {
+          console.error(`Error: invalid script name "${opts.script}"`);
+          process.exit(1);
+          return;
+        }
+      } else {
+        if (opts.input !== undefined) {
+          console.error('Error: --input needs --script');
+          process.exit(1);
+          return;
+        }
+        if (opts.prompt && opts.promptFile) {
+          console.error('Error: --prompt and --prompt-file are mutually exclusive');
+          process.exit(1);
+          return;
+        }
+        if (!opts.prompt && !opts.promptFile) {
+          console.error('Error: provide one of --prompt, --prompt-file or --script');
+          process.exit(1);
+          return;
+        }
       }
       await addScheduleCommand({
         persona: opts.persona,
@@ -611,6 +641,8 @@ program
         label: opts.label,
         ...(opts.prompt !== undefined ? { prompt: opts.prompt } : {}),
         ...(opts.promptFile !== undefined ? { promptFile: opts.promptFile } : {}),
+        ...(opts.script !== undefined ? { script: opts.script } : {}),
+        ...(opts.input !== undefined ? { input: opts.input } : {}),
         ...(opts.origin !== undefined ? { origin: opts.origin } : {}),
         configPath: opts.config,
       });
@@ -991,6 +1023,100 @@ program
       authDir: opts.authDir,
       timeout,
     });
+  });
+
+// ---------------------------------------------------------------------------
+// Script commands (read-only)
+// ---------------------------------------------------------------------------
+
+/** Parses an optional version number option. Exits with an error when it is not a positive integer. */
+function parseVersionOption(flag: string, value: string | undefined): number | undefined {
+  if (value === undefined) return undefined;
+  const parsed = Number(value);
+  if (!Number.isInteger(parsed) || parsed < 1) {
+    console.error(`${flag} must be a positive integer`);
+    process.exit(1);
+  }
+  return parsed;
+}
+
+const script = program
+  .command('script')
+  .description('Show stored scripts, their versions and runs (read-only)');
+
+script
+  .command('list')
+  .description('List stored scripts with their newest, approved and last-run state')
+  .option('--persona <name>', 'Filter by persona name')
+  .option('--config <path>', 'Path to talond.yaml', DEFAULT_CONFIG_PATH)
+  .action(async (opts: { persona?: string; config: string }) => {
+    await scriptListCommand({ configPath: opts.config, persona: opts.persona });
+  });
+
+script
+  .command('show <persona> <name>')
+  .description('Show the versions of a script, optionally with its code')
+  .option('--version <n>', 'Show only this version number')
+  .option('--code', 'Print the files of the version (the newest unless --version is given)')
+  .option('--config <path>', 'Path to talond.yaml', DEFAULT_CONFIG_PATH)
+  .action(
+    async (
+      persona: string,
+      name: string,
+      opts: { version?: string; code?: boolean; config: string },
+    ) => {
+      let version: number | undefined;
+      if (opts.version !== undefined) {
+        version = Number(opts.version);
+        if (!Number.isInteger(version) || version < 1) {
+          console.error('--version must be a positive integer');
+          process.exit(1);
+          return;
+        }
+      }
+      await scriptShowCommand({
+        configPath: opts.config,
+        persona,
+        name,
+        ...(version !== undefined ? { version } : {}),
+        ...(opts.code !== undefined ? { code: opts.code } : {}),
+      });
+    },
+  );
+
+script
+  .command('diff <persona> <name>')
+  .description('Show the added and removed files and the diff between two versions of a script')
+  .option('--from <n>', 'Older version to compare against (default: its baseline)')
+  .option('--to <n>', 'Newer version (default: the newest)')
+  .option('--config <path>', 'Path to talond.yaml', DEFAULT_CONFIG_PATH)
+  .action(
+    async (persona: string, name: string, opts: { from?: string; to?: string; config: string }) => {
+      const from = parseVersionOption('--from', opts.from);
+      const to = parseVersionOption('--to', opts.to);
+      await scriptDiffCommand({
+        configPath: opts.config,
+        persona,
+        name,
+        ...(from !== undefined ? { from } : {}),
+        ...(to !== undefined ? { to } : {}),
+      });
+    },
+  );
+
+script
+  .command('runs <persona> <name>')
+  .description('List the recent runs of all versions of a script')
+  .option('--limit <n>', 'Maximum number of runs to show', String(DEFAULT_RUN_LIMIT))
+  .option('--config <path>', 'Path to talond.yaml', DEFAULT_CONFIG_PATH)
+  .action(async (persona: string, name: string, opts: { limit: string; config: string }) => {
+    const limit = Number(opts.limit);
+    if (!Number.isInteger(limit) || limit < 1) {
+      console.error('--limit must be a positive integer');
+      process.exit(1);
+      return;
+    }
+    await scriptRunsCommand({ configPath: opts.config, persona, name, limit });
   });
 
 // ---------------------------------------------------------------------------

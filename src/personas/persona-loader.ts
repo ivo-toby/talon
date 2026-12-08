@@ -18,6 +18,7 @@ import { ok, err, type Result } from 'neverthrow';
 import matter from 'gray-matter';
 import type pino from 'pino';
 import { PersonaError } from '../core/errors/index.js';
+import { isBuiltinProfileName } from '../subagents/background/builtin-profiles.js';
 import type { PersonaRepository } from '../core/database/repositories/persona-repository.js';
 import type { PersonaConfig } from '../core/config/config-types.js';
 import { mergeCapabilities, validateCapabilityLabels } from './capability-merger.js';
@@ -72,6 +73,18 @@ export class PersonaLoader {
         return err(result.error);
       }
       loaded.push(result.value);
+    }
+
+    // A persona named like a built-in background profile wins over it.
+    for (const persona of loaded) {
+      if (isBuiltinProfileName(persona.config.name)) {
+        this.logger.warn(
+          { persona: persona.config.name },
+          `Persona "${persona.config.name}" has the name of a built-in background profile; ` +
+            'the built-in profile of that name is not available while the persona exists. ' +
+            'Rename the persona to make the built-in profile available.',
+        );
+      }
     }
 
     // Cross-persona check: a scoped `persona.send:<name>` that names no
@@ -273,6 +286,14 @@ export class PersonaLoader {
         this.logger.warn(
           { persona: config.name },
           'persona combines channel.attach with nativeTools: true, so it can send any host file it can read as an attachment; only expose it to trusted users',
+        );
+      }
+      if (hasCapabilityPrefix(resolvedCapabilities, 'script.manage')) {
+        // A host shell can write the database, so the agent can mark its own
+        // script version approved. Scripts still work and save tokens.
+        this.logger.warn(
+          { persona: config.name },
+          'persona combines script.manage with nativeTools: true; script approval is not a security boundary for it, because the agent can change the database',
         );
       }
     }

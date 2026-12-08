@@ -24,7 +24,8 @@ function createTestDb(): Database.Database {
       timeout_minutes     INTEGER NOT NULL DEFAULT 30,
       parent_traceparent  TEXT,
       sandbox_enabled     INTEGER NOT NULL DEFAULT 0,
-      primary_execution_env_id TEXT
+      primary_execution_env_id TEXT,
+      profile_name        TEXT
     );
 
     CREATE INDEX idx_background_tasks_status ON background_tasks(status);
@@ -58,6 +59,14 @@ describe('BackgroundTaskRepository', () => {
     sandboxEnabled: false,
     primaryExecutionEnvId: null,
   };
+
+  it('stores the profile name', () => {
+    const task = repo.create({ ...baseInput, profileName: 'researcher' })._unsafeUnwrap();
+    expect(task.profileName).toBe('researcher');
+    const row = db.prepare('SELECT profile_name FROM background_tasks WHERE id = ?').get('task-1');
+    expect(row).toEqual({ profile_name: 'researcher' });
+    expect(repo.findById('task-1')._unsafeUnwrap()?.profileName).toBe('researcher');
+  });
 
   it('creates a task with timestamps', () => {
     const result = repo.create(baseInput);

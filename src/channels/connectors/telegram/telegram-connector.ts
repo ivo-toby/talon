@@ -1109,7 +1109,8 @@ export class TelegramConnector implements ChannelConnector {
 
   /**
    * For group messages: check if the text/caption contains the bot's @mention
-   * (detected via Telegram entities for precision) or starts with a configured
+   * (detected via Telegram entities for precision), starts with a command
+   * addressed to this bot (`/cmd@own_bot`), or starts with a configured
    * trigger word.
    *
    * Returns the stripped content on a match — possibly the empty string when
@@ -1136,6 +1137,19 @@ export class TelegramConnector implements ChannelConnector {
             return stripped;
           }
         }
+      }
+    }
+
+    // A command addressed to this bot (`/approve@my_bot CODE`, `/stop@my_bot`)
+    // starts the message and counts as addressing the bot. The text is kept
+    // whole: the pipeline's command handlers parse the `@name` themselves. A
+    // command for another bot, or one without `@`, does not match here.
+    const first = entities[0];
+    if (botUsername && first?.type === 'bot_command' && first.offset === 0) {
+      const command = text.slice(first.offset, first.offset + first.length).toLowerCase();
+      const at = command.indexOf('@');
+      if (at !== -1 && command.slice(at + 1) === botUsername.toLowerCase()) {
+        return text.trim();
       }
     }
 

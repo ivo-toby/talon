@@ -143,8 +143,18 @@ backgroundAgent:
   enabled: true
   maxConcurrent: 2
   defaultTimeoutMinutes: 30
-  defaultProvider: claude-code
+  # No defaultProvider: openai-compatible is enabled below, so it is the default.
+  # Not set means: an enabled openai-compatible, else an enabled claude-code,
+  # else the first enabled provider.
   providers:
+    openai-compatible:
+      enabled: true
+      command: node
+      contextWindowTokens: 256000
+      options:
+        baseUrl: ${OLLAMA_BASE_URL}
+        defaultModel: ${OLLAMA_AGENT_MODEL}
+        providerId: ollama
     claude-code:
       enabled: true
       command: claude

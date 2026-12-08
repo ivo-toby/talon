@@ -297,6 +297,13 @@ describe('packaged tool instructions reach the build output', () => {
   });
 });
 
+describe('packaged built-in background profiles reach the build output', () => {
+  it('npm build script copies templates/background-profiles into dist/templates', () => {
+    const pkg = JSON.parse(readRepoFile('package.json')) as { scripts: Record<string, string> };
+    expect(pkg.scripts.build).toMatch(/cp -R templates\/background-profiles\/? dist\/templates\//);
+  });
+});
+
 describe('.github/workflows/release.yaml — per-target native gate execution', () => {
   type WorkflowStep = { uses?: string; with?: Record<string, unknown> };
   let talonImageStep: WorkflowStep | undefined;

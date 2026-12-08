@@ -96,6 +96,7 @@ integration, or automation is safe without your configuration and review.
 - **Skills** — Modular prompt and tool bundles with lazy loading (metadata-only in system prompt, full content on demand)
 - **MCP integration** — Connect external MCP tool servers via stdio, HTTP, or SSE; Talon applies persona policy to its own host-tools bridge
 - **Image understanding** — Upload photos on Telegram, WhatsApp, or email; a configurable vision sub-agent answers questions about them and saves textual Findings. The main agent stays text-only. See [Images](#images)
+- **Scripts**: a schedule can run an approved TypeScript script in a Docker container with no model in the loop. You approve the dry-run behavior with a one-time code in the chat. Off by default. See [Scripts](#scripts)
 
 ### Provider choice
 
@@ -174,8 +175,16 @@ agentRunner:
 backgroundAgent:
   enabled: true
   maxConcurrent: 3
-  defaultProvider: claude-code
+  defaultProvider: openai-compatible
   providers:
+    openai-compatible:
+      enabled: true
+      command: node
+      contextWindowTokens: 256000
+      options:
+        baseUrl: http://mac.local:11434/v1
+        defaultModel: qwen3-coder:30b
+        providerId: ollama-mac
     claude-code:
       enabled: true
       command: claude
@@ -497,6 +506,7 @@ dataDir: data
 | `images`               | Image ingestion limits and normalized-file retention (fixed until restart)    |
 | `langfuse`             | Langfuse observability: API keys, base URL, environment, flush settings       |
 | `sprites`              | Sprites.dev execution environments: token, resource limits, defaults          |
+| `scripts`              | Model-written scripts in a Docker container: image, limits, approval lifetime. See [Scripts](#scripts) |
 | `sandbox` / `ipc`      | Sandbox runtime limits and IPC socket/polling settings                        |
 | `logLevel` / `dataDir` | Runtime logging level and data root                                           |
 
@@ -547,22 +557,29 @@ backgroundAgent:
   enabled: true
   maxConcurrent: 3
   defaultTimeoutMinutes: 30
-  defaultProvider: claude-code
+  # defaultProvider is not set: with openai-compatible enabled below, it is the default
   providers:
+    openai-compatible:
+      enabled: true
+      command: node
+      contextWindowTokens: 256000
+      options:
+        baseUrl: ${OLLAMA_BASE_URL}
+        defaultModel: ${OLLAMA_AGENT_MODEL}
+        providerId: ollama
     claude-code:
       enabled: true
       command: claude
       contextWindowTokens: 200000
-    # Any of the other providers (gemini-cli, codex-cli, openai-compatible)
-    # can be enabled here the same way they are in `agentRunner.providers`.
+    # gemini-cli and codex-cli can be enabled here the same way they are in `agentRunner.providers`.
 ```
 
-| Option                  | Meaning                                                          |
-| ----------------------- | ---------------------------------------------------------------- |
-| `enabled`               | Globally enable or disable background workers                    |
-| `maxConcurrent`         | Maximum number of background provider workers allowed at once    |
-| `defaultTimeoutMinutes` | Default wall-clock timeout when a tool call does not provide one |
-| `defaultProvider`       | Provider used for tasks that do not specify one explicitly       |
+| Option                  | Meaning                                                                             |
+| ----------------------- | ----------------------------------------------------------------------------------- |
+| `enabled`               | Globally enable or disable background workers                                       |
+| `maxConcurrent`         | Maximum number of background provider workers allowed at once                       |
+| `defaultTimeoutMinutes` | Default wall-clock timeout when a tool call does not provide one                    |
+| `defaultProvider`       | Provider used for tasks that do not name one. Not set: an enabled `openai-compatible`, else an enabled `claude-code`, else the first enabled provider. An explicit value is kept |
 | `providers`             | Per-provider config; mirrors `agentRunner.providers`             |
 
 ##### Per-persona override
@@ -600,7 +617,7 @@ backgroundAgent:
   enabled: true
   maxConcurrent: 2
   defaultTimeoutMinutes: 30
-  defaultProvider: openai-compatible # or keep claude-code and opt in per task
+  # no defaultProvider: openai-compatible is enabled here, so it is the default
   providers:
     openai-compatible:
       enabled: true
@@ -617,7 +634,7 @@ Notes:
 - **Credentials are shared.** The background factory resolves them the same way the foreground one does — `auth.providers.<options.providerId>` first (e.g. `auth.providers.ollama`), falling back to `auth.providers.openai-compatible`. Nothing extra under `auth:` is needed if the agentRunner entry already works.
 - **Background runs don't stream.** The wrapper still runs Mastra's streaming API internally, but only emits a terminal summary on stdout and writes the full response to a temp `last-message.txt` file. This bypasses the 100 KB stdout buffer cap, so long outputs are never truncated.
 - **Tool calls still execute.** The background worker uses the same filtered host-tools MCP bridge as `claude-code`/`codex-cli` background workers; per-persona capabilities apply. Tool-call messages just aren't streamed to a channel because background runs don't have a live connection.
-- **Per-task override.** If you'd rather keep `defaultProvider: claude-code` and only route specific tasks through `openai-compatible`, pass the provider explicitly when dispatching the background task (same mechanism as routing to `codex-cli`).
+- **Per-task override.** Pass a provider explicitly when you dispatch a background task (same mechanism as routing to `codex-cli`). Built-in profiles run only on `openai-compatible`, so keep that provider for them.
 
 To let a persona use the feature, grant `subagent.background`:
 
@@ -628,6 +645,30 @@ personas:
       allow:
         - subagent.background
 ```
+
+#### Built-in background profiles
+
+Talon ships two background profiles for research and script building:
+
+- `researcher` finds out what a tool returns before you promise it. Spawn it with `action: "spawn"`, `profile: "researcher"` and `wait: true`. Set `tools` to 1 to 10 read tools, each named `<server>.<tool>`. Put one question in `prompt`. It returns `result`, at most 4,000 characters. The researcher needs the script runtime. When scripts are disabled, the spawn fails with `built-in researcher needs the script runtime`. The read tools must come from MCP servers in the skills of the calling persona.
+- `script-writer` writes and tests one script from an approved specification. Spawn it with `action: "spawn"`, `profile: "script-writer"` and `wait: true`. Put the full `spec.md` and the research answers in `prompt`. It returns the script name, the `versionId`, the test result and unfinished parts. It never requests approval. The calling persona needs `script.manage`.
+
+A built-in agent sees only its task, so put everything it needs in the task. A wait lasts at most 30 minutes. On timeout the call returns `status: "running"`, and the result arrives later as a message.
+
+A wait has these limits:
+
+- Only a main agent on `openai-compatible` waits. Its MCP client gives a host tool call the full 30 minutes. Claude Code, Codex CLI and Gemini CLI use shorter tool call timeouts. On those providers `wait: true` acts as `wait: false`. The call returns `status: "running"` with a `note`, and the result arrives as a message.
+- A wait ends 30 seconds before the main agent's own query timeout (`queryTimeoutMinutes`, default 10). With less than 30 seconds left, the spawn does not wait at all.
+- `/stop` cancels a task that the run still waits for.
+- When the run ends any other way (it finishes, times out or fails), the task keeps running. Its result arrives as a message.
+
+Built-in profiles run only on a background provider that enforces MCP `allowedTools`. Today only `openai-compatible` does. Other providers need a filtering MCP proxy first, which [issue #363](https://github.com/ivo-toby/talon/issues/363) tracks.
+
+> **Default provider:** when `backgroundAgent.defaultProvider` is not set, it is an enabled `openai-compatible`, else an enabled `claude-code`, else the first enabled provider under `backgroundAgent.providers` in config order. A config that sets nothing and keeps `claude-code` enabled keeps running its background agents on `claude-code`. An explicit value is kept as it is. The daemon logs a warning at startup only for an explicit default that is not enabled there. Spawns then use the first enabled provider, and the warning names it. Built-in profiles fail unless that provider enforces `allowedTools`.
+
+A persona with the name `researcher` or `script-writer` wins over the built-in profile of that name: `profile: "researcher"` then spawns the persona. Talon logs a warning at start and on reload, and the built-in profile is not available until you rename the persona. To run built-in profiles, enable `openai-compatible` under `backgroundAgent.providers`, with `options.baseUrl` and `options.defaultModel` set. It then becomes the default when you do not set `defaultProvider`. A persona whose own `provider` is enabled under `backgroundAgent.providers` runs its background agents on that provider instead. For such a persona, set `backgroundProvider: openai-compatible` to run built-in profiles.
+
+Parallel tool calls: When the main agent runs on `openai-compatible`, Mastra runs up to 10 tool calls from one step at the same time. This is the Mastra default tool call concurrency of 10. Talon does not set a lower limit. At most `backgroundAgent.maxConcurrent` (default 3) background tasks run at once. A spawn with `wait: true` waits for a free slot within the same wait bound, then fails. A run that stops or ends during that slot wait starts nothing. If any tool in the active set needs approval or can suspend, all tool calls run one at a time. This comes from reading the code and is not verified in a live run.
 
 ---
 
@@ -679,7 +720,7 @@ The agent sees the second message between its tool calls, marked as sent while i
 Send `/stop` or `/cancel` in a conversation to abort the agent run that is working on it. The command is answered by Talon itself, in every chat channel (Telegram, Slack, Discord, WhatsApp, email, terminal):
 
 - It is handled before queueing, so it never waits behind the run it should stop, and it is never stored as a message or shown to the agent.
-- Only a sender who passes the chat's normal gates (`allowedChatIds`, allowed senders, group rules such as `requireMention`) can use it. In a Telegram group with `requireMention`, send `@YourBot /stop` or reply to one of the bot's messages with `/stop`; `/stop@OtherBot` is ignored.
+- Only a sender who passes the chat's normal gates (`allowedChatIds`, allowed senders, group rules such as `requireMention`) can use it. In a Telegram group with `requireMention`, send `/stop@YourBot`, send `@YourBot /stop`, or reply to one of the bot's messages with `/stop`. A plain `/stop` and `/stop@OtherBot` are ignored.
 - Talon replies `Stopped.`, or `Nothing is running.` when no run is in flight.
 - The whole message must be the command, apart from leading bot mentions: in a Slack channel, where Talon only sees messages that mention it, send `@YourBot /stop`. A reply in a Slack thread is a separate conversation from the channel message that started the run, so `/stop` there answers "Nothing is running." An email reply that quotes the previous mail is a normal message, and Slack's client may treat a bare `/stop` as a slash command (start it with a space or a mention, or use the CLI).
 - A stop that arrives after the agent finished working (while its answer is being delivered) answers "Nothing is running.": the answer is already on its way.
@@ -841,7 +882,7 @@ channels:
 - **Outbound**: `sendMessage` with MarkdownV2 parse mode; native replies via `reply_parameters`; reactions via `setMessageReaction`
 - **Idempotency key**: `update_id`
 - **Thread mapping**: `chat_id`, or `chat_id:message_thread_id` for a message inside a topic
-- **Group chats**: off by default. With `allowGroupChats: true` the bot answers an @mention, a trigger word, or a native reply to one of its own messages. Add `requireMention: false` to answer every message in the group, which suits a forum group where each topic is a conversation with the bot. Three things to know:
+- **Group chats**: off by default. With `allowGroupChats: true` the bot answers an @mention, a trigger word, a command addressed to it (`/command@YourBot`), or a native reply to one of its own messages. Add `requireMention: false` to answer every message in the group, which suits a forum group where each topic is a conversation with the bot. Three things to know:
   - Telegram only delivers every group message when the bot is a group administrator or has Group Privacy turned off in BotFather.
   - Set `allowedChatIds` alongside it. Without an allow-list the bot answers everything in any group it is added to, and logs a warning at startup.
   - Every member of an allowed group can talk to the bot, and each message is one agent run.
@@ -1202,7 +1243,9 @@ Tools are gated by scoped capability labels. Anything not listed in a persona's
 capability configuration is denied by default. Today, tools listed in either
 `allow` or `requireApproval` are exposed to the provider runtime. The latter
 field is reserved for bridge-level approval enforcement; it does not currently
-prompt a user or block execution.
+prompt a user or block execution. The one exception is `script.run`: in
+`requireApproval`, it asks the user in the chat before each run that the agent
+starts. See [Scripts](#scripts).
 
 | Capability               | Description                                                                 |
 | ------------------------ | --------------------------------------------------------------------------- |
@@ -1218,6 +1261,8 @@ prompt a user or block execution.
 | `subagent.invoke`        | Invoke sub-agents for delegated tasks                                       |
 | `subagent.background`    | Launch and manage background workers                                        |
 | `execution.env`          | Manage sandboxed Sprite execution environments                              |
+| `script.manage:own`      | Write, test and send scripts for approval                                   |
+| `script.run:<name>`      | Run that approved script. `script.run:*` covers all scripts of the persona  |
 
 ### Capability Resolution
 
@@ -1490,6 +1535,7 @@ subagents:
 | `provider`        | Provider slot: `anthropic`, `openai`, `google`, `ollama`, `claude-code`, or `codex-sandbox` (required)                    |
 | `name`            | Model name as the provider expects it (required)                                                                         |
 | `maxTokens`       | Max output tokens; falls back to the manifest value. Advisory for subscription-backed adapters                          |
+| `contextWindowTokens` | Context window of this model. On `session-observer` and `session-reflector` models it sets the observer transcript cap and the reflector input check (see [Context budget](docs/context-management.md#context-budget)) |
 | `timeoutMs`       | Per-model wall-clock timeout. On expiry the runner aborts the in-flight AI SDK call and fails over to the next model     |
 | `providerOptions` | Free-form record forwarded to the AI SDK call. Use this for vendor-specific knobs (see `providerOptions` below)         |
 
@@ -1860,9 +1906,8 @@ Agent run completes → selected trigger metric exceeds threshold?
             │ [Latest session summary / recent observations,      │
             │  bounded by a char budget]                          │
             │ ### Recent Messages                                 │
-            │ [Turns AFTER the most recent rotation, up to        │
-            │  recentMessageCount, tagged as                      │
-            │  "[previous turn, user]: ..."]                      │
+            │ [Every turn AFTER the most recent rotation (safety  │
+            │  cap 200), tagged as "[turn N, user, <time>]: ..."] │
             └─────────────────────────────────────────────────────┘
 ```
 
@@ -1870,10 +1915,10 @@ Agent run completes → selected trigger metric exceeds threshold?
 
 - **80K threshold** — leaves headroom for current turn I/O (~10-20K) within Sonnet's 200K window. Fresh sessions start at ~10-15K, giving ~70K of organic conversation before the next rotation.
 - **Summaries are memory items** — stored as `memory_items` with type `summary`, so they're subject to `memory-groomer` consolidation. Old summaries get merged/pruned automatically.
-- **Daemon-side, not agent-side** — the agent never knows its session was rotated. Context injection happens in the system prompt before the agent sees its first message.
+- **Daemon-side, not agent-side** — the agent never knows its session was rotated. The system prompt stays stable so prompt-prefix caches stay valid. The history block and the current time go at the start of the live prompt, before the user's message. Voice runs keep the time in the system prompt.
 - **Awaited, not fire-and-forget** — rotation completes before the next queue item is processed, preventing race conditions.
-- **Prompt injection mitigation** — injected historical content is framed as "prior-conversation state" and replayed turns use bracketed state tags (`[previous turn, user]: …`) rather than `User:` / `Assistant:` role markers, so the main agent doesn't mistake historical context for live instructions. Recent Messages is scoped to turns AFTER the most recent rotation via `metadata.rotatedThroughTs`; pre-rotation turns are already compressed in the summary/observation.
-- **Bounded observation replay** — for the observational-memory path, the ContextAssembler replays observations up to a character budget (~20K) rather than concatenating the full log. This keeps prompt size flat over the thread's lifetime while preserving the newest state snapshot plus recent consolidated history.
+- **Prompt injection mitigation** — injected historical content is framed as "prior-conversation state" and replayed turns use bracketed state tags (`[turn N, user, <time>]: …`) rather than `User:` / `Assistant:` role markers, so the main agent doesn't mistake historical context for live instructions. Recent Messages holds every turn AFTER the most recent rotation via `metadata.rotatedThroughTs` (safety cap 200), so rotation, not a fixed window, bounds the history; pre-rotation turns are already compressed in the summary/observation.
+- **Bounded observation replay** — for the observational-memory path, the ContextAssembler replays observations up to a character budget (`max(20,000, reflectionThresholdChars)`) rather than concatenating the full log. This keeps prompt size flat over the thread's lifetime while preserving the newest state snapshot plus recent consolidated history.
 - **Scheduled messages keep the session** — when a scheduled task (or another conversation, or a background task) sends into a chat with `channel.send` or `channel.broadcast`, the chat's provider session is kept. The next resumed run in that chat is shown every message it missed, oldest first, ahead of the user's message:
 
   ```
@@ -1886,7 +1931,7 @@ Agent run completes → selected trigger metric exceeds threshold?
 
   "Missed" is worked out from the database (outbound rows from other threads' runs since the session's last completed run), so a daemon restart between the send and the reply loses nothing, and each message is shown once. A run that fails shows them again on the retry. At most 20 messages and 16,000 characters are shown; older ones are counted in an `[N earlier messages … are omitted]` line. Fresh sessions get the messages from Recent Messages instead. Voice, A2A and schedule runs never resume a session, so they are unaffected.
 - **Summarizer falls back to the main model on openai-compatible** — the observer, reflector and legacy summarizer default to a hosted model. When none of a summarizer's models resolves from the configuration at startup (no API key, for example; this is a config check, not a network call), an openai-compatible provider runs it on its own endpoint and `options.defaultModel` instead, so rotation works without any cost beyond the main model. The fallback uses the provider's base URL, credential, `options.headers` and `options.providerOptions`, always over Chat Completions (also for a provider with `apiMode: responses`), with the summarizer's output budget capped at a quarter of `contextWindowTokens`. It needs `options.defaultModel`; the daemon logs which summarizer runs on which model, or why there is no fallback. A `subagents.<name>` override is never replaced, not even when it does not resolve (rotation then stays off and a warning says so). Claude Code and Codex compact their own sessions and get no fallback; neither does Gemini. Bindings are made at startup; a config reload does not change them.
-- **Stateless providers observe on window overflow** — a provider without a provider-side session (openai-compatible without `sessionMode: previous_response_id`, Gemini CLI) rebuilds its context every run, so its prompt rarely reaches `thresholdRatio` and the usage trigger alone would leave everything between the last observation and the recent window unseen. With `summarizer: session-observer`, once `2 × recentMessageCount` messages are unobserved, the observer compresses all but the newest `recentMessageCount` and the observation boundary moves to the last observed message. These runs are shown up to `2 × recentMessageCount` recent messages, so every message is either in the observation log or shown verbatim. The observer runs roughly once per `recentMessageCount` messages; no session is rotated, no `continue` is queued, and a stale pre-roll tail is removed. The legacy `session-summarizer` re-summarizes the whole thread and does not do this; use `session-observer` for stateless providers.
+- **Stateless providers observe on window overflow** — a provider without a provider-side session (openai-compatible without `sessionMode: previous_response_id`, Gemini CLI) rebuilds its context every run, so its prompt rarely reaches `thresholdRatio` and the usage trigger alone would leave everything between the last observation and the recent window unseen. With `summarizer: session-observer`, once `2 × recentMessageCount` messages are unobserved, the observer compresses all but the newest `recentMessageCount` and the observation boundary moves to the last observed message. These runs are shown up to `2 × recentMessageCount` recent messages, so every message is either in the observation log or shown verbatim. The observer runs roughly once per `recentMessageCount` messages; no session is rotated, no `continue` is queued, and a stale pre-roll tail is removed. The legacy `session-summarizer` re-summarizes the whole thread and does not do this; use `session-observer` for stateless providers. The usage trigger itself also counts the tool output of the run, which the next run never replays. For a stateless provider the roller therefore rotates on the usage trigger only when the stored history since the last observation fills at least a tenth of `contextWindowTokens`. Below that, a run full of tool output does not rotate.
 - **Durable completion state** — each observation persists `taskComplete` in metadata. When the observer flags the prior turn as complete, the assembler suppresses "Current task:" / "Next step:" hints so stale task pointers don't survive rotation and cause the agent to re-enter old work.
 
 **Files:** `src/daemon/context-roller.ts`, `src/daemon/context-assembler.ts`
@@ -1911,7 +1956,7 @@ Date: 2026-04-07
 
 When the observation log exceeds 40K characters, the `session-reflector` sub-agent consolidates — merging related observations, dropping superseded context, and preserving important decisions. This gives the agent long-term memory that survives many rotations. The reflector carries `taskComplete`, `currentTask`, `suggestedContinuation`, and the rotation-snapshot timestamp forward onto the consolidated row.
 
-Each observation also carries `taskComplete`, `currentTask`, and `suggestedContinuation` metadata. When `taskComplete` is true, hints are neither persisted nor surfaced — so the agent resumes only when there is genuinely unfinished work, and stale task pointers don't drift across rotations.
+Each observation also carries `taskComplete`, `currentTask`, and `suggestedContinuation` metadata. When `taskComplete` is true, hints are neither persisted nor surfaced — so the agent resumes only when there is genuinely unfinished work, and stale task pointers don't drift across rotations. A stateless provider gets an automatic "continue" after a rotation only for unfinished work that does not wait for the user. If the agent's last message ends with a question, or the observer sets `waitingForUser` (the agent asked a question, proposed a plan or specification, or asked for approval), Talon sends no "continue" and the agent waits for the user's answer.
 
 **Priority levels:** 🔴 high (critical decisions, goals, deadlines) · 🟡 medium (questions, preferences, conditional info) · 🟢 low (ephemeral context, minor details)
 
@@ -1924,6 +1969,8 @@ contextManagement:
   recentMessageCount: 10
   summarizer: session-observer # enables observational memory
   reflectionThresholdChars: 40000 # observation-log size that triggers session-reflector (default 40000)
+  # Rotation bounds the replayed history. Talon derives the observer transcript cap and the
+  # observation replay budget from these values: see docs/context-management.md#context-budget
 
 # 2. Add the observer and reflector to the persona's subagents list
 personas:
@@ -2383,9 +2430,9 @@ exponents); the CLI rejects invalid values before writing any file.
 ```bash
 npx talonctl setup --config talond.yaml --data-dir data
 npx talonctl add-channel --name work-slack --type slack
-npx talonctl add-persona --name researcher --model claude-sonnet-5-5 --provider claude-code \
+npx talonctl add-persona --name web-researcher --model claude-sonnet-5-5 --provider claude-code \
   --capabilities "channel.send:slack,fs.read:*" --skills web-search
-npx talonctl add-skill --name web-search --persona researcher --format skillmd
+npx talonctl add-skill --name web-search --persona web-researcher --format skillmd
 npx talonctl add-mcp --skill web-search --name tavily \
   --transport stdio --command npx --args @anthropic-ai/mcp-web-search
 ```
@@ -2646,10 +2693,12 @@ If your upstream does not emit `prompt_tokens_details`, `cache_read_input_tokens
 | `--label <label>`      | Human-readable label (required)                                                                                                                       | —             |
 | `--prompt <prompt>`    | Inline prompt text. Mutually exclusive with `--prompt-file`.                                                                                          | —             |
 | `--prompt-file <name>` | Prompt file basename (without `.md`) under `personas/<persona>/prompts/`. Resolved by the scheduler at fire time. Mutually exclusive with `--prompt`. | —             |
+| `--script <name>`      | Name of a script of the persona. The schedule runs the approved version and starts no agent. Mutually exclusive with `--prompt` and `--prompt-file`.  | none          |
+| `--input <json>`       | Input for the script, as JSON. Only with `--script`.                                                                                                  | none          |
 | `--origin <chatId>`    | Chat the schedule serves (Telegram `chat_id`, or `<chat_id>:<topic_id>` for a topic). The schedule then runs on the same dedicated thread as one created from that chat with `schedule_manage`: `channel_send` defaults to the chat, and memory tools reach it with `scope: "conversation"`. Without it, CLI schedules share one `schedule:<persona>:<channel>` thread and have no chat. | —             |
 | `--config <path>`      | Path to talond.yaml                                                                                                                                   | `talond.yaml` |
 
-Exactly one of `--prompt` or `--prompt-file` must be provided. `--prompt-file` is preferred for reusable, long-form prompts (e.g. `--prompt-file braintoss` resolves to `personas/<persona>/prompts/braintoss.md` at fire time).
+Exactly one of `--prompt`, `--prompt-file` or `--script` must be provided. `--prompt-file` is preferred for reusable, long-form prompts (e.g. `--prompt-file braintoss` resolves to `personas/<persona>/prompts/braintoss.md` at fire time).
 
 **`list-schedules`** options:
 
@@ -2677,6 +2726,22 @@ npx talonctl add-schedule --persona assistant --channel my-telegram \
 
 npx talonctl list-schedules --persona assistant
 npx talonctl remove-schedule abc123
+```
+
+**`script`** shows the stored scripts. These commands read the database and need no running daemon.
+
+| Command | Description |
+| ------- | ----------- |
+| `script list [--persona <name>]` | Each script with its newest version, the approved version and the last run |
+| `script show <persona> <name> [--version <n>] [--code]` | The versions with state and hash. With `--code`, the files of one version |
+| `script diff <persona> <name> [--from <n>] [--to <n>]` | The added and removed files and the diff of each file, fixtures included |
+| `script runs <persona> <name> [--limit <n>]` | The last runs: trigger, mode, result, error code and start time. Default 20 |
+
+```bash
+npx talonctl script list --persona assistant
+npx talonctl script show assistant mail-intake --code
+npx talonctl add-schedule --persona assistant --channel my-telegram \
+  --cron "*/30 * * * *" --label "Mail intake" --script mail-intake --input '{"quiet":true}'
 ```
 
 ### Sub-Agent Testing
@@ -3128,7 +3193,7 @@ filesystem MCP server.
 |---|---|
 | The persona's `provider` (or `agentRunner.defaultProvider`) | Add `nativeTools: true`, or use another provider |
 | The persona's `backgroundProvider` | Add `nativeTools: true`, or use another provider |
-| The implicit background fallback, for personas with `subagent.background`: their own `provider` if it is enabled under `backgroundAgent.providers`, otherwise `backgroundAgent.defaultProvider` | Set a non-codex `backgroundProvider`, or add `nativeTools: true` |
+| The implicit background fallback, for personas with `subagent.background`: their own `provider` if it is enabled under `backgroundAgent.providers`, otherwise `backgroundAgent.defaultProvider` if enabled, else the first enabled background provider | Set a non-codex `backgroundProvider`, or add `nativeTools: true` |
 
 The error says whether native tools are off because the value is unset (the
 default) or because the persona sets `nativeTools: false`. Two cases can only
@@ -3372,6 +3437,223 @@ The tool call uses `promptFile` in place of `prompt` — they are mutually exclu
 ```
 
 Prompt files are read on demand when the schedule fires, so edits to the file take effect on the next execution without restarting the daemon. The `talonctl add-persona` command scaffolds an empty `prompts/` directory alongside the `personality/` folder.
+
+---
+
+## Scripts
+
+A script is a small TypeScript program that a model writes one time. Talon then runs it on a schedule with no model in the loop. A script calls tools directly, so a run costs no model tokens between the calls. The feature is off by default and experimental. Read Host safety before you turn it on.
+
+An agent writes the script with the `script_manage` tool and starts an approved script with the `script_run` tool. You approve each version in the chat before it can run.
+
+### How a script becomes active
+
+1. Talon stores the script as a version with a SHA-256 hash of its files. A version has at least four files (up to 20): `spec.md`, `script.ts`, `manifest.json` and `tests.json`.
+2. Talon runs the unit cases of `tests.json`. No tool runs in this step. Each tool call gets a fixed answer from the test case, and Talon compares the result on the host.
+3. Talon runs the script one time as a dry run on real data. Read tools run. Write tools do not run: Talon records each write and skips it.
+4. Talon sends a message to the chat. The message starts with the specification of the script, and then lists the write tools of the manifest, the use of the model, the channels, the tools that the script read, each write that the script wanted to do, and a one-time code. If the scheduled input is not the same as the dry-run input, the message says so. The message shows the recipient of each channel send in full. In the other writes, the short values come first at each level. Talon changes each run of blank, control and format characters in a text value to one space, and then cuts the value at 120 characters. If Talon cannot show the message in full, Talon sends no message and the version stays `tested`. This happens in these cases: not every write fits, a recipient is longer than 80 characters, holds a space or a control character, or is not text, a write line is longer than 600 characters, a write tool or channel name is longer than 60 characters, or the manifest lists more than 50 write tools or channels.
+5. You answer `/approve <code>` or `/reject <code>` in the same chat. The message pipeline handles this answer before a thread or an agent sees it, so a model cannot approve a script.
+6. A schedule that names the script runs the approved version.
+
+### The specification and `/code`
+
+Every version has a `spec.md` file in plain language. It has five headings: What, Where, When, Not and Steps. Dutch headings (Wat, Waar, Wanneer, Wat niet and Stappen) also work. Talon refuses a version without it. It also refuses a `spec.md` that has text before the first heading.
+
+Before it writes code, the agent asks you what the script should do, one question at a time. It shows the specification in the chat and waits for your yes.
+
+The approval message starts with `Agent's description:` and the specification. For a version with a baseline, it shows only the lines that changed. The message names the baseline, for example `Changes since v2 (approved):` and `Unchanged since v2 (approved): What, Where`. The baseline is the last approved version, else the newest earlier version whose files load, else none. A version made in another chat is never the baseline. Without a baseline, the full specification shows. Talon's facts follow: the writes, the model use, the channels and the planned dry-run writes. Talon writes these facts, not the agent. A long message is split into numbered parts that fit the channel.
+
+In the chat, `/code` shows the diff of the version against its baseline, without fixtures. Talon answers every message that starts with `/code` itself. It never reaches the agent. The first message names the script, the version, its state and the baseline, for example `Script mail-intake v3 (awaiting-approval), compared with v2 (approved).` or `Script mail-intake v3 (awaiting-approval), full files.` `/code <name>` picks a script that was made in this chat. If exactly one version of that script awaits approval in the chat, it shows that version. Otherwise it shows the newest version. `/code <name> full` sends every file in full, fixtures included, with no diff. Without a baseline, `/code` sends the full files without fixtures. A bare `/code` works only when the chat has exactly one open approval. Otherwise it asks for a name. `/code` works only in the chat where the script was made. It sends at most 12 messages.
+
+On the host, `talonctl script diff <persona> <name> [--from <n>] [--to <n>]` prints the added and removed files and the diff of each file. It includes fixtures. `talonctl script show <persona> <name> --code` prints `spec.md` too.
+
+Talon keeps a key in the file `script-approval.key` next to the database file. The database holds only a keyed hash of each code, so a reader of the database cannot find a code. If you move the database, move the key file too. If the key file is lost, open approval codes stop working and you ask for approval again.
+
+The code is valid for `approvalTtlMinutes` and works one time, only in the chat that got the message. In a group chat, each member can approve. After five wrong codes in ten minutes, Talon refuses each code from that chat for ten minutes and does not answer.
+
+The command is not case-sensitive, can carry a bot name (`/approve@my_bot <code>`) and can end with `.` or `!`. In a Telegram group with `requireMention`, these forms reach Talon: `/approve@my_bot <code>` (the bot name is the bot's own), `@my_bot /approve <code>`, and a native reply to a message of the bot with `/approve <code>`. A plain `/approve <code>` in such a group is dropped by the connector, as is a command for another bot. Talon claims these messages before an agent sees them:
+
+- In the chat that got the approval message: each message that holds the code but is not a valid command. This includes a message with an attachment. Talon scans the first 16,000 and the last 16,000 characters of a message. Talon also finds the code when it is part of a longer word, split by `-`, `_`, `.` or one space, written in full-width or other compatibility letters, or hidden with zero-width characters. Talon cancels the code and the version goes back to `tested`. If Talon cannot save the cancel, it answers that the code cannot be used here. The code then stays blocked for a leak scan and a command in another chat.
+- In another chat: a well-formed `/approve <code>` or `/reject <code>` with a valid code. Talon cancels the code. Free text in another chat is not checked.
+- In the chat that got the approval message: a message that starts with `/approve` or `/reject` but is not a valid command. Talon answers with the correct form.
+
+Each of these messages counts as a wrong attempt. In a chat that the attempt limit holds, Talon claims such a message and does not answer. If Talon cannot read the open approvals at start, Talon does not start.
+
+Before each scheduled run, Talon makes sure that the files on disk still match the approved hash. If a file changed, the run does not start.
+
+### Who can run a script
+
+Two capability labels control scripts. Add them to `capabilities` of the persona.
+
+| Label | Effect |
+| ----- | ------ |
+| `script.manage:own` | The agent can write, test and send a script for approval with `script_manage` |
+| `script.run:*` | The persona can run each of its approved scripts |
+| `script.run:<name>` | The persona can run the approved script with that name. Repeat the label for more scripts |
+
+A live run needs a `script.run` label that matches the script. The label can be in `allow` or in `requireApproval`. This applies to a run that the agent starts and to a run that a schedule starts. With no matching label, the script does not run.
+
+A `script.run` label in `requireApproval` adds a question for the agent. It wins over a matching label in `allow`.
+
+- If the agent starts the script with `script_run`, Talon sends a message with the input of the run and a code to the chat. The run starts after you answer `/approve <code>`.
+- If the agent attaches the script to a schedule, or changes such a schedule, Talon asks one time in the same way. The message shows the cron expression, the label and the input.
+- A scheduled run never asks. The schedule is your decision.
+
+The approval of a version is necessary in each case. No label removes it.
+
+To stop a script, remove its `script.run` label from the persona and reload, or remove its schedule.
+
+### How an agent uses scripts
+
+The `script_manage` tool has these actions.
+
+| Action | Result |
+| ------ | ------ |
+| `guide` | The authoring guide. The agent reads it before it writes a script |
+| `tools` | The tools that a script of this persona can call, each with its class. With `query`, only the tools whose name or description holds every word. With `name`, or `names` (up to 10), the input schemas of those tools in one call |
+| `save` | A new version from the given files |
+| `test` | The unit cases and the dry run of a version |
+| `request_approval` | The approval message in the chat. A second call for the same version sends nothing while the code is valid |
+| `list` | The scripts of the persona with the state of the newest version and the last run |
+| `show` | The files of one version |
+| `search` | The approved scripts whose name or description holds the words of `query`, best first. With no `query`, every approved script |
+| `pin` | Lists an approved script with its description in the system prompt |
+| `unpin` | Removes a script from the system prompt |
+
+A persona with `script_run` sees its pinned scripts in the system prompt, after the instructions of `script_run`: the name, the input property names and the description of the approved manifest, cut at 200 characters. At most 10 scripts are pinned per persona. The list changes only when a script is pinned, unpinned or approved, so the prompt prefix cache stays valid. The instructions tell the agent to pin a script that it runs often, to unpin it when it is unused, and to `search` when a request may match a routine. `search`, `pin` and `unpin` need `script.manage:own`.
+
+The `script_run` tool starts the approved version of a script by name. The result contains the return value of the script as text, cut at 8,000 characters. If the script is under `requireApproval`, the result is `awaiting-approval` and you decide in the chat. Talon then sends `Script <name> finished.` or a failure message to that chat.
+
+A failed unit case in the result of `test` gives its `reason`. It can also give `error`, the message of the error that the script threw, `failedCalls`, the tool calls that failed with their error code, and `expected` and `actual`, the compared values cut at 1,000 characters. Only a unit case gives these details, because a unit case sees only the stubs of `tests.json`. A dry run gives no error text, because it can hold real data.
+
+In a script, `tools.<server>.<tool>(input)`, `tools["<server>.<tool>"](input)` and `call("<server>.<tool>", input)` do the same. In a unit case, each tool call needs a stub, also a write tool such as `talon.channel_send`.
+
+If a dry run fails, each executed read call in the result of `test` has a `resultShape`: the types and keys of the result, never its values. Example: `{result: string}` for an MCP tool that returns structured content. The agent can fix the script to that shape.
+
+A host tool argument that is `null` counts as not given, if the argument is optional and its schema does not allow `null`. Some providers send `null` for each optional field that they leave out. For `script_run` and `schedule_manage`, an `input` of `null` also counts as no input.
+
+The agent never gets an approval code. A tool result contains no code and no output of a read call of the dry run.
+
+If a user replies natively to an approval message, the agent sees the placeholder `[approval message]` in place of the quote when the quote holds an open code of that chat. The code stays valid.
+
+### Run input
+
+A script can accept an input, for example a boolean that selects a mode. The manifest declares the form of the input in `inputSchema`, a JSON Schema with a limited set of keywords. The schema is part of the approved content, and the approval message of the version has a line `Accepts input:` with the property names.
+
+- The agent passes an input with `script_run`. A schedule keeps an input in its payload.
+- Talon compares each input with the schema before the container starts. If the input does not match, the run does not start.
+- A script with no `inputSchema` accepts no input from a caller.
+- With no input, a run gets `liveInput` of the manifest.
+- An input is at most 8,000 characters as JSON text.
+
+### What an approval covers
+
+An approval covers the exact files of the version (the hash) and the manifest (the tools and the channels). The dry run is evidence. It is not a guarantee. A script can act differently in a later run, because the time and the data change. In a dry run, a skipped write returns `{ dryRun: true }` to the script, so a script can see that its write did not run.
+
+Know these limits:
+
+- Each member of the chat that got the message can approve.
+- With `externalChatId`, a script can send to each chat of a channel that the manifest allows.
+- For a persona with `nativeTools: true`, the approval is not a security boundary: the agent can change the database and mark its own version approved. A changed script file is still refused by the hash check. Scripts work for such a persona and still save tokens, and Talon logs a warning at each start and reload.
+- A script with `network: true` can send data that it read to any internet host in a live run. The approval message says `Internet access: yes`; approve such a script only if you trust where its data goes.
+- `readOnlyHint` comes from the MCP server. If the hint is wrong, a write tool runs in a dry run. A tool without the hint counts as write and does not run in the dry run, so values that come from it are empty in the approval message. Set `scripts.toolClasses` only if you want such a tool to run in the dry run.
+- All personas share one read-only scripts mount. A script can read the script files of another persona.
+- The `inputSchema` limits the form of an input, not its meaning. If the schema has a free text field, the agent selects that text.
+- A voice session has no approval step. If a persona has a `script.run` label in `requireApproval`, the voice session does not get the `script_run` tool. If the label is only in `allow`, the voice session can start a script.
+
+### Host safety
+
+Talon starts script containers through the Docker socket. Access to a rootful Docker socket is root on the host.
+
+- Run Talon with scripts on a dedicated VM, or use rootless Docker and point `scripts.dockerSocket` at its socket. The socket is at `$XDG_RUNTIME_DIR/docker.sock`, and the config needs a path, so write it as `/run/user/<uid>/docker.sock`.
+- Never mount the Docker socket into the talond container of the Docker deployment. Scripts are not supported in the Docker deployment until the broker runs as a separate service.
+- A persona with `nativeTools: true` has a host shell and can use the socket. Talon logs a warning at each start and reload when scripts are enabled and such a persona exists. Under rootless Docker the warning says that the shell gets the rights of the user that runs Docker, not root.
+- Talon logs a warning at start when the Docker daemon is not rootless.
+- Under rootless Docker, the container limits for memory, pids and CPU need cgroup v2, with the `memory`, `pids` and `cpu` controllers delegated to the user that runs Docker. The setup tool `dockerd-rootless-setuptool.sh` also needs the `uidmap` package and the `nf_tables` kernel module. The project tested this setup on Debian 13.
+
+A script container has these limits:
+
+- no capabilities and `no-new-privileges`
+- a read-only root filesystem
+- no network, unless the manifest sets `network: true` and the run is a live run. A script with `network: true` uses the default Docker bridge. It can reach the host, other containers on that bridge and the LAN, not only internet hosts.
+- limits for memory and pids
+- a non-root user
+- the scripts root mounted read-only
+- an image pinned by digest
+
+### What a script can reach
+
+The manifest lists the tools of the script. A tool that is not in the approved manifest is refused.
+
+| Tool name | Class | Notes |
+| --------- | ----- | ----- |
+| `talon.memory_read`, `talon.memory_list` | read | Memory of the thread that saved the script |
+| `talon.memory_write`, `talon.memory_delete` | write | |
+| `talon.channel_list` | read | |
+| `talon.channel_send` | write | The channel must be in `channels` of the manifest |
+| `model.judge` | model | One model request with no tools. Only for a persona on an `openai-compatible` provider |
+| `model.decide` | model | Typed judgments from a decision model through [jevais](https://www.npmjs.com/package/jevais). Only when `TYPESAFE_API_KEY` and `TYPESAFE_BASE_URL` are set |
+| `<server>.<tool>` | read or write | A tool of an MCP server of the persona |
+
+The memory tools use the memory of the thread that saved the script, in the dry run and in each scheduled run.
+
+#### Decision model
+
+`model.decide` gives a script typed judgments: a yes/no probability, a split of items into yes, no and uncertain, or a ranking on 2 to 10 levels. Talon calls a System One decision model, such as TypeSafe Jev or an [Ollaya](https://ollaya.dev/) server, with the `jevais` library. The daemon makes the request, so the script needs no network and never sees the API key.
+
+The tool exists only when both environment variables are set, for example in `.env`:
+
+```bash
+TYPESAFE_API_KEY=<key>
+TYPESAFE_BASE_URL=https://api.typesafe.ai   # or the URL of an Ollaya server
+TYPESAFE_MODEL=jev-latest                   # optional, default jev-latest
+```
+
+If one of the two is missing, `model.decide` is not offered: `script_manage tools` does not list it, and a script that calls it fails with `UNKNOWN_TOOL`. The script SDK exposes it as `decide.ifjev`, `decide.findMeaning`, `decide.partitionMeaning`, `decide.rankMeaning`, `decide.changedMeaning`, `decide.askNoul` and `decide.askScore`. A call takes at most 100 items and 50,000 characters of data. Each request has a 20 second timeout and one retry, and the whole call ends at `scripts.judgeTimeoutMs`. A failure of the decision model is a `TOOL_FAILED` error, never a `false` answer. `model.decide` runs for real in the dry run, and the approval message says `May send data to the decision model: yes`. With the hosted TypeSafe API, the data of the script goes to TypeSafe.
+
+A persona capability check applies to each host tool call, the same as for an agent run. A tool that needs `requireApproval` is refused.
+
+If the server marks an MCP tool with `readOnlyHint`, the tool is a read tool. If `scripts.toolClasses` names a class for the tool, that class applies. Each other MCP tool is a write tool. A write tool runs only in a scheduled run of an approved version. Talon connects only the MCP servers that the manifest names. A server with a dot in its name is not reachable from a script.
+
+### Where a script runs
+
+Script code never runs inside the Talon process. Each run gets a new Docker container with a non-root user, a read-only root file system and no capabilities. The scripts root is mounted read-only. The script talks to Talon over standard input and standard output, and Talon removes the container after the run. The tool calls of one run can carry at most 8 MiB of input. A run that sends more ends with `CALL_LIMIT`. A `model.judge` reply longer than 262,144 characters is refused.
+
+Unit cases and the dry run have no network. A live run has the default Docker bridge network only when the approved manifest sets `network: true` and `scripts.network` is on (the default). Turn `scripts.network` off to keep every run offline. Logging of MCP servers that a run starts is discarded, so it does not reach the daemon log.
+
+Each container has the label `talon.broker=1`. When Talon stops, it revokes the active runs and waits at most 10 seconds for them. When Talon starts, it removes the containers with this label that mount the scripts root, because an earlier process left them behind. If Docker does not answer in 5 seconds, Talon logs a warning and starts without this cleanup. Talon never removes a container without this label.
+
+### Configuration
+
+```yaml
+scripts:
+  enabled: true
+  root: data/scripts
+  image: node@sha256:<64 hex>   # a Node.js 22.18+ image that is present locally
+  dockerSocket: /var/run/docker.sock   # root on the host if rootful, see Host safety
+  runTimeoutMs: 120000
+  maxCallsPerRun: 200
+  judgeTimeoutMs: 60000
+  approvalTtlMinutes: 1440
+  toolClasses:
+    mailbox.list_metadata: read
+```
+
+Talon does not pull the image. Pull it with `docker pull` and copy the digest from `docker image inspect`. The `scripts` section is fixed for the life of the process: a reload keeps the running values and logs a warning. A persona that you add with a reload can run scripts only after a restart.
+
+### Schedules that run a script
+
+A schedule payload with a `script` field runs the approved version of that script and enqueues nothing for an agent:
+
+```json
+{ "label": "Mail intake", "script": "mail-intake", "input": { "quiet": true } }
+```
+
+The `input` field is optional. The agent makes such a schedule with `schedule_manage` (`action: "create"`, `cronExpr`, `label`, `script` and optional `input`). You make one with `talonctl add-schedule --script <name>`. The persona needs a `script.run` label for the script, or the run does not start.
+
+A payload cannot contain `script` together with `prompt` or `promptFile`. Do not schedule a prompt that tells the agent to call `script_run`: that run uses the model, and a script schedule does not. A cron expression repeats, so start one run now with `script_run` and not with a schedule. One run per script is active at a time: if a run is still active at the next tick, Talon skips that tick. If a run fails after a success, Talon sends one message to the chat of the schedule. Talon does not send a second message until the script succeeds again. After a restart of Talon, one more message can come for the same failure. A run that cannot start counts as a failure too, and the message gives the cause. The causes are: no approved version, files that changed after the approval, no `script.run` label for the script, and a schedule input that does not match the script.
+
+Each run, each executed write and each approval decision gets a row in `audit_log`. The audit rows do not contain tool input.
 
 ---
 

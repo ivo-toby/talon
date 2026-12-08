@@ -27,6 +27,7 @@ interface BackgroundTaskRow {
   parent_traceparent: string | null;
   sandbox_enabled: number;
   primary_execution_env_id: string | null;
+  profile_name: string | null;
 }
 
 function rowToTask(row: BackgroundTaskRow): BackgroundTask {
@@ -49,6 +50,7 @@ function rowToTask(row: BackgroundTaskRow): BackgroundTask {
     parentTraceparent: row.parent_traceparent,
     sandboxEnabled: row.sandbox_enabled === 1,
     primaryExecutionEnvId: row.primary_execution_env_id,
+    profileName: row.profile_name ?? null,
   };
 }
 
@@ -67,9 +69,9 @@ export class BackgroundTaskRepository extends BaseRepository {
 
     this.insertStmt = db.prepare(`
       INSERT INTO background_tasks
-        (id, persona_id, provider_name, thread_id, channel_id, prompt, working_dir, status, output, error, pid, created_at, started_at, completed_at, timeout_minutes, parent_traceparent, sandbox_enabled, primary_execution_env_id)
+        (id, persona_id, provider_name, thread_id, channel_id, prompt, working_dir, status, output, error, pid, created_at, started_at, completed_at, timeout_minutes, parent_traceparent, sandbox_enabled, primary_execution_env_id, profile_name)
       VALUES
-        (@id, @persona_id, @provider_name, @thread_id, @channel_id, @prompt, @working_dir, @status, @output, @error, @pid, @created_at, @started_at, @completed_at, @timeout_minutes, @parent_traceparent, @sandbox_enabled, @primary_execution_env_id)
+        (@id, @persona_id, @provider_name, @thread_id, @channel_id, @prompt, @working_dir, @status, @output, @error, @pid, @created_at, @started_at, @completed_at, @timeout_minutes, @parent_traceparent, @sandbox_enabled, @primary_execution_env_id, @profile_name)
     `);
 
     this.findByIdStmt = db.prepare(`SELECT * FROM background_tasks WHERE id = ?`);
@@ -129,6 +131,7 @@ export class BackgroundTaskRepository extends BaseRepository {
         parent_traceparent: input.parentTraceparent ?? null,
         sandbox_enabled: input.sandboxEnabled ? 1 : 0,
         primary_execution_env_id: input.primaryExecutionEnvId ?? null,
+        profile_name: input.profileName ?? null,
       };
 
       this.insertStmt.run(row);

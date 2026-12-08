@@ -573,6 +573,49 @@ describe('VoiceConfigSchema', () => {
 // ---------------------------------------------------------------------------
 
 describe('BackgroundAgentConfigSchema', () => {
+  it('defaults the background provider to claude-code when openai-compatible is not enabled', () => {
+    expect(BackgroundAgentConfigSchema.parse({}).defaultProvider).toBe('claude-code');
+    expect(
+      BackgroundAgentConfigSchema.parse({
+        providers: {
+          'claude-code': { enabled: true, command: 'claude' },
+          'openai-compatible': { enabled: false, command: '' },
+        },
+      }).defaultProvider,
+    ).toBe('claude-code');
+  });
+
+  it('defaults the background provider to openai-compatible when it is enabled', () => {
+    expect(
+      BackgroundAgentConfigSchema.parse({
+        providers: {
+          'claude-code': { enabled: true, command: 'claude' },
+          'openai-compatible': { enabled: true, command: '' },
+        },
+      }).defaultProvider,
+    ).toBe('openai-compatible');
+  });
+
+  it('defaults to the first enabled provider when only another one is enabled', () => {
+    expect(
+      BackgroundAgentConfigSchema.parse({
+        providers: { 'gemini-cli': { enabled: true, command: 'gemini' } },
+      }).defaultProvider,
+    ).toBe('gemini-cli');
+  });
+
+  it('keeps an explicit background default provider', () => {
+    expect(
+      BackgroundAgentConfigSchema.parse({
+        defaultProvider: 'claude-code',
+        providers: {
+          'claude-code': { enabled: true, command: 'claude' },
+          'openai-compatible': { enabled: true, command: '' },
+        },
+      }).defaultProvider,
+    ).toBe('claude-code');
+  });
+
   it('parses an empty object with defaults', () => {
     const result = BackgroundAgentConfigSchema.safeParse({});
     expect(result.success).toBe(true);
@@ -1149,6 +1192,17 @@ describe('ImagesConfigSchema', () => {
 // TalondConfigSchema (root)
 // ---------------------------------------------------------------------------
 
+describe('TalondConfigSchema built-in profile names', () => {
+  it('accepts a persona named after a built-in profile', () => {
+    for (const name of ['researcher', 'script-writer']) {
+      const r = TalondConfigSchema.safeParse({
+        personas: [{ name, model: 'claude-sonnet-4-6' }],
+      });
+      expect(r.success).toBe(true);
+    }
+  });
+});
+
 describe('TalondConfigSchema', () => {
   it('parses an empty object — all defaults applied', () => {
     const result = TalondConfigSchema.safeParse({});
@@ -1490,6 +1544,19 @@ describe('TalondConfigSchema', () => {
         );
       });
 
+      it('checks the first enabled provider when an explicit default is not enabled', () => {
+        const parsed = TalondConfigSchema.safeParse({
+          personas: [{ name: 'bot', capabilities: { allow: ['subagent.background'] } }],
+          backgroundAgent: {
+            defaultProvider: 'claude-code',
+            providers: { 'codex-cli': { enabled: true, command: 'codex' } },
+          },
+        });
+        expect(parsed.success).toBe(false);
+        const issue = parsed.error!.issues.find((i) => i.path.join('.') === 'personas.0.backgroundProvider');
+        expect(issue?.message).toMatch(/fall back to the first enabled background provider "codex-cli"/);
+      });
+
       it('rejects a persona whose own provider is a codex-cli background provider', () => {
         const parsed = TalondConfigSchema.safeParse({
           personas: [
@@ -1793,6 +1860,30 @@ describe('TalondConfigSchema', () => {
       ).toThrow(/reasoningEffort is not supported by backgroundProvider/i);
     });
   });
+});
+
+describe('scripts section', () => {
+  it('defaults to disabled at the root', () => {
+    expect(TalondConfigSchema.parse({}).scripts.enabled).toBe(false);
+  });
+
+  it('accepts any image while disabled, also the empty string', () => {
+    expect(TalondConfigSchema.safeParse({ scripts: { image: 'node:22' } }).success).toBe(true);
+  });
+
+  it('accepts an enabled section with a digest-pinned image', () => {
+    const image = `registry.local/node@sha256:${'0'.repeat(64)}`;
+    expect(TalondConfigSchema.safeParse({ scripts: { enabled: true, image } }).success).toBe(true);
+  });
+
+  it.each(['', 'node:22', `node@sha256:${'0'.repeat(63)}`, `Node@sha256:${'0'.repeat(64)}`])(
+    'rejects enabled with the image %j',
+    (image) => {
+      const result = TalondConfigSchema.safeParse({ scripts: { enabled: true, image } });
+      expect(result.success).toBe(false);
+      expect(JSON.stringify(result.error?.issues)).toContain('scripts');
+    },
+  );
 });
 
 describe('A2AConfigSchema.notifyBatchWindowSeconds', () => {

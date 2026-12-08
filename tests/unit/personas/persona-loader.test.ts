@@ -457,6 +457,20 @@ describe('PersonaLoader', () => {
       expect(logger.warn).toHaveBeenCalled();
     });
 
+    it('warns once for a persona named like a built-in background profile', async () => {
+      const result = await loader.loadFromConfig([
+        makePersonaConfig({ name: 'researcher' }),
+        makePersonaConfig({ name: 'other' }),
+      ]);
+      expect(result.isOk()).toBe(true);
+      const calls = logger.warn.mock.calls.filter(
+        (c: unknown[]) => (c[0] as { persona?: string }).persona === 'researcher',
+      );
+      expect(calls).toHaveLength(1);
+      expect(calls[0][1]).toContain('built-in');
+      expect(calls[0][1]).toContain('Rename');
+    });
+
     it('warns (never fails) when persona.send:<name> names an unknown persona', async () => {
       const result = await loader.loadFromConfig([
         makePersonaConfig({ name: 'boss', capabilities: { allow: ['persona.send:worker', 'persona.send:ghost'], requireApproval: [] } }),
@@ -492,6 +506,20 @@ describe('PersonaLoader', () => {
       expect(logger.warn).toHaveBeenCalledWith(
         { persona: 'tester' },
         expect.stringContaining('channel.attach with nativeTools: true'),
+      );
+    });
+
+    it('warns for a persona that combines script.manage with nativeTools: true', async () => {
+      await loader.loadFromConfig([
+        makePersonaConfig({
+          name: 'tester',
+          nativeTools: true,
+          capabilities: { allow: ['script.manage:own'], requireApproval: [] },
+        }),
+      ]);
+      expect(logger.warn).toHaveBeenCalledWith(
+        { persona: 'tester' },
+        expect.stringContaining('script.manage with nativeTools: true'),
       );
     });
 

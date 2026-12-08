@@ -124,6 +124,8 @@ If the user mentions group chats, explain:
 
 Group chats are off by default. Set `allowGroupChats: true` on the channel, and add the group's chat ID to `allowedChatIds` if that list is set. To find the ID, send `/chatid@YourBotName` in the group.
 
+In a group with `requireMention` (the default), commands must address the bot: `/stop@YourBotName` and `/approve@YourBotName CODE` work, as do `@YourBotName /stop` and a native reply to the bot with the command. A plain `/stop` or `/approve CODE` is dropped.
+
 ## Topic Workspace (forum group)
 
 Use this flow when the user wants to use one Telegram group as several separate conversations, one per topic ("a groceries topic, a calendar topic"), with or without a different persona per topic. Each topic becomes its own Talon thread with its own history.
@@ -306,6 +308,10 @@ curl -s "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/getMe"
 journalctl --user -u talond -f
 ```
 
+**Steering:** a message sent while the agent is still working reaches the running run mid-turn ("put 5 milk on the list… oh wait, make that 2"), no prefix needed. claude-code and openai-compatible personas only; on Gemini CLI and Codex CLI it runs next. Turn off with `agentRunner.steering: false`.
+
+**Stopping a run:** while the agent is working, `/stop` (or `/cancel`; in a group with `requireMention`, `@YourBotName /stop` or a reply to the bot) in the same conversation aborts the run and drops the messages sent while it was working; Talon replies "Stopped." (or "Nothing is running."). Only senders who pass this channel's gates can use it. From the host: `npx talonctl run list` and `npx talonctl run cancel <run-id|thread-id>`.
+
 ## Images (optional)
 
 Telegram photos and image-MIME documents are ingested automatically. To let the
@@ -365,6 +371,7 @@ Telegram-specific behaviour worth warning the user about:
 | A reminder made in a topic arrives elsewhere | Check `recipientSource` on the `channel.send: message sent successfully` log line; `externalChatId argument` means the agent named a chat itself |
 | Reactions in a group are not noticed | Make the bot a group administrator — Telegram only sends reaction updates to admins |
 | Bot cannot react | Add `channel.react:*` to the persona's capabilities and restart |
+| Agent cannot send a file (`capability_denied` / `outside_allowed_roots`) | Add `channel.attach:*` to the persona, and have it write the file under its thread's `artifacts/` directory or a configured `attachments.outbound.allowedRoots` entry |
 
 ## Config Reference
 
@@ -393,6 +400,7 @@ channels:
 - **Groups**: off by default. With `allowGroupChats: true` the bot answers an @mention, a trigger word, or a native reply to one of its own messages. To have it answer every message (handy for a forum group where each topic is a conversation), also set `requireMention: false`, make the bot a group administrator, and list the group's chat ID in `allowedChatIds`. The chat ID is in the log line `telegram group chat is ignored because allowGroupChats is not enabled`, which appears the first time a group sends a message.
 - **Topics**: a message inside a forum topic gets its own Talon thread (`<chat_id>:<topic_id>`), so each topic is a separate conversation and answers stay in the topic.
 - **Reactions from the bot**: add the `channel.react:*` capability to the persona (`npx talonctl set-capabilities --persona <name> --add "channel.react:*"`). The agent can then react with 👍 instead of writing "understood". Telegram only accepts its standard reaction emoji.
+- **Sending files**: add `channel.attach:*` next to `channel.send:*` (`npx talonctl set-capabilities --persona <name> --add "channel.attach:*"`). The agent can then attach files from its thread's `artifacts/` directory (or any `attachments.outbound.allowedRoots`) to `channel_send`: images arrive as photos, other files as documents (Telegram limits: photos 10 MB, files 50 MB, captions 1024 characters). Topics and replies work as for text.
 - **Reactions from users**: a reaction on one of the bot's messages starts an agent run. Telegram delivers reactions in private chats, and in groups only when the bot is an administrator. Set `inboundReactions: false` to turn this off.
 
 ## How It Works

@@ -1,0 +1,8 @@
+name: script-writer
+description: "Writes and tests a Talon script from an approved specification. Returns the script name, the version, the test result and what it did not finish."
+inherit: none
+hostTools:
+  - script_manage
+skills:
+  - ponytail
+resultLimit: 4000

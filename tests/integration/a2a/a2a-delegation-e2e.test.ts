@@ -128,6 +128,8 @@ interface FakeCall {
   index: number;
   model: string;
   prompt: string;
+  /** The prompt as the provider got it, with the live time context. */
+  rawPrompt: string;
   systemPrompt: string;
   ctx: ToolExecutionContext;
   /** Calls PersonaSendHandler.execute as this run (what the bridge would do). */
@@ -300,7 +302,10 @@ function makeHarness(opts: HarnessOptions = {}) {
       persona,
       index: calls[persona].length,
       model: input.model,
-      prompt: input.prompt,
+      // The runner appends the time context to the live prompt. Strip it so
+      // the assertions compare the task text itself.
+      prompt: input.prompt.replace(/\n\nCurrent time: [^\n]*$/, ''),
+      rawPrompt: input.prompt,
       systemPrompt: input.systemPrompt,
       ctx,
       send: (args) => sendHandler.execute(args, ctx),
@@ -579,8 +584,12 @@ describe('A2A delegation end-to-end (real queue + runner + mapper, fake provider
     // --- alpha (control): a normal foreground run DOES receive the source thread history
     await waitFor(() => h.queueRow(alphaItem.id).status === 'completed', 'alpha queue item completed');
     expect(h.calls.alpha).toHaveLength(1);
-    expect(h.calls.alpha[0].systemPrompt).toContain(seeded.message);
-    expect(h.calls.alpha[0].systemPrompt).toContain(seeded.summary);
+    // Replayed history sits at the end of the live prompt. Alpha must see the
+    // seeded message and summary in its system prompt or live prompt.
+    const alphaSeen = `${h.calls.alpha[0].systemPrompt}\n${h.calls.alpha[0].rawPrompt}`;
+    expect(alphaSeen).toContain(seeded.message);
+    expect(alphaSeen).toContain(seeded.summary);
+    expect(h.calls.alpha[0].rawPrompt).toMatch(/\n\nCurrent time: /);
     expect(h.calls.alpha[0].model).toBe('model-alpha');
 
     // --- beta: executed under beta's persona config and isolated from the source thread
@@ -591,7 +600,7 @@ describe('A2A delegation end-to-end (real queue + runner + mapper, fake provider
     expect(beta.systemPrompt).not.toContain('SYSTEM-PROMPT-OF-ALPHA');
     expect(beta.prompt).toBe('DELEGATED-MESSAGE-TEXT');
     for (const secret of [seeded.message, seeded.summary, 'please delegate this']) {
-      expect(beta.prompt).not.toContain(secret);
+      expect(beta.rawPrompt).not.toContain(secret);
       expect(beta.systemPrompt).not.toContain(secret);
     }
     expect(beta.ctx.a2aTaskId).toBe(out.task_id);
