@@ -1,6 +1,6 @@
 # Security Model
 
-Talon applies capability-based access control to its host tools and records
+Talon applies capability-based access control to its [host tools](host-tools.md) and records
 side effects in its audit log. That limits what Talon exposes through its MCP
 bridge; it does not sandbox a provider runtime or make an external model or
 MCP server safe by itself. Docker container isolation for agent sandboxing is

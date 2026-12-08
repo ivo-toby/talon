@@ -1,11 +1,6 @@
----
-title: Host tools reference
-description: Built-in MCP tools exposed through Talon's internal host-tools server
----
-
 # Host tools reference
 
-Talon exposes 7 built-in tools to agents through the internal MCP server `__talond_host_tools`.
+Talon exposes built-in tools to agents through the internal MCP server `__talond_host_tools`. This page covers the core tools. Tools tied to one feature are described on that feature's page: [A2A](a2a.md), [Scripts](scripts.md), [Images](images.md) and [Execution environments](execution-environments.md).
 At the MCP layer the tool names use underscores, for example `memory_access`.
 Inside the daemon the corresponding internal names use dots, for example `memory.access`.
 

@@ -74,6 +74,84 @@ granted = persona.capabilities ∩ skill.requiredCapabilities
 
 Skills with unmet capabilities produce a warning at startup and are skipped.
 
+## Skill Files
+
+The `SKILL.md` frontmatter takes these keys:
+
+- `name`
+- `version`
+- `description`
+- `requiredCapabilities`
+- `eager` (see above)
+
+MCP servers, tool manifests, and migrations load from the sibling directories, not from frontmatter. The `skill.yaml` format takes the same keys. It also takes `promptFragments`, `toolManifests`, `mcpServers` and `migrations`, which all default to empty lists. When a list is omitted, the loader discovers `prompts/*.md`, `tools/*.yaml`, `mcp/*.json` and `migrations/*.sql`.
+
+Example `SKILL.md`:
+
+```markdown
+---
+name: web-search
+version: 0.1.0
+description: Search the web and summarize the results
+requiredCapabilities:
+  - net.http:egress
+---
+
+# Web Search
+
+Prefer precise queries.
+Always include source URLs in the final answer.
+```
+
+`talonctl add-skill` scaffolds the skill directory and adds the skill name to the `skills` list of the target persona in `talond.yaml`. `talonctl list-skills` lists skills, and `--persona <name>` limits the list to one persona.
+
+### Tool manifests
+
+A skill can ship extra tool manifests in `tools/*.yaml`. Each manifest takes `name`, `description`, `capabilities`, an optional `parameterSchema`, and an `executionLocation` of `host`, `sandbox` or `mcp`.
+
+### Required capabilities
+
+A skill is usable only if every `requiredCapabilities` label is in the persona's combined `allow` and `requireApproval` set. The preferred label format is `<domain>.<action>:<scope>`, for example `memory.access:thread`, `net.http:egress` or `subagent.invoke`. The loader accepts a scope-less label such as `net.http`, but it logs a warning.
+
+### MCP server definitions
+
+`talonctl add-mcp` writes a JSON file into `skills/<skill>/mcp/`:
+
+```bash
+npx talonctl add-mcp --skill web-search --name brave-search \
+  --transport stdio \
+  --command npx \
+  --args @modelcontextprotocol/server-brave-search
+```
+
+The JSON on disk looks like this:
+
+```json
+{
+  "name": "brave-search",
+  "config": {
+    "transport": "stdio",
+    "command": "npx",
+    "args": ["@modelcontextprotocol/server-brave-search"]
+  }
+}
+```
+
+The config takes `transport` (`stdio`, `sse` or `http`), `command`, `args`, `url`, `headers`, `env`, `auth`, `allowedTools`, `credentialScope`, `rateLimit`, `timeoutMs` and `toolOutputCap`.
+
+`allowedTools` limits which of the server's tools the model sees. Patterns match the bare tool name: `*` matches any characters, `?` matches one character, and a leading `!` excludes. A tool is allowed when it matches no exclusion and either matches an inclusion or the list has only exclusions. An empty list allows nothing. Omit the field to allow every tool. Fewer tools also means a smaller prompt on every model call. Only the `openai-compatible` provider enforces it today. It writes one line to stderr per server with `allowedTools`: how many tools it hides and which patterns matched no tool. The other providers (`claude-code`, `gemini-cli`, `codex-cli`) still offer every tool of such a server. Talon logs a warning that names the server when a run, foreground or background, goes to one of them.
+
+```json
+{
+  "name": "postgram",
+  "config": {
+    "transport": "http",
+    "url": "http://mcp-server:3100/mcp",
+    "allowedTools": ["search", "recall", "store", "update", "task_*", "!task_delete"]
+  }
+}
+```
+
 ## HTTP MCP Servers and OAuth
 
 For HTTP / SSE MCP servers that require OAuth (e.g. Glean, GitHub Enterprise),

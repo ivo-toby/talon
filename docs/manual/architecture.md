@@ -146,7 +146,7 @@ Talon uses SQLite with WAL mode and foreign keys. All persistence goes through t
 | `messages`     | Normalized inbound/outbound messages                            |
 | `queue_items`  | Durable work queue with retry state                             |
 | `runs`         | Agent execution records (supports parent/child for multi-agent) |
-| `schedules`    | Cron/interval/one-shot job definitions                          |
+| `schedules`    | Cron job definitions                          |
 | `memory_items` | Structured per-thread memory                                    |
 | `artifacts`    | Agent output files                                              |
 | `audit_log`    | Append-only audit trail                                         |
@@ -281,7 +281,7 @@ talon/
 ## Infrastructure
 
 - **Durable queue** — SQLite-backed message queue with crash recovery, retry, and dead-letter
-- **Scheduler** — Agent-managed cron, interval, and one-shot scheduled tasks
+- **Scheduler** — Agent-managed cron scheduled tasks
 - **Host-tools MCP bridge** — Built-in host tools (schedule, channel, memory, http, db, execution env, subagent, background agent) exposed via Unix socket
 - **Sub-agent system** — Route mechanical LLM tasks (summarization, memory grooming, search) to API models or an existing Claude Code subscription via pluggable sub-agents
 - **Background agents** — Launch long-running provider workers for deep tasks without blocking the foreground conversation

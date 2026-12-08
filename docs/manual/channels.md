@@ -126,13 +126,19 @@ attachments:
 
 The host checks every path, but what that protects depends on the persona. A persona without native tools (the default since `nativeTools` became opt-in) cannot create or copy files on the host, so it can only attach files that reach an allowed folder another way, such as an `execution_env` download into its thread folder, an MCP tool, or a folder you allowed. A persona with `nativeTools: true` has a shell and could copy any file it can read into `artifacts/` first, so for it the checks only stop direct references; Talon logs a warning at startup for every persona that combines `channel.attach` with `nativeTools: true`. Paths must be absolute and must lie inside an allowed root both before and after symlink resolution. System directories, key and credential files (`.ssh`, `.env`, `*.pem`, …) and Talon's own data directory and config are always refused; the exception is the run's own artifacts directory. The type is sniffed from the bytes, not taken from the extension. Any refused item (each with its own code, such as `outside_allowed_roots`, `symlink_escape`, `too_large` or `mime_not_allowed`) fails the whole call before anything is sent. If the text arrives but an upload fails at the channel, the human gets a short notice and the agent gets the per-file result. Delivered attachment messages enter the message ledger, so replies and reactions to them work. The stored message keeps only filename, type, size and hash. To answer with a file, the agent calls `channel_send` into the current conversation and then responds `NO_REPLY`; the final reply text itself never carries files. Changing `attachments` needs a restart; `talonctl reload` keeps the running values and logs a warning. Design: [docs/adr/0003-outbound-attachments.md](../adr/0003-outbound-attachments.md).
 
+**Limits.**
+
+- Only reactions on messages that Talon sent are forwarded. Reactions on other messages, and removed reactions, are ignored.
+- A reaction on a message from before the message ledger existed is ignored.
+- Each forwarded reaction costs one agent run.
+
 **Telegram topics.** A message inside a topic (a forum supergroup topic, or a topic in a private chat with the bot) belongs to its own Talon thread, `<chat_id>:<topic_id>`. Each topic has its own conversation, session and memory, and answers go back into the topic. Messages outside a topic keep using the plain `chat_id` thread.
 
 > **Upgrading:** topic messages previously shared the chat's single thread and were answered in the General topic. After this change each topic starts a fresh conversation; the old shared thread keeps serving messages outside topics.
 
 ### Telegram Topic Workspaces
 
-One forum group can serve as a workspace of separate conversations: a "Groceries" topic, a "Calendar" topic, each with its own history and optionally its own persona. The full walkthrough is in [docs/guides/telegram-topics.mdx](../guides/telegram-topics.mdx); the short version:
+One forum group can serve as a workspace of separate conversations: a "Groceries" topic, a "Calendar" topic, each with its own history and optionally its own persona. The full walkthrough is in [Telegram topic workspaces](telegram-topics.md); the short version:
 
 1. Create a group, turn on **Topics**, add the bot and make it an **administrator**.
 2. Send `/chatid@YourBotName` in the group. The bot answers with the chat ID (and, inside a topic, the topic ID and the `Talon thread` key). The command is answered by the connector, never reaches the agent, and works before the group is configured. With `allowedChatIds` set, only a listed sender gets an answer.
@@ -214,6 +220,13 @@ channels:
   - Every member of an allowed group can talk to the bot, and each message is one agent run.
 - **Reactions**: Telegram delivers user reactions in private chats and in groups where the bot is an administrator. See [Replies, Threads and Reactions](#replies-threads-and-reactions)
 
+Telegram notes:
+
+- `/chatid` (or `/chatid@YourBotName`) makes the bot answer with the chat ID, the topic ID and the Talon thread key. The connector answers it, so the agent never sees it.
+- Telegram supports typing indicators, so the daemon shows activity while the agent works.
+- A group that sends messages while `allowGroupChats` is off is reported once in the log, with its chat ID.
+- `allowedChatIds` takes strings, for example `"123456789"`. Get a bot token from [@BotFather](https://t.me/BotFather). Send a message to [@userinfobot](https://t.me/userinfobot) to find your own user ID, which is the chat ID of your private chat with the bot.
+
 ## Slack
 
 Event-driven connector for Slack's Events API or Socket Mode.
@@ -229,10 +242,11 @@ channels:
       signingSecret: ${SLACK_SIGNING_SECRET}
 ```
 
-- **Inbound**: Events API webhooks or Socket Mode
+- **Inbound**: Events API webhooks or Socket Mode. With `appToken`, Talon opens the Socket Mode connection itself. Without it, the connector starts but the stock daemon has no Events API ingress, so inbound events must be fed externally through `feedEvent()`
 - **Outbound**: `chat.postMessage` Web API
 - **Idempotency key**: `event_id` > `client_msg_id` > `channel:ts`
 - **Thread mapping**: `channel_id:thread_ts`
+- **`defaultChannel`**: optional channel ID used for outbound sends when the current thread is not already a Slack thread
 - **Format**: Slack mrkdwn (`*bold*`, `_italic_`, `` `code` ``)
 
 ## Discord
@@ -258,6 +272,8 @@ channels:
 - **Idempotency key**: Message snowflake ID
 - **Thread mapping**: `channel_id:message_id`
 - **Rate limiting**: Automatic retry with `Retry-After` header handling
+- **`guildId`**: optional guild restriction
+- **`intents`**: optional Gateway intents bitmask. The default is `33280` (`GUILD_MESSAGES` plus `MESSAGE_CONTENT`)
 
 ## WhatsApp Business (Cloud API)
 
@@ -281,7 +297,8 @@ channels:
 ```
 
 - **Inbound**: Embedded HTTP server handles Meta webhook verification (GET) and signed event delivery (POST with HMAC-SHA256 validation). Requires a public URL — use a reverse proxy (nginx, Caddy) or ngrok for local dev.
-- **Outbound**: REST API `POST /v21.0/{phoneNumberId}/messages`
+- **Outbound**: REST API `POST /{apiVersion}/{phoneNumberId}/messages`
+- **`apiVersion`**: optional Cloud API version. The connector default is `v18.0`
 - **Idempotency key**: WhatsApp message ID
 - **Thread mapping**: Sender phone number
 - **Replies and reactions**: contextual replies (`context.message_id`) and `type: reaction` messages in both directions. The Cloud API has no group chats, so the default `replyToTrigger: groups` never quotes automatically; set `always` to quote every answer. See [Replies, Threads and Reactions](#replies-threads-and-reactions)
@@ -319,6 +336,8 @@ channels:
       selfChat: true
       triggerWords: ['@Talon'] # Optional — filter by trigger word
 ```
+
+Optional fields: `browser` is the `[clientName, browserName, version]` tuple shown in Linked Devices, and `markOnlineOnConnect` (default `false`) toggles online presence. `authDir` defaults to `./baileys-auth`. In normal mode, group messages are ignored.
 
 ### Self-Chat Mode
 
@@ -455,6 +474,16 @@ The client provides:
 - Typing spinner (`ora`) while the agent works
 - Persistent conversation — reconnecting with the same `clientId` resumes the thread
 - Graceful disconnect on Ctrl+C
+
+The connector has no port default, so you must set `config.port`. `host` defaults to `127.0.0.1`, and `token` is required. The CLI client defaults to `127.0.0.1:7700`, so `7700` is convenient but not required.
+
+## Managing channels with `talonctl`
+
+```bash
+npx talonctl add-channel --name my-telegram --type telegram
+npx talonctl list-channels
+npx talonctl remove-channel --name my-telegram
+```
 
 ## Multi-Connector Setup
 

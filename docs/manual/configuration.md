@@ -45,10 +45,9 @@ channels:
     type: telegram
     enabled: true
     config:
-      token: ${TELEGRAM_BOT_TOKEN}
-      allowedUserIds:
-        - 123456789
-      pollIntervalMs: 1000
+      botToken: ${TELEGRAM_BOT_TOKEN}
+      allowedChatIds:
+        - "123456789"  # your Telegram user ID
 
 scheduler:
   tickIntervalMs: 5000
@@ -104,7 +103,7 @@ dataDir: data
 | `personas`             | Persona profiles: model, system prompt, skills, capabilities                  |
 | `channels`             | Channel connector entries with `type`, `name`, and connector `config` payload |
 | `bindings`             | Channel-to-persona routing with default persona per channel                   |
-| `schedules`            | Agent-managed schedule entries (cron, interval, one-shot)                     |
+| `schedules`            | Agent-managed cron schedule entries                     |
 | `scheduler`            | Scheduler tick interval                                                       |
 | `auth`                 | `subscription` or `api_key` authentication mode                               |
 | `voice`                | Optional browser voice listener, authentication, live model, and lifecycle limits |
@@ -120,13 +119,13 @@ dataDir: data
 | `sandbox` / `ipc`      | Sandbox runtime limits and IPC socket/polling settings                        |
 | `logLevel` / `dataDir` | Runtime logging level and data root                                           |
 
-Every field, type and default is listed in [docs/reference/config-schema.mdx](../reference/config-schema.mdx).
+Every field, type and default is listed in the [config reference](config-reference.md). Connector fields are in [Channels](channels.md), and group topics are in [Telegram topic workspaces](telegram-topics.md).
 
 For the context-management strategies and migration details, see [docs/context-management.md](../context-management.md).
 
 ## Environment Variable Substitution
 
-Credential fields support `${ENV_VAR}` syntax so you never hardcode secrets:
+Credential fields support `${ENV_VAR}` syntax so you never hardcode secrets. The CLI loads `.env` before it parses the config, and `talonctl env-check` lists placeholders whose variables are still missing:
 
 ```yaml
 channels:

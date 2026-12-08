@@ -8,8 +8,10 @@ For the full deployment walkthrough, see the [setup guide](../setup-guide.md).
 
 ## Prerequisites
 
-- **Node.js 24+**
-- **Claude Code** (default provider), and optionally **Gemini CLI** and/or **Codex CLI** installed and authenticated
+- **Node.js 24+**. Talon uses `process.loadEnvFile`. Check with `node --version`.
+- **Docker**. `talonctl setup` and `talonctl doctor` check that Docker is installed and running.
+- **Git**, to clone the repository
+- **Claude Code** (default provider, install it with `npm install -g @anthropic-ai/claude-code` and authenticate it), and optionally **Gemini CLI** and/or **Codex CLI** installed and authenticated
 - **SQLite** (ships with better-sqlite3, no separate install)
 
 For **Codex CLI**, Talon looks for operator credentials (`auth.json`) in `CODEX_HOME` if set, otherwise in `~/.codex`. Each invocation uses a separate temporary Codex home seeded with those credentials. In Home Assistant, `CODEX_HOME` can point to persistent add-on storage such as `/data/talon/codex-home`.
@@ -22,6 +24,8 @@ cd talon
 npm install
 npm run build
 ```
+
+Both `dist/index.js` (the daemon) and `dist/cli/index.js` (`talonctl`) are built. Verify the build with `node dist/cli/index.js --version`. If you get a module error, confirm that Node 24 is active.
 
 ## First-Time Setup
 
@@ -42,6 +46,19 @@ npx talonctl migrate
 npx talonctl doctor
 ```
 
+`talonctl setup` runs seven steps: OS detection, Node version check, Docker availability check, data directory creation, config generation, database migrations and config validation. `talonctl migrate` creates the SQLite database at `data/talond.sqlite` and applies all migrations. `talonctl doctor` checks Node.js, Docker, config validity, database access and data directories, so run it after a config change and before you start the daemon. Fix any failure first.
+
+Never hardcode credentials in `talond.yaml`. Use `${ENV_VAR}` placeholders and put the values in `.env` in the project root:
+
+```bash
+# .env
+TELEGRAM_BOT_TOKEN=your-token-here
+SLACK_BOT_TOKEN=xoxb-...
+SLACK_APP_TOKEN=xapp-...
+```
+
+Talon loads `.env` at startup through `process.loadEnvFile`. Run `npx talonctl env-check --config talond.yaml` any time to list placeholders whose variables are not set. Take a backup before you migrate: `npx talonctl backup --output backups/pre-migration-$(date +%Y%m%d)`.
+
 ## Start the Daemon
 
 ```bash
@@ -51,6 +68,8 @@ node dist/index.js --config talond.yaml
 # Or via npm
 npm run talond
 ```
+
+A healthy start logs `daemon starting`, one `channel started` line per enabled channel, and `daemon ready`. Then send a message to the bot; the agent answers within a few seconds. The daemon logs structured JSON to stdout. Use `logLevel: info` for normal operation and `debug` when you debug connector issues.
 
 ## Deployment
 
@@ -75,6 +94,12 @@ sudo systemctl status talond
 journalctl -u talond -f
 
 # The daemon will auto-start on boot and restart on crash
+
+# Enable on boot in one step
+sudo systemctl enable --now talond
+
+# Reload config without restarting
+npx talonctl reload
 ```
 
 The install script generates a systemd unit from `deploy/talond.service` with your paths substituted. It reads environment variables from `.env` in the project root via `EnvironmentFile`.

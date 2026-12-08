@@ -1,9 +1,4 @@
----
-title: Config schema reference
-description: Complete reference for all talond.yaml configuration fields
----
-
-# Config schema reference
+# Config reference
 
 This page tracks the actual schema in `src/core/config/config-schema.ts`.
 Every top-level section is optional. When omitted, Talon applies schema defaults.
@@ -211,7 +206,7 @@ bindings:
     thread: '-1001234567890:42'
 ```
 
-Thread-scoped bindings are applied at startup. The thread is created if the conversation has not sent a message yet. Removing an entry removes the binding at the next start, and the conversation falls back to the channel default. See the [Telegram topic workspaces guide](/docs/guides/telegram-topics).
+Thread-scoped bindings are applied at startup. The thread is created if the conversation has not sent a message yet. Removing an entry removes the binding at the next start, and the conversation falls back to the channel default. See the [Telegram topic workspaces guide](telegram-topics.md).
 
 ---
 
@@ -406,7 +401,7 @@ agentRunner:
 | Field | Type | Default | Description |
 |---|---|---|---|
 | `defaultProvider` | string | `claude-code` | Default foreground provider |
-| `steering` | boolean | `true` | Hand a chat message that arrives while the agent is working to the running run, so it is taken into account mid-run. claude-code and openai-compatible only; other providers queue it. See [Channels: steering a run](../guides/channels#steering-a-run) |
+| `steering` | boolean | `true` | Hand a chat message that arrives while the agent is working to the running run, so it is taken into account mid-run. claude-code and openai-compatible only; other providers queue it. See [Channels: steering a run](channels.md#steering-a-run) |
 | `providers` | record | built-in `claude-code` entry | Provider configs |
 
 ### `agentRunner.providers.<name>`

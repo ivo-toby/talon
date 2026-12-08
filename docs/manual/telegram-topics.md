@@ -1,8 +1,3 @@
----
-title: Telegram topic workspaces
-description: Use one Telegram forum group as a set of separate Talon conversations, one per topic, each with its own memory and optionally its own persona
----
-
 # Telegram topic workspaces
 
 A Telegram group with topics turned on is a forum: instead of one chat it holds a list of topics, each with its own message stream. Talon treats every topic as a separate conversation. That makes one group a workspace: a "Groceries" topic, a "Calendar" topic and a "Homelab" topic, each with its own history and, if you want, its own persona.
@@ -23,7 +18,7 @@ This guide sets that up from scratch.
 
 ## Before you start
 
-- A working Telegram channel in `talond.yaml` (see the [Channels guide](/docs/guides/channels)).
+- A working Telegram channel in `talond.yaml` (see the [Channels](channels.md)).
 - The bot can already talk to you in a private chat.
 - `allowedChatIds` lists your own chat ID. Recommended: it is what lets the `/chatid` command recognise you in a group that is not configured yet.
 
@@ -248,7 +243,7 @@ To see every update Telegram delivers, set `logLevel: debug`: each one logs `tel
 
 | Item | Where |
 |---|---|
-| Connector settings | [Channels guide](/docs/guides/channels) |
-| `bindings[].thread` | [Config schema](/docs/reference/config-schema) |
-| `talonctl bind --thread` | [talonctl reference](/docs/reference/talonctl) |
-| `channel_react`, `channel_send` | [Host tools](/docs/reference/host-tools) |
+| Connector settings | [Channels](channels.md) |
+| `bindings[].thread` | [Config reference](config-reference.md) |
+| `talonctl bind --thread` | [CLI reference](cli.md) |
+| `channel_react`, `channel_send` | [Host tools](host-tools.md) |

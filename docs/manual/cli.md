@@ -157,6 +157,15 @@ variable names and set/missing status only; it never prints values.
 | `--show`                      | Show current capabilities without modifying                          | —             |
 | `--config <path>`             | Path to talond.yaml                                                  | `talond.yaml` |
 
+**`bind`** / **`unbind`** `--thread <id>`:
+
+`bind --thread <id>` binds one conversation instead of the whole channel, for example a single Telegram forum topic. A thread-scoped binding wins over the channel's default binding and is never a default itself. A conversation can have one persona, so binding a second one is refused until you unbind the first. Send `/chatid` in a Telegram chat or topic to get its thread ID. Restart talond to apply. `unbind --thread <id>` removes only that conversation's binding; after a restart the channel default answers again. If you remove the default binding of a channel, Talon promotes the next remaining binding on that channel to default.
+
+```bash
+npx talonctl bind --persona groceries --channel my-telegram --thread '-1004452318413:42'
+npx talonctl unbind --persona groceries --channel my-telegram --thread '-1004452318413:42'
+```
+
 **`config-show`** options:
 
 | Option            | Description                                | Default       |

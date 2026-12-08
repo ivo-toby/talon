@@ -20,6 +20,28 @@ Background workers get a filtered version of Talon's host-tools MCP server based
 
 For sandboxed execution environments, see [Execution Environments (Sprites)](execution-environments.md#execution-environments-sprites).
 
+## Spawning
+
+When a foreground agent calls `background_agent` with `action: "spawn"`, Talon:
+
+1. Checks the concurrency limit.
+2. Resolves the provider (see the resolution order below). Native tools follow the spawning persona: unless it sets `nativeTools: true`, and for a delegated task every persona that delegated it does too, the background agent gets no shell or file tools on the host, even with a `profile` that allows them. The `codex-cli` provider cannot drop those tools, so config load refuses a persona with `subagent.background` whose background runs would land on `codex-cli` without `nativeTools: true`. Give it a non-codex `backgroundProvider` instead.
+3. Builds a task system prompt from the persona prompt, optional prior thread context and the task prompt.
+4. Starts the provider process and records the task in SQLite.
+5. Returns a `taskId` at once.
+
+When the process finishes, Talon enqueues a completion notification into the originating thread. Other actions are `status`, `result`, `cancel` and `profiles`. Completed output is truncated for storage when needed.
+
+The spawn fields are `prompt`, `provider`, `profile`, `workingDirectory`, `timeoutMinutes`, `sandbox` and `wait`.
+
+- `timeoutMinutes` is clamped to at least 15 minutes.
+- Without `provider`, Talon uses the resolution order below.
+- Without `profile`, Talon uses the current thread's persona as the profile.
+
+A `profile` is another loaded persona. Talon uses that persona's system prompt, personality fragments, skills, provider override and model. Call `background_agent` with `action: "profiles"` first to discover the available profiles. Each entry has the persona name and the description from its `system.md` frontmatter.
+
+Foreground agents see the lazy skill index and call `skill_load` on demand. Background agents get the full skill prompts merged at spawn time. The legacy `claudePath` option is a shortcut that Talon turns into a `claude-code` provider when no explicit `providers` block exists.
+
 ## Configuration
 
 ```yaml
