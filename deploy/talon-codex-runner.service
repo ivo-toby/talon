@@ -1,6 +1,6 @@
 [Unit]
 Description=Talon contained Codex subscription runner
-Documentation=https://github.com/ivo-toby/talon#codex-runner-deployment
+Documentation=https://github.com/ivo-toby/talon/blob/main/docs/manual/sub-agents.md#codex-runner-deployment
 Requires=docker.service
 After=docker.service network-online.target
 Wants=network-online.target

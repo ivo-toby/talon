@@ -83,7 +83,7 @@ docker compose --profile codex-sandbox up -d codex-runner
 docker compose exec -e CODEX_HOME=/auth -it codex-runner codex login
 ```
 
-See the main [Subscription-backed sub-agents guide](https://github.com/ivo-toby/talon/blob/main/README.md#subscription-backed-sub-agents) for model overrides and limits.
+See the main [Subscription-backed sub-agents guide](https://github.com/ivo-toby/talon/blob/main/docs/manual/sub-agents.md#subscription-backed-sub-agents) for model overrides and limits.
 
 ## How the agent uses Postgram
 

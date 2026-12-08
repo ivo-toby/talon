@@ -91,8 +91,8 @@ auth:
 
 # Optional contained Codex subscription runner. Start it after bootstrap with
 # `docker compose --profile codex-sandbox up -d codex-runner`, then log into
-# its dedicated /auth volume. See the main README's Subscription-backed
-# sub-agents section.
+# its dedicated /auth volume. See Subscription-backed sub-agents in
+# docs/manual/sub-agents.md of the Talon repository.
 #
 # subagentSandbox:
 #   codex:

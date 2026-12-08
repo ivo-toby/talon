@@ -83,8 +83,8 @@ services:
       #
       # Do not mount the Docker socket into talond to run scripts. A mount
       # gives talond, and any shell it has, root on the host. Run scripts with
-      # a host install on a dedicated VM or with rootless Docker. See README.md,
-      # Host safety in the Scripts section.
+      # a host install on a dedicated VM or with rootless Docker. See
+      # docs/manual/scripts.md, Host safety.
       #
       # Uncomment the line below only for sandbox spawning, never for scripts:
       # - /var/run/docker.sock:/var/run/docker.sock

@@ -198,4 +198,4 @@ context:
 
 Existing configs with a top-level `context` block fail validation and must be
 migrated to `agentRunner.providers.<name>.contextManagement`. See
-[README.md](../README.md) for updated examples.
+[Providers](manual/providers.md) for updated examples.

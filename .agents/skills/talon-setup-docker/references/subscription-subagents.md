@@ -27,7 +27,8 @@ starts channels or queue processing when `codex-sandbox` is enabled.
 
 There is no `talonctl` command for `subagentCli` or `subagentSandbox` yet. With
 user approval, make the narrow manual `config/talond.yaml` change shown in the
-README's **Subscription-backed sub-agents** section, then run `talonctl doctor` and
+**Subscription-backed sub-agents** section of the Talon manual
+(https://github.com/ivo-toby/talon/blob/main/docs/manual/sub-agents.md#subscription-backed-sub-agents), then run `talonctl doctor` and
 restart the daemon with `docker compose restart talond`; `talonctl reload` does
 not rebuild the sub-agent resolver. Do not make a live sub-agent invocation
 solely as a test, because it would consume subscription quota.

@@ -272,7 +272,7 @@ agentRunner:
         # tool (default 30, 1..86400). Agents may still pass `timeout` per call.
         commandTimeoutSeconds: 30
         # Per-MCP-server caps and timeouts live in skills/<skill>/mcp/<server>.json
-        # (see README "Per-server MCP request timeout and tool-output cap");
+        # (see docs/manual/skills-and-mcp.md, "Per-server MCP request timeout and tool-output cap");
         # they are not daemon-level settings. An explicit per-server value
         # overrides the provider-level fallback above.
     # Add more OpenAI-compatible endpoints by giving each provider a unique

@@ -206,6 +206,7 @@ rtk lsof -nP -iTCP:17701 -sTCP:LISTEN
 
 - `CONTEXT.md` — Domain glossary; use its Image, Attachment, Inspection, and Finding terminology
 - `docs/adr/` — Architectural decisions and their tradeoffs
+- `docs/manual/` — The reference manual (README.md there is the index); the root README.md is the overview and quick start
 - `selfdoc.md` — Architecture overview written as self-documentation
 - `BOARD.md` — Project task tracking
 - `config/talond.example.yaml` — Full config reference
@@ -228,7 +229,7 @@ When dealing with PR reviews, always resolve a comment when it's fixed or deemed
 
 When adding or changing a feature (new channel, new tool, new config option, changed behavior), you MUST update:
 
-1. **README.md** — update the relevant section (channel list, feature list, config reference, etc.)
+1. **The manual** (`docs/manual/`) — update the matching page (channels, providers, configuration, CLI reference, etc.). Update **README.md** too when the change alters the overview or the quick start
 2. **Agent skills** (`.agents/skills/`) — update any affected setup/add skill so the guided walkthrough matches the current implementation. This is the only copy: each `.claude/skills/<name>` is a symlink to it, except `claudecraft`. Write skills so any agent can follow them
 3. **AGENTS.md** — if the change affects architecture, module layout, or conventions documented here
 
