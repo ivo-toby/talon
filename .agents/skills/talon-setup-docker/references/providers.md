@@ -87,6 +87,10 @@ For OpenAI-compatible — replace the `claude-code:` block under
         # apiMode: responses
         # sessionMode: previous_response_id
         toolOutputCap: 4000
+        # slow local models: silence limit for a request (s, 0 = no limit)
+        # and default execute_command timeout (s)
+        requestIdleTimeoutSeconds: 1800
+        commandTimeoutSeconds: 30
 ```
 
 Apply the same change to `backgroundAgent.providers` (or set

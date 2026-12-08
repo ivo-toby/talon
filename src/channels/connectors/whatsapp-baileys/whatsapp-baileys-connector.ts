@@ -98,6 +98,68 @@ interface InboundWAMessage {
   messageTimestamp?: number | { low: number; high: number; unsigned: boolean } | null;
 }
 
+type WaVersion = [number, number, number];
+
+interface WaVersionFetchResult {
+  version: WaVersion;
+  isLatest?: boolean;
+  error?: unknown;
+}
+
+/** Upper bound per version lookup; a hung fetch must not stall (re)connect. */
+export const WA_VERSION_FETCH_TIMEOUT_MS = 10_000;
+
+function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${what} timed out after ${ms} ms`)), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+/**
+ * Pick the WhatsApp Web version to advertise. Prefers the live revision from
+ * web.whatsapp.com, then the one Baileys publishes on GitHub, then Baileys'
+ * bundled default (`undefined`). Both Baileys helpers report failure by
+ * returning the bundled version with `error` set rather than throwing, so a
+ * result only counts when it has no `error`.
+ */
+export async function resolveWaWebVersion(
+  fetchLive: (options: { signal?: AbortSignal }) => Promise<WaVersionFetchResult>,
+  fetchPublished: () => Promise<WaVersionFetchResult>,
+  logger: pino.Logger,
+  channelName: string,
+  timeoutMs: number = WA_VERSION_FETCH_TIMEOUT_MS,
+): Promise<WaVersion | undefined> {
+  const attempts: Array<{ source: string; fetch: () => Promise<WaVersionFetchResult> }> = [
+    {
+      source: 'web.whatsapp.com',
+      fetch: () => fetchLive({ signal: AbortSignal.timeout(timeoutMs) }),
+    },
+    { source: 'baileys-github', fetch: fetchPublished },
+  ];
+  for (const { source, fetch } of attempts) {
+    try {
+      const result = await withTimeout(fetch(), timeoutMs, `${source} version fetch`);
+      if (!result.error && result.isLatest !== false) {
+        logger.info(
+          { channelName, version: result.version, source },
+          'whatsapp-baileys: fetched latest WA web version',
+        );
+        return result.version;
+      }
+      logger.warn(
+        { channelName, source, err: result.error },
+        'whatsapp-baileys: WA web version lookup failed',
+      );
+    } catch (err) {
+      logger.warn({ channelName, source, err }, 'whatsapp-baileys: WA web version lookup failed');
+    }
+  }
+  logger.warn({ channelName }, 'whatsapp-baileys: using bundled default WA web version');
+  return undefined;
+}
+
 export class WhatsAppBaileysConnector implements ChannelConnector {
   readonly type = 'whatsappBaileys';
   readonly name: string;
@@ -187,28 +249,29 @@ export class WhatsAppBaileysConnector implements ChannelConnector {
       });
       if (this.stopRequested) return;
 
-      const { makeWASocket, useMultiFileAuthState, fetchLatestBaileysVersion, DisconnectReason, Browsers } = baileys;
+      const {
+        makeWASocket,
+        useMultiFileAuthState,
+        fetchLatestBaileysVersion,
+        fetchLatestWaWebVersion,
+        DisconnectReason,
+        Browsers,
+      } = baileys;
 
       const authDir = this.config.authDir ?? './baileys-auth';
       const { state, saveCreds } = await useMultiFileAuthState(authDir);
       if (this.stopRequested) return;
 
-      // Fetch the latest WhatsApp Web version to avoid 405 protocol rejections.
-      // Baileys' bundled default goes stale as WhatsApp increments server-side.
-      let version: [number, number, number] | undefined;
-      try {
-        const fetched = await fetchLatestBaileysVersion();
-        version = fetched.version;
-        this.logger.info(
-          { channelName: this.name, version },
-          'whatsapp-baileys: fetched latest WA web version',
-        );
-      } catch {
-        this.logger.warn(
-          { channelName: this.name },
-          'whatsapp-baileys: failed to fetch latest version, using bundled default',
-        );
-      }
+      // Advertise a current WhatsApp Web version: WhatsApp rejects clients
+      // below its cutoff with 405 on every connect, and both Baileys' bundled
+      // default and the version it publishes on GitHub can lag behind
+      // (2026-12-01). See resolveWaWebVersion for the fallback order.
+      const version = await resolveWaWebVersion(
+        fetchLatestWaWebVersion,
+        fetchLatestBaileysVersion,
+        this.logger,
+        this.name,
+      );
       if (this.stopRequested) return;
 
       const sock = makeWASocket({
@@ -327,14 +390,12 @@ export class WhatsAppBaileysConnector implements ChannelConnector {
             // pipeline while the photo is still downloading/normalizing.
             this.chatQueue
               .run(inbound.key.remoteJid ?? '', () => this.handleInboundMessage(inbound))
-              .catch(
-              (handlerErr: unknown) => {
+              .catch((handlerErr: unknown) => {
                 this.logger.error(
                   { err: handlerErr, channelName: this.name },
                   'whatsapp-baileys: handler error',
                 );
-              },
-            );
+              });
           }
         });
       });
@@ -412,16 +473,16 @@ export class WhatsAppBaileysConnector implements ChannelConnector {
       return err(new ChannelError('whatsapp-baileys connector is not running'));
     }
     const mode = resolveReplyToTriggerMode(this.config.replyToTrigger);
-    const quoteTarget = shouldSendAsReply(
-      output.replyTo,
-      mode,
-      externalThreadId.endsWith('@g.us'),
-    )
+    const quoteTarget = shouldSendAsReply(output.replyTo, mode, externalThreadId.endsWith('@g.us'))
       ? output.replyTo
       : undefined;
     const attachments = output.attachments ?? [];
     if (attachments.length === 0) {
-      const sent = await this.sendContent(externalThreadId, { text: this.format(output.body) }, quoteTarget);
+      const sent = await this.sendContent(
+        externalThreadId,
+        { text: this.format(output.body) },
+        quoteTarget,
+      );
       if (sent.isErr()) return err(sent.error);
       return sent.value !== undefined ? ok({ externalMessageId: sent.value }) : ok(undefined);
     }
@@ -431,7 +492,11 @@ export class WhatsAppBaileysConnector implements ChannelConnector {
     let receiptId: string | undefined;
     let pendingQuote = quoteTarget;
     if (output.body.trim() !== '') {
-      const text = await this.sendContent(externalThreadId, { text: this.format(output.body) }, pendingQuote);
+      const text = await this.sendContent(
+        externalThreadId,
+        { text: this.format(output.body) },
+        pendingQuote,
+      );
       if (text.isErr()) return err(text.error);
       receiptId = text.value;
       pendingQuote = undefined;
@@ -441,7 +506,13 @@ export class WhatsAppBaileysConnector implements ChannelConnector {
       const sent = await this.sendContent(externalThreadId, mediaContent(attachment), pendingQuote);
       if (sent.isErr()) {
         this.logger.warn(
-          { channelName: this.name, index, mimeType: attachment.mimeType, size: attachment.size, err: sent.error.message },
+          {
+            channelName: this.name,
+            index,
+            mimeType: attachment.mimeType,
+            size: attachment.size,
+            err: sent.error.message,
+          },
           'whatsapp-baileys: attachment send failed',
         );
         delivered.push({ index, status: 'failed', error: sent.error.message });
@@ -481,9 +552,7 @@ export class WhatsAppBaileysConnector implements ChannelConnector {
       return ok(typeof sentId === 'string' && sentId !== '' ? sentId : undefined);
     } catch (sendErr) {
       const cause = sendErr instanceof Error ? sendErr : undefined;
-      return err(
-        new ChannelError(`whatsapp-baileys send failed: ${String(sendErr)}`, cause),
-      );
+      return err(new ChannelError(`whatsapp-baileys send failed: ${String(sendErr)}`, cause));
     }
   }
 
@@ -507,9 +576,7 @@ export class WhatsAppBaileysConnector implements ChannelConnector {
       return ok(undefined);
     } catch (reactErr) {
       const cause = reactErr instanceof Error ? reactErr : undefined;
-      return err(
-        new ChannelError(`whatsapp-baileys reaction failed: ${String(reactErr)}`, cause),
-      );
+      return err(new ChannelError(`whatsapp-baileys reaction failed: ${String(reactErr)}`, cause));
     }
   }
 
@@ -582,13 +649,9 @@ export class WhatsAppBaileysConnector implements ChannelConnector {
     // Loose structural view of the live socket: probe the REAL member
     // `updateMediaMessage` — never a fabricated `reuploadRequest` socket
     // property — before offering a reupload context.
-    const socket = this.sock as
-      | {
-          updateMediaMessage?: (
-            m: Parameters<ReuploadRequest>[0],
-          ) => ReturnType<ReuploadRequest>;
-        }
-      | null;
+    const socket = this.sock as {
+      updateMediaMessage?: (m: Parameters<ReuploadRequest>[0]) => ReturnType<ReuploadRequest>;
+    } | null;
     const updateMediaMessage = socket?.updateMediaMessage;
     const ctx =
       typeof updateMediaMessage === 'function'
@@ -785,10 +848,7 @@ export class WhatsAppBaileysConnector implements ChannelConnector {
     };
 
     if (!this.handler) {
-      this.logger.warn(
-        { channelName: this.name },
-        'whatsapp-baileys: no handler registered',
-      );
+      this.logger.warn({ channelName: this.name }, 'whatsapp-baileys: no handler registered');
       return;
     }
 
