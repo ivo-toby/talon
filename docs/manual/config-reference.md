@@ -400,7 +400,7 @@ agentRunner:
 
 | Field | Type | Default | Description |
 |---|---|---|---|
-| `defaultProvider` | string | not set | Default foreground provider. Not set: an enabled `openai-compatible`, else an enabled `claude-code`, else the first enabled provider (with none enabled, `claude-code`). An explicit value is kept as it is |
+| `defaultProvider` | string | not set | Default foreground provider. Not set: an enabled OpenAI-compatible provider (by name or `type`), else an enabled `claude-code`, else the first enabled provider (with none enabled, `claude-code`). An explicit value is kept as it is. Before this rule, an unset value was `claude-code`; to keep that, set `defaultProvider: claude-code` (see [Providers](providers.md)) |
 | `steering` | boolean | `true` | Hand a chat message that arrives while the agent is working to the running run, so it is taken into account mid-run. claude-code and openai-compatible only; other providers queue it. See [Channels: steering a run](channels.md#steering-a-run) |
 | `providers` | record | built-in `claude-code` entry | Provider configs |
 
@@ -482,7 +482,7 @@ backgroundAgent:
 | `enabled` | boolean | `true` | Enable background agents globally |
 | `maxConcurrent` | integer 1-10 | `3` | Max concurrent background tasks |
 | `defaultTimeoutMinutes` | integer 15-480 | `30` | Default timeout |
-| `defaultProvider` | string | not set | Default background provider. Not set: an enabled `openai-compatible`, else an enabled `claude-code`, else the first enabled provider (with none enabled, `claude-code`). An explicit value is kept as it is |
+| `defaultProvider` | string | not set | Default background provider. Not set: an enabled OpenAI-compatible provider (by name or `type`), else an enabled `claude-code`, else the first enabled provider (with none enabled, `claude-code`). An explicit value is kept as it is |
 | `providers` | record | built-in `claude-code` entry | Provider configs |
 | `claudePath` | string | — | Legacy shortcut for creating a `claude-code` provider when no explicit providers are set |
 

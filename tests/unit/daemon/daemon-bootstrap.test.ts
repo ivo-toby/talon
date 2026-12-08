@@ -25,6 +25,7 @@ vi.mock('../../../src/subagents/background/builtin-profiles.js', async (importOr
 });
 vi.mock('../../../src/core/config/config-loader.js', () => ({
   loadConfig: vi.fn(),
+  isAgentRunnerDefaultProviderSet: vi.fn(() => false),
 }));
 
 vi.mock('../../../src/core/database/connection.js', () => ({

@@ -118,7 +118,7 @@ dataDir: data
 | `sandbox` / `ipc`      | Sandbox runtime limits and IPC socket/polling settings                        |
 | `logLevel` / `dataDir` | Runtime logging level and data root                                           |
 
-`agentRunner.defaultProvider` and `backgroundAgent.defaultProvider` follow one rule when they are not set: an enabled `openai-compatible`, else an enabled `claude-code`, else the first enabled provider. An explicit value is kept as it is.
+`agentRunner.defaultProvider` and `backgroundAgent.defaultProvider` follow one rule when they are not set: an enabled OpenAI-compatible provider (by name or `type`), else an enabled `claude-code`, else the first enabled provider. An explicit value is kept as it is.
 
 Every field, type and default is listed in the [config reference](config-reference.md). Connector fields are in [Channels](channels.md), and group topics are in [Telegram topic workspaces](telegram-topics.md).
 

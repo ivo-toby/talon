@@ -61,12 +61,14 @@ bindings:
 # Agent runtime
 # ---------------------------------------------------------------------------
 agentRunner:
-  # defaultProvider is not set here. Not set means: an enabled openai-compatible,
+  # defaultProvider is not set here. Not set means: an enabled openai-compatible provider (by name or type),
   # else an enabled claude-code, else the first enabled provider. To use an
   # OpenAI-compatible endpoint (hosted API, Ollama, vLLM), uncomment the
-  # openai-compatible block below, and set the variables in .env. It is
-  # commented out so Talon starts with only a Claude login. An explicit
-  # defaultProvider is kept as it is.
+  # openai-compatible block below, set the variables in .env, and change the
+  # persona above to `provider: openai-compatible` and
+  # `model: ${OPENAI_COMPATIBLE_MODEL}`. The persona wins over the default. The
+  # block is commented out so Talon starts with only a Claude login. An
+  # explicit defaultProvider is kept as it is.
   providers:
     claude-code:
       enabled: true

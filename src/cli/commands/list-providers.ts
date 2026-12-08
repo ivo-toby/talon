@@ -36,6 +36,13 @@ export interface ProviderInfo {
 // Core logic (importable)
 // ---------------------------------------------------------------------------
 
+/** Resolver input for a raw config entry; a missing `enabled` is disabled, as in the schema. */
+function resolverInput(entry: unknown): { enabled: boolean; type?: string } {
+  const p = entry as Record<string, unknown>;
+  const type = typeof p.type === 'string' && p.type.trim().length > 0 ? p.type.trim() : undefined;
+  return type === undefined ? { enabled: p.enabled === true } : { enabled: p.enabled === true, type };
+}
+
 /**
  * Returns all providers from both agentRunner and backgroundAgent config sections.
  *
@@ -61,7 +68,7 @@ export async function listProviders(options: ListProvidersOptions = {}): Promise
           Object.fromEntries(
             Object.entries(agentRunnerProviders).map(([name, entry]) => [
               name,
-              { enabled: (entry as Record<string, unknown>).enabled !== false },
+              resolverInput(entry),
             ]),
           ),
         )
@@ -99,7 +106,7 @@ export async function listProviders(options: ListProvidersOptions = {}): Promise
         Object.fromEntries(
           Object.entries(backgroundProviders).map(([name, entry]) => [
             name,
-            { enabled: (entry as Record<string, unknown>).enabled !== false },
+            resolverInput(entry),
           ]),
         ),
       );
