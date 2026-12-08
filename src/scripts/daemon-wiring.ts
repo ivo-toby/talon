@@ -125,6 +125,53 @@ export async function reapScriptContainers(
   }
 }
 
+/**
+ * Asks the Docker Engine whether it runs rootless (`GET /info`, `SecurityOptions`
+ * holds `name=rootless`). A rootful daemon gets a warning, because access to its
+ * socket is root on the host. Never fails the boot, never throws, bounded by a
+ * timeout.
+ */
+export async function checkScriptDockerRootless(
+  config: Pick<ScriptsConfig, 'dockerSocket'>,
+  logger: Logger,
+  client: DockerEngineClient = createDockerEngineClient({ socketPath: config.dockerSocket }),
+  timeoutMs = REAP_TIMEOUT_MS,
+): Promise<void> {
+  const couldNotCheck = 'scripts: could not check whether Docker is rootless';
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<'timeout'>((done) => {
+    timer = setTimeout(() => done('timeout'), timeoutMs);
+    timer.unref();
+  });
+  try {
+    const res = await Promise.race([client.request({ method: 'GET', path: '/info' }), timeout]);
+    if (res === 'timeout' || res.isErr() || res.value.status !== 200) {
+      logger.warn(couldNotCheck);
+      return;
+    }
+    const parsed: unknown = JSON.parse(res.value.body.toString('utf8'));
+    const options =
+      typeof parsed === 'object' && parsed !== null
+        ? (parsed as { SecurityOptions?: unknown }).SecurityOptions
+        : undefined;
+    if (!Array.isArray(options)) {
+      logger.warn(couldNotCheck);
+    } else if (
+      options.some((o) => typeof o === 'string' && o.split(',').includes('name=rootless'))
+    ) {
+      logger.info('scripts: the Docker daemon is rootless');
+    } else {
+      logger.warn(
+        'scripts: the Docker daemon is not rootless. Access to its socket is root on the host. Prefer rootless Docker or a dedicated VM',
+      );
+    }
+  } catch {
+    logger.warn(couldNotCheck);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** The connector type of a channel by name, or `undefined`. Never throws. */
 export function createChannelTypeResolver(
   registry: Pick<ChannelRegistry, 'get'>,

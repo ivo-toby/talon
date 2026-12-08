@@ -10,6 +10,7 @@
  *   - IPC command dispatch
  */
 
+import { nativeToolsWithScriptsWarning } from '../scripts/host-safety.js';
 import { join } from 'node:path';
 import { ok, err, type Result } from 'neverthrow';
 import type pino from 'pino';
@@ -748,6 +749,16 @@ export class TalondDaemon {
       return err(new DaemonError(`Failed to reload personas: ${personaReload.error.message}`));
     }
 
+    // The scripts section is fixed, but personas just changed: repeat the
+    // host-safety warning for the new persona set.
+    const nativeToolsWarning = nativeToolsWithScriptsWarning(newConfig);
+    if (nativeToolsWarning) {
+      this.logger.warn(
+        { personas: nativeToolsWarning.personas, dockerSocket: nativeToolsWarning.dockerSocket },
+        nativeToolsWarning.message,
+      );
+    }
+
     // Rebuild the A2A agent-card registry in place (shared Map instance held by
     // A2ATaskMapper and A2AServer) so newly added personas are routable.
     if (this.ctx.a2aCardRegistry) {
@@ -1056,7 +1067,12 @@ export class TalondDaemon {
 
       case 'run-list': {
         if (!this.ctx) {
-          return { id: responseId, commandId: command.id, success: false, error: 'Daemon not running' };
+          return {
+            id: responseId,
+            commandId: command.id,
+            success: false,
+            error: 'Daemon not running',
+          };
         }
         return {
           id: responseId,
@@ -1069,7 +1085,12 @@ export class TalondDaemon {
       case 'run-cancel': {
         // Runs inside the daemon: only the daemon holds the abort switches.
         if (!this.ctx) {
-          return { id: responseId, commandId: command.id, success: false, error: 'Daemon not running' };
+          return {
+            id: responseId,
+            commandId: command.id,
+            success: false,
+            error: 'Daemon not running',
+          };
         }
         const target =
           typeof command.payload?.target === 'string' ? command.payload.target.trim() : '';

@@ -148,7 +148,9 @@ import {
   buildScriptRuntime,
   createChannelSender,
   reapScriptContainers,
+  checkScriptDockerRootless,
 } from '../scripts/daemon-wiring.js';
+import { nativeToolsWithScriptsWarning } from '../scripts/host-safety.js';
 import type { ScriptService } from '../scripts/service.js';
 import { DaemonImageContextSource, ImageLookupAccessAdapter } from './image-context-source.js';
 
@@ -602,7 +604,11 @@ export async function bootstrap(
 
   // The default background provider changed to openai-compatible. Warn, do
   // not fail, when an older config never enabled it.
-  warnIfDefaultBackgroundProviderDisabled(config.backgroundAgent, backgroundProviderRegistry, logger);
+  warnIfDefaultBackgroundProviderDisabled(
+    config.backgroundAgent,
+    backgroundProviderRegistry,
+    logger,
+  );
 
   // 9b. Context roller (needs configured summarizer sub-agents)
   let contextRoller: ContextRoller | null = null;
@@ -1475,6 +1481,14 @@ export async function bootstrap(
     scriptService = scriptRuntime.value;
     hostToolsBridge.setScriptService(scriptService);
     await reapScriptContainers(config.scripts, logger);
+    await checkScriptDockerRootless(config.scripts, logger);
+    const nativeToolsWarning = nativeToolsWithScriptsWarning(config);
+    if (nativeToolsWarning) {
+      logger.warn(
+        { personas: nativeToolsWarning.personas, dockerSocket: nativeToolsWarning.dockerSocket },
+        nativeToolsWarning.message,
+      );
+    }
     const service = scriptService;
     messagePipeline.setInboundCommandHandler(
       {

@@ -3433,7 +3433,7 @@ Prompt files are read on demand when the schedule fires, so edits to the file ta
 
 ## Scripts
 
-A script is a small TypeScript program that a model writes one time. Talon then runs it on a schedule with no model in the loop. A script calls tools directly, so a run costs no model tokens between the calls. The feature is off by default.
+A script is a small TypeScript program that a model writes one time. Talon then runs it on a schedule with no model in the loop. A script calls tools directly, so a run costs no model tokens between the calls. The feature is off by default and experimental. Read Host safety before you turn it on.
 
 An agent writes the script with the `script_manage` tool and starts an approved script with the `script_run` tool. You approve each version in the chat before it can run.
 
@@ -3550,6 +3550,26 @@ Know these limits:
 - The `inputSchema` limits the form of an input, not its meaning. If the schema has a free text field, the agent selects that text.
 - A voice session has no approval step. If a persona has a `script.run` label in `requireApproval`, the voice session does not get the `script_run` tool. If the label is only in `allow`, the voice session can start a script.
 
+### Host safety
+
+Talon starts script containers through the Docker socket. Access to a rootful Docker socket is root on the host.
+
+- Run Talon with scripts on a dedicated VM, or use rootless Docker and point `scripts.dockerSocket` at its socket. The socket is at `$XDG_RUNTIME_DIR/docker.sock`, and the config needs a path, so write it as `/run/user/<uid>/docker.sock`.
+- Never mount the Docker socket into the talond container of the Docker deployment.
+- A persona with `nativeTools: true` has a host shell and can use the socket. Talon logs a warning at start when scripts are enabled and such a persona exists.
+- Talon logs a warning at start when the Docker daemon is not rootless.
+- The container limits for memory and pids need cgroup v2 delegation under rootless Docker. The project has not yet verified this setup.
+
+A script container has these limits:
+
+- no capabilities and `no-new-privileges`
+- a read-only root filesystem
+- no network, unless the manifest sets `network: true`
+- limits for memory and pids
+- a non-root user
+- the scripts root mounted read-only
+- an image pinned by digest
+
 ### What a script can reach
 
 The manifest lists the tools of the script. A tool that is not in the approved manifest is refused.
@@ -3599,7 +3619,7 @@ scripts:
   enabled: true
   root: data/scripts
   image: node@sha256:<64 hex>   # a Node.js 22.18+ image that is present locally
-  dockerSocket: /var/run/docker.sock
+  dockerSocket: /var/run/docker.sock   # root on the host if rootful, see Host safety
   runTimeoutMs: 120000
   maxCallsPerRun: 200
   judgeTimeoutMs: 60000

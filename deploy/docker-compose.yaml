@@ -81,6 +81,11 @@ services:
       #   - Use rootless Docker so the socket does not grant root on the host.
       #   - Do NOT expose the socket to untrusted networks.
       #
+      # Never mount the Docker socket into talond when you use scripts: the
+      # scripts runtime needs it on the host, and a mount here gives the daemon
+      # (and any shell it has) root on the host. See README.md, "Host safety"
+      # in the Scripts section.
+      #
       # Uncomment the line below to enable sandbox spawning:
       # - /var/run/docker.sock:/var/run/docker.sock
 

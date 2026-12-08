@@ -14,6 +14,7 @@ import {
   createChannelTypeResolver,
   createChatResolver,
   reapScriptContainers,
+  checkScriptDockerRootless,
 } from '../../../src/scripts/daemon-wiring.js';
 import type { ScriptRuntimeDeps } from '../../../src/scripts/daemon-wiring.js';
 import { createTestDb } from '../core/database/repositories/helpers.js';
@@ -201,6 +202,59 @@ describe('reapScriptContainers', () => {
       reapScriptContainers({ root, dockerSocket: '/nonexistent/docker.sock' }, logger),
     ).resolves.toBeUndefined();
     expect(warn).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('checkScriptDockerRootless', () => {
+  const info = (body: unknown, status = 200) =>
+    ({
+      request: () => Promise.resolve(ok({ status, body: Buffer.from(JSON.stringify(body)) })),
+      openStream: () => Promise.reject(new Error('unused')),
+    }) as never;
+
+  it('logs one info line when the daemon is rootless', async () => {
+    const logger = pino({ level: 'silent' });
+    const warn = vi.spyOn(logger, 'warn');
+    const infoLog = vi.spyOn(logger, 'info');
+    await checkScriptDockerRootless(
+      { dockerSocket: '/s' },
+      logger,
+      info({ SecurityOptions: ['name=seccomp,profile=builtin', 'name=rootless'] }),
+    );
+    expect(warn).not.toHaveBeenCalled();
+    expect(infoLog).toHaveBeenCalledTimes(1);
+  });
+
+  it('warns when the daemon is not rootless', async () => {
+    const logger = pino({ level: 'silent' });
+    const warn = vi.spyOn(logger, 'warn');
+    await checkScriptDockerRootless(
+      { dockerSocket: '/s' },
+      logger,
+      info({ SecurityOptions: ['name=seccomp,profile=builtin'] }),
+    );
+    expect(warn).toHaveBeenCalledWith(
+      'scripts: the Docker daemon is not rootless. Access to its socket is root on the host. Prefer rootless Docker or a dedicated VM',
+    );
+  });
+
+  it('gives the could-not-check warning on a bad status, a bad body, an error and a timeout', async () => {
+    const logger = pino({ level: 'silent' });
+    const warn = vi.spyOn(logger, 'warn');
+    const bad = 'scripts: could not check whether Docker is rootless';
+    await checkScriptDockerRootless({ dockerSocket: '/s' }, logger, info({}, 500));
+    await checkScriptDockerRootless({ dockerSocket: '/s' }, logger, info({ SecurityOptions: 5 }));
+    await checkScriptDockerRootless({ dockerSocket: '/s' }, logger, {
+      request: () => Promise.reject(new Error('x')),
+    } as never);
+    await checkScriptDockerRootless(
+      { dockerSocket: '/s' },
+      logger,
+      { request: () => new Promise(() => {}) } as never,
+      20,
+    );
+    expect(warn).toHaveBeenCalledTimes(4);
+    for (const call of warn.mock.calls) expect(call[call.length - 1]).toBe(bad);
   });
 });
 

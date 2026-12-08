@@ -374,7 +374,7 @@ A script is a small TypeScript program that an agent writes and the user approve
 
 Ask: **"Do you want agents to write scripts for fixed routines?"** If yes:
 
-1. Make sure that Docker runs on this host and that the daemon user can reach `/var/run/docker.sock`.
+1. Make sure that Docker runs on this host and that the daemon user can reach `/var/run/docker.sock`. Tell the user that access to a rootful Docker socket is root on the host. Recommend a dedicated VM, or rootless Docker with `scripts.dockerSocket` set to `/run/user/<uid>/docker.sock` (see Host safety in the Scripts section of README.md). Talon logs a warning at start when the Docker daemon is not rootless or when a persona has `nativeTools: true`.
 2. Pull a Node.js 22.18+ image and copy its digest:
    ```bash
    docker pull node:22-slim
