@@ -604,11 +604,7 @@ export async function bootstrap(
 
   // The default background provider changed to openai-compatible. Warn, do
   // not fail, when an older config never enabled it.
-  warnIfDefaultBackgroundProviderDisabled(
-    config.backgroundAgent,
-    backgroundProviderRegistry,
-    logger,
-  );
+  warnIfDefaultBackgroundProviderDisabled(config.backgroundAgent, backgroundProviderRegistry, logger);
 
   // 9b. Context roller (needs configured summarizer sub-agents)
   let contextRoller: ContextRoller | null = null;

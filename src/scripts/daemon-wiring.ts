@@ -138,13 +138,20 @@ export async function checkScriptDockerRootless(
   timeoutMs = REAP_TIMEOUT_MS,
 ): Promise<void> {
   const couldNotCheck = 'scripts: could not check whether Docker is rootless';
+  const controller = new AbortController();
   let timer: NodeJS.Timeout | undefined;
   const timeout = new Promise<'timeout'>((done) => {
-    timer = setTimeout(() => done('timeout'), timeoutMs);
+    timer = setTimeout(() => {
+      controller.abort();
+      done('timeout');
+    }, timeoutMs);
     timer.unref();
   });
   try {
-    const res = await Promise.race([client.request({ method: 'GET', path: '/info' }), timeout]);
+    const res = await Promise.race([
+      client.request({ method: 'GET', path: '/info', signal: controller.signal }),
+      timeout,
+    ]);
     if (res === 'timeout' || res.isErr() || res.value.status !== 200) {
       logger.warn(couldNotCheck);
       return;
@@ -169,6 +176,7 @@ export async function checkScriptDockerRootless(
     logger.warn(couldNotCheck);
   } finally {
     clearTimeout(timer);
+    controller.abort();
   }
 }
 

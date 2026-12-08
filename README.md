@@ -3555,8 +3555,8 @@ Know these limits:
 Talon starts script containers through the Docker socket. Access to a rootful Docker socket is root on the host.
 
 - Run Talon with scripts on a dedicated VM, or use rootless Docker and point `scripts.dockerSocket` at its socket. The socket is at `$XDG_RUNTIME_DIR/docker.sock`, and the config needs a path, so write it as `/run/user/<uid>/docker.sock`.
-- Never mount the Docker socket into the talond container of the Docker deployment.
-- A persona with `nativeTools: true` has a host shell and can use the socket. Talon logs a warning at start when scripts are enabled and such a persona exists.
+- Never mount the Docker socket into the talond container of the Docker deployment. Scripts are not supported in the Docker deployment until the broker runs as a separate service.
+- A persona with `nativeTools: true` has a host shell and can use the socket. Talon logs a warning at each start and reload when scripts are enabled and such a persona exists.
 - Talon logs a warning at start when the Docker daemon is not rootless.
 - The container limits for memory and pids need cgroup v2 delegation under rootless Docker. The project has not yet verified this setup.
 
@@ -3564,7 +3564,7 @@ A script container has these limits:
 
 - no capabilities and `no-new-privileges`
 - a read-only root filesystem
-- no network, unless the manifest sets `network: true`
+- no network, unless the manifest sets `network: true` and the run is a live run
 - limits for memory and pids
 - a non-root user
 - the scripts root mounted read-only

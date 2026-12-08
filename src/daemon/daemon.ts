@@ -10,7 +10,6 @@
  *   - IPC command dispatch
  */
 
-import { nativeToolsWithScriptsWarning } from '../scripts/host-safety.js';
 import { join } from 'node:path';
 import { ok, err, type Result } from 'neverthrow';
 import type pino from 'pino';
@@ -40,6 +39,7 @@ import { buildAgentCardRegistry } from '../a2a/persona-agent-card.js';
 import { A2ACompletionNotifier } from '../a2a/a2a-completion-notifier.js';
 import { ensureOwnerOnlyDir } from '../core/fs/private-paths.js';
 import { waitForCodexSandboxRunner } from '../subagents/codex-sandbox-runner-readiness.js';
+import { nativeToolsWithScriptsWarning } from '../scripts/host-safety.js';
 
 // ---------------------------------------------------------------------------
 // TalondDaemon
@@ -954,12 +954,7 @@ export class TalondDaemon {
 
       case 'queue-purge': {
         if (!this.ctx) {
-          return {
-            id: responseId,
-            commandId: command.id,
-            success: false,
-            error: 'Daemon not running',
-          };
+          return { id: responseId, commandId: command.id, success: false, error: 'Daemon not running' };
         }
 
         // Default: purge pending, failed, and completed. Accept override via payload.
@@ -1067,12 +1062,7 @@ export class TalondDaemon {
 
       case 'run-list': {
         if (!this.ctx) {
-          return {
-            id: responseId,
-            commandId: command.id,
-            success: false,
-            error: 'Daemon not running',
-          };
+          return { id: responseId, commandId: command.id, success: false, error: 'Daemon not running' };
         }
         return {
           id: responseId,
