@@ -39,6 +39,7 @@ import { buildAgentCardRegistry } from '../a2a/persona-agent-card.js';
 import { A2ACompletionNotifier } from '../a2a/a2a-completion-notifier.js';
 import { ensureOwnerOnlyDir } from '../core/fs/private-paths.js';
 import { waitForCodexSandboxRunner } from '../subagents/codex-sandbox-runner-readiness.js';
+import { nativeToolsWithScriptsWarning } from '../scripts/host-safety.js';
 
 // ---------------------------------------------------------------------------
 // TalondDaemon
@@ -748,6 +749,19 @@ export class TalondDaemon {
       return err(new DaemonError(`Failed to reload personas: ${personaReload.error.message}`));
     }
 
+    // The scripts section is fixed, but personas just changed: repeat the
+    // host-safety warning for the new persona set.
+    const nativeToolsWarning = nativeToolsWithScriptsWarning(
+      newConfig,
+      this.ctx.scriptDockerMode ?? 'unknown',
+    );
+    if (nativeToolsWarning) {
+      this.logger.warn(
+        { personas: nativeToolsWarning.personas, dockerSocket: nativeToolsWarning.dockerSocket },
+        nativeToolsWarning.message,
+      );
+    }
+
     // Rebuild the A2A agent-card registry in place (shared Map instance held by
     // A2ATaskMapper and A2AServer) so newly added personas are routable.
     if (this.ctx.a2aCardRegistry) {
@@ -943,12 +957,7 @@ export class TalondDaemon {
 
       case 'queue-purge': {
         if (!this.ctx) {
-          return {
-            id: responseId,
-            commandId: command.id,
-            success: false,
-            error: 'Daemon not running',
-          };
+          return { id: responseId, commandId: command.id, success: false, error: 'Daemon not running' };
         }
 
         // Default: purge pending, failed, and completed. Accept override via payload.
@@ -1069,7 +1078,12 @@ export class TalondDaemon {
       case 'run-cancel': {
         // Runs inside the daemon: only the daemon holds the abort switches.
         if (!this.ctx) {
-          return { id: responseId, commandId: command.id, success: false, error: 'Daemon not running' };
+          return {
+            id: responseId,
+            commandId: command.id,
+            success: false,
+            error: 'Daemon not running',
+          };
         }
         const target =
           typeof command.payload?.target === 'string' ? command.payload.target.trim() : '';

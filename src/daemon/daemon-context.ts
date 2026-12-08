@@ -68,6 +68,7 @@ import type { ImageIngestionCoordinator } from '../images/image-ingestion.js';
 import type { ImageAccess } from '../images/image-types.js';
 import type { ImageLifecycleManager } from '../images/image-lifecycle.js';
 import type { ScriptService } from '../scripts/service.js';
+import type { ScriptDockerMode } from '../scripts/host-safety.js';
 
 // ---------------------------------------------------------------------------
 // Repository bundle
@@ -183,4 +184,9 @@ export interface DaemonContext {
    * built without it (tests) keep working.
    */
   readonly scriptService?: ScriptService | null;
+  /**
+   * What the start-up rootless check found about the scripts Docker daemon.
+   * The reload warning uses it. Absent when scripts are off.
+   */
+  readonly scriptDockerMode?: ScriptDockerMode;
 }

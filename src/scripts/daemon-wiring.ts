@@ -32,6 +32,7 @@ import { createDaemonProviderFactory, type DaemonProviderDeps } from './daemon-p
 import { installScriptSdk } from './sdk-install.js';
 import { createScriptService, type ScriptScheduleChange, type ScriptService } from './service.js';
 import { createScriptStore } from './store.js';
+import type { ScriptDockerMode } from './host-safety.js';
 import { ScriptError } from './types.js';
 
 export interface ScriptRuntimeDeps {
@@ -122,6 +123,63 @@ export async function reapScriptContainers(
     logger.warn('scripts: old script containers could not be removed');
   } finally {
     clearTimeout(timer);
+  }
+}
+
+/**
+ * Asks the Docker Engine whether it runs rootless (`GET /info`, `SecurityOptions`
+ * holds `name=rootless`). A rootful daemon gets a warning, because access to its
+ * socket is root on the host. Returns what it found, `unknown` when the check
+ * failed. Never fails the boot, never throws, bounded by a timeout.
+ */
+export async function checkScriptDockerRootless(
+  config: Pick<ScriptsConfig, 'dockerSocket'>,
+  logger: Logger,
+  client: DockerEngineClient = createDockerEngineClient({ socketPath: config.dockerSocket }),
+  timeoutMs = REAP_TIMEOUT_MS,
+): Promise<ScriptDockerMode> {
+  const couldNotCheck = 'scripts: could not check whether Docker is rootless';
+  const controller = new AbortController();
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<'timeout'>((done) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      done('timeout');
+    }, timeoutMs);
+    timer.unref();
+  });
+  try {
+    const res = await Promise.race([
+      client.request({ method: 'GET', path: '/info', signal: controller.signal }),
+      timeout,
+    ]);
+    if (res === 'timeout' || res.isErr() || res.value.status !== 200) {
+      logger.warn(couldNotCheck);
+      return 'unknown';
+    }
+    const parsed: unknown = JSON.parse(res.value.body.toString('utf8'));
+    const options =
+      typeof parsed === 'object' && parsed !== null
+        ? (parsed as { SecurityOptions?: unknown }).SecurityOptions
+        : undefined;
+    if (!Array.isArray(options)) {
+      logger.warn(couldNotCheck);
+      return 'unknown';
+    }
+    if (options.some((o) => typeof o === 'string' && o.split(',').includes('name=rootless'))) {
+      logger.info('scripts: the Docker daemon is rootless');
+      return 'rootless';
+    }
+    logger.warn(
+      'scripts: the Docker daemon is not rootless. Access to its socket is root on the host. Prefer rootless Docker or a dedicated VM',
+    );
+    return 'rootful';
+  } catch {
+    logger.warn(couldNotCheck);
+    return 'unknown';
+  } finally {
+    clearTimeout(timer);
+    controller.abort();
   }
 }
 
