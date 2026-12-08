@@ -28,6 +28,8 @@ export interface ScriptManageArgs {
     | 'unpin';
   /** `tools` (tool name), `show`, `pin` and `unpin` (script name). */
   name?: string;
+  /** `tools`: several tool names, for their input schemas in one call. */
+  names?: string[];
   /** `save`. */
   files?: { path: string; content: string }[];
   /** `test` and `request_approval`. */
@@ -47,6 +49,7 @@ const MAX_RESULT_CHARS = 8000;
 const CUT_MARKER = '\n[cut]';
 const MAX_FILES = 20;
 const MAX_ID_CHARS = 100;
+const MAX_TOOL_NAMES = 10;
 
 const ACTIONS = new Set([
   'guide',
@@ -67,6 +70,26 @@ function boundedString(value: unknown, message: string): string {
   if (typeof value !== 'string' || value.length === 0 || value.length > MAX_ID_CHARS) {
     throw new ArgumentError(message);
   }
+  return value;
+}
+
+/** Small models send empty optional fields: `[]` means no names. */
+function parseToolNames(value: unknown): string[] | undefined {
+  if (value === undefined || value === null || (Array.isArray(value) && value.length === 0)) {
+    return undefined;
+  }
+  const message = `names must be a list of 1 to ${MAX_TOOL_NAMES} tool names`;
+  if (!Array.isArray(value) || value.length > MAX_TOOL_NAMES) {
+    throw new ArgumentError(message);
+  }
+  return value.map((entry: unknown) => boundedString(entry, message));
+}
+
+/** `""` means no query. */
+function parseToolQuery(value: unknown): string | undefined {
+  if (value === undefined || value === null || value === '') return undefined;
+  if (typeof value !== 'string') throw new ArgumentError('query must be text');
+  if (value.length > MAX_ID_CHARS) throw new ArgumentError('query is too long');
   return value;
 }
 
@@ -141,7 +164,7 @@ export class ScriptManageHandler {
         requestId,
         tool: 'script.manage',
         status: 'success',
-        result: cutResult(outcome.value),
+        result: action === 'tools' ? fitTools(outcome.value) : cutResult(outcome.value),
       };
     } catch (cause) {
       if (cause instanceof ArgumentError) return fail(cause.message);
@@ -160,10 +183,14 @@ export class ScriptManageHandler {
       case 'tools': {
         const name =
           args.name === undefined ? undefined : boundedString(args.name, 'name is required');
+        const names = parseToolNames(args.names);
+        const query = parseToolQuery(args.query);
         const r = await service.listTools({
           personaId,
           threadId,
           ...(name !== undefined ? { name } : {}),
+          ...(names !== undefined ? { names } : {}),
+          ...(query !== undefined ? { query } : {}),
         });
         return r.isErr() ? { error: r.error } : { value: r.value };
       }
@@ -254,6 +281,48 @@ export class ScriptManageHandler {
         throw new ArgumentError('script.manage: invalid action');
     }
   }
+}
+
+const TOOLS_NOTE = 'Not every tool fit. Call tools again with names or query for the omitted ones.';
+
+/**
+ * A tool list that does not fit is never cut inside an entry: whole entries
+ * are kept in order and the names of the rest are listed as `omitted`, so the
+ * agent can ask for them instead of guessing their fields.
+ */
+function fitTools(value: unknown): unknown {
+  if (!Array.isArray(value)) return cutResult(value);
+  if (JSON.stringify(value).length <= MAX_RESULT_CHARS) return value;
+  const entries = value as { name?: unknown }[];
+  const kept: unknown[] = [];
+  for (let i = 0; i < entries.length; i++) {
+    const shaped = {
+      tools: [...kept, entries[i]],
+      omitted: entries.slice(i + 1).map((t) => t.name),
+      note: TOOLS_NOTE,
+    };
+    if (JSON.stringify(shaped).length > MAX_RESULT_CHARS) break;
+    kept.push(entries[i]);
+  }
+  // A first entry that alone does not fit would be omitted on every call:
+  // cut it as text instead, and still name the rest.
+  if (kept.length === 0) {
+    if (entries.length === 1) return cutResult(value);
+    const omitted = entries.slice(1).map((t) => t.name);
+    const room = MAX_RESULT_CHARS - JSON.stringify({ tools: [''], omitted, note: TOOLS_NOTE }).length;
+    const first = JSON.stringify(entries[0]);
+    return cutResult({
+      // Escaping in the outer JSON can double a character: keep half the room.
+      tools: [first.slice(0, Math.max(0, Math.floor(room / 2) - CUT_MARKER.length)) + CUT_MARKER],
+      omitted,
+      note: TOOLS_NOTE,
+    });
+  }
+  return cutResult({
+    tools: kept,
+    omitted: entries.slice(kept.length).map((t) => t.name),
+    note: TOOLS_NOTE,
+  });
 }
 
 /** Returns the value as is when its JSON fits, else a cut text ending in `[cut]`. */

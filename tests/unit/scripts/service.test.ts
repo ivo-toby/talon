@@ -2158,6 +2158,60 @@ describe('listTools', () => {
     expect(p.close).toHaveBeenCalledTimes(2);
   });
 
+  it('gives the schemas of several named tools in one call and opens only their servers', async () => {
+    const p = toolProvider(
+      [
+        { name: 'crm.find', toolClass: 'read' },
+        { name: 'crm.update', toolClass: 'write' },
+        { name: 'mail.list', toolClass: 'read' },
+      ],
+      { 'crm.find': { type: 'object' }, 'mail.list': { type: 'object', required: ['q'] } },
+    );
+    const createProvider = vi.fn(() => Promise.resolve(ok(p.provider)));
+    const s = setup({ createProvider });
+    const list = (
+      await s.service.listTools({ ...ask, names: ['mail.list', 'crm.find', 'mail.list'] })
+    )._unsafeUnwrap();
+    expect(list).toEqual([
+      { name: 'mail.list', toolClass: 'read', inputSchema: { type: 'object', required: ['q'] } },
+      { name: 'crm.find', toolClass: 'read', inputSchema: { type: 'object' } },
+    ]);
+    const [, manifest, options] = createProvider.mock.calls[0] as unknown as [
+      unknown,
+      { tools: string[] },
+      { allServers?: boolean },
+    ];
+    expect(manifest.tools).toEqual(['mail.list', 'crm.find']);
+    expect(options).toEqual({ allServers: false });
+  });
+
+  it('refuses names when one of them is unknown, without echoing it', async () => {
+    const p = toolProvider([{ name: 'crm.find', toolClass: 'read' }]);
+    const e = (
+      await withProvider(p).service.listTools({ ...ask, names: ['crm.find', 'zzz-secret.tool'] })
+    )._unsafeUnwrapErr();
+    expect(e.scriptCode).toBe('INVALID_ARGUMENT');
+    expect(e.message).not.toContain('zzz-secret');
+  });
+
+  it('filters the list on every word of the query in name or description, ignoring case', async () => {
+    const p = toolProvider([
+      { name: 'google-workspace.search_gmail_messages', toolClass: 'read', description: 'Search Gmail' },
+      { name: 'google-workspace.send_gmail_message', toolClass: 'write', description: 'Send a mail' },
+      { name: 'crm.find', toolClass: 'read', description: 'Finds contacts' },
+    ]);
+    const s = withProvider(p);
+    const gmail = (await s.service.listTools({ ...ask, query: 'GMAIL' }))._unsafeUnwrap();
+    expect(gmail.map((t) => t.name)).toEqual([
+      'google-workspace.search_gmail_messages',
+      'google-workspace.send_gmail_message',
+    ]);
+    const search = (await s.service.listTools({ ...ask, query: 'gmail search' }))._unsafeUnwrap();
+    expect(search.map((t) => t.name)).toEqual(['google-workspace.search_gmail_messages']);
+    const all = (await s.service.listTools({ ...ask, query: '  ' }))._unsafeUnwrap();
+    expect(all).toHaveLength(3);
+  });
+
   it('refuses an unknown tool name without echoing it', async () => {
     const p = toolProvider([{ name: 'crm.find', toolClass: 'read' }]);
     const s = withProvider(p);

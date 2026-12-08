@@ -358,16 +358,23 @@ const TOOLS = [
             'unpin',
           ],
           description:
-            '"guide" returns the authoring guide. "tools" lists the tools a script can call (with name: the input schema of one). "save" stores a new version from files. "test" runs the unit cases and a dry run of a version. "request_approval" sends a tested version to the user for approval. "list" lists your scripts. "show" returns the files of a script version. "search" finds approved scripts by words in their name or description. "pin" lists an approved script in your system prompt, "unpin" removes it.',
+            '"guide" returns the authoring guide. "tools" lists the tools a script can call (with query: only those matching the words; with names: the input schemas of up to 10 tools in one call). "save" stores a new version from files. "test" runs the unit cases and a dry run of a version. "request_approval" sends a tested version to the user for approval. "list" lists your scripts. "show" returns the files of a script version. "search" finds approved scripts by words in their name or description. "pin" lists an approved script in your system prompt, "unpin" removes it.',
         },
         name: {
           type: 'string' as const,
           description:
             'tools: the tool name. show, pin, unpin: the script name. At most 100 characters.',
         },
+        names: {
+          type: 'array' as const,
+          maxItems: 10,
+          items: { type: 'string' as const },
+          description: 'tools: up to 10 tool names, for all their input schemas in one call. Takes the place of name and query. A result too large for one reply comes back as { tools, omitted, note }: ask again for the omitted names.',
+        },
         query: {
           type: 'string' as const,
-          description: 'search: words to find. Leave it out to list every approved script.',
+          description:
+            'search: words to find in approved scripts. tools: words to filter the tool list, for example "gmail". Leave it out to list all.',
         },
         files: {
           type: 'array' as const,

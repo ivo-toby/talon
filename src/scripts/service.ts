@@ -199,10 +199,17 @@ export interface ScriptService {
    * The tools that a script of this persona can call. Connects the MCP servers
    * of the persona for the length of the call. With `name`, one entry with its input schema.
    */
+  /**
+   * The tools a script can call. With `name` or `names`: those tools with
+   * their input schema. With `query`: only tools whose name or description
+   * holds every word.
+   */
   listTools(input: {
     personaId: string;
     threadId: string;
     name?: string;
+    names?: string[];
+    query?: string;
   }): Promise<Result<ScriptToolInfo[], ScriptError>>;
   /** Marks runs that a crashed daemon left open as failed. Call one time at start. */
   recoverStaleRuns(): Result<number, ScriptError>;
@@ -752,7 +759,15 @@ export function createScriptService(deps: ScriptServiceDeps): ScriptService {
     personaId: string;
     threadId: string;
     name?: string;
+    names?: string[];
+    query?: string;
   }): Promise<Result<ScriptToolInfo[], ScriptError>> {
+    const wanted =
+      input.names !== undefined && input.names.length > 0
+        ? [...new Set(input.names)]
+        : input.name !== undefined
+          ? [input.name]
+          : undefined;
     const created = await deps.createProvider(
       {
         personaId: input.personaId,
@@ -765,12 +780,12 @@ export function createScriptService(deps: ScriptServiceDeps): ScriptService {
       {
         name: 'tool-listing',
         description: 'Lists tools.',
-        // With a name, only the server of that tool is started.
-        tools: input.name === undefined ? [] : [input.name],
+        // With names, only the servers of those tools are started.
+        tools: wanted ?? [],
         channels: [],
         dryRunInput: null,
       },
-      { allServers: input.name === undefined },
+      { allServers: wanted === undefined },
     );
     if (created.isErr()) return err(created.error);
     const provider = created.value;
@@ -782,11 +797,26 @@ export function createScriptService(deps: ScriptServiceDeps): ScriptService {
           return { name, toolClass, ...(text !== undefined ? { description: text } : {}) };
         })
         .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-      if (input.name === undefined) return ok(tools);
-      const one = tools.find((t) => t.name === input.name);
-      if (!one) return err(new ScriptError('INVALID_ARGUMENT', 'unknown tool'));
-      const schema = provider.inputSchema(one.name);
-      return ok([schema === undefined ? one : { ...one, inputSchema: schema }]);
+      if (wanted === undefined) {
+        const words = (input.query ?? '').toLowerCase().split(/\s+/).filter((w) => w !== '');
+        return ok(
+          words.length === 0
+            ? tools
+            : tools.filter((t) => {
+                const text = `${t.name} ${t.description ?? ''}`.toLowerCase();
+                return words.every((w) => text.includes(w));
+              }),
+        );
+      }
+      const found: ScriptToolInfo[] = [];
+      for (const name of wanted) {
+        const one = tools.find((t) => t.name === name);
+        // The name comes from the agent and is not echoed.
+        if (!one) return err(new ScriptError('INVALID_ARGUMENT', 'unknown tool'));
+        const schema = provider.inputSchema(one.name);
+        found.push(schema === undefined ? one : { ...one, inputSchema: schema });
+      }
+      return ok(found);
     } finally {
       await closeProvider(provider);
     }

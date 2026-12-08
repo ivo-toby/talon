@@ -9,21 +9,19 @@ Use a script for a routine with fixed steps that repeats. If each run needs judg
 
 ## Specification first
 1. Settle the specification with the user before any code. If the user gave a full one, take it over. Ask only about gaps, unclear parts and what the tools cannot do. Otherwise interview one question at a time, asking only what changes the script.
-2. Check every source and action against `tools` before you promise it. If a step needs judgment on every run, say that chat is better. If a part cannot be deterministic, say so and give your opinion.
-3. Show the specification in chat under its five headings. Wait for the user's yes. Do not write code before the user says yes to the specification.
-4. Write the code to the specification. Every step must be in the code. The code must stay within Where and must not contradict Not.
+2. Check every source and action against `tools` before you promise it. Promise no field you did not see in a tool's schema or output. If a step needs judgment on every run, say that chat is better. If a part cannot be deterministic, say so and give your opinion.
+3. Show the specification in chat under the five `spec.md` headings. Wait for the user's yes. Do not write code before the user says yes to the specification.
+4. Write the code to the specification. Every step must be in the code. The code must stay within Where and must not contradict Not. `spec.md` is what the user said yes to. Show any change first.
 
 ## Procedure
 Call `script_manage` in this order.
-1. `tools`: list the tools you can use. Each has a class: read, write or model. Add `name` for its input schema. Take real tool names from here.
+1. `tools`: list the tools you can use, each with a class: read, write or model. Add `query` to filter on words. Add `names` (up to 10) for their input schemas in one call. Take real tool names from here.
 2. Write the files.
 3. `save` with `files` (a list of `{ path, content }`) returns a `versionId`.
 4. `test` with `versionId`. If a unit case fails, read its `reason`, `error`, `failedCalls`, `expected` and `actual`. Fix and save again.
-5. If the dry run failed, each read call shows `resultShape`, its types and keys. Fix the script to that shape and save again.
-6. `request_approval` with `versionId`. Then stop and wait for the user to approve.
-7. `list` shows `approvedVersion`. A newer draft does not hide it.
-8. After approval, start one run with `script_run` (`name`, optional `input`). To repeat it, call `schedule_manage` with `action: "create"`, `cronExpr`, `label`, `script: "<name>"` and optional `input`. Leave out `prompt` and `promptFile`. A script schedule runs without a model. Never schedule a prompt that calls `script_run`. A cron expression repeats, so never use one for a single run.
-`show` with `name` lists a script's files.
+5. If the dry run failed, each read call shows its `resultShape` (types and keys). Fix the script to it and save again.
+6. `request_approval` with `versionId`. Then stop and wait.
+7. After approval, start one run with `script_run` (`name`, optional `input`). To repeat it, call `schedule_manage` with `action: "create"`, `cronExpr`, `label`, `script: "<name>"` and optional `input`. Leave out `prompt` and `promptFile`. Never schedule a prompt that calls `script_run`. A cron expression repeats, so never use one for a single run.
 
 ## Files
 Use 4 to 20 text files, at most 262144 bytes in total.
@@ -31,17 +29,17 @@ Use 4 to 20 text files, at most 262144 bytes in total.
 - `script.ts`: required. Export a default async function that gets the input and returns JSON.
 - `manifest.json`: required. Fields:
   - `name`: 2 to 49 characters. Lowercase letters, digits and `-`. Starts with a letter.
-  - `description`: 1 to 500 characters. Say what it does, its input and its use.
+  - `description`: 1 to 500 characters: what it does, its input and its use.
   - `tools`: at most 50 names with a dot, no duplicates. The script can call only these, and every stub in `tests.json` must be listed.
   - `channels`: at most 5 channel names for `notify`. The `channelId` of `notify` must be one of them, the `channelName` from `channel_list`.
   - `dryRunInput`: required. Input of the dry run.
   - `liveInput`: optional. Input of a scheduled run. Default null.
-  - `network`: optional. `true` for a script that uses `fetch`. Only live runs get network, so stub it in unit cases and the dry run. Prefer a tool.
+  - `network`: optional. `true` for a script that uses `fetch`. Only live runs get network: stub it in tests and the dry run. Prefer a tool.
   - `inputSchema`: optional JSON Schema, at most 4000 characters. Keywords not allowed: `pattern`, `patternProperties`, `format`, `$ref`, `$defs`, `definitions`, `$dynamicRef`, `not`, `if`, `then`, `else`, `dependentSchemas`. At most 12 levels and 500 nodes. Without it a caller cannot pass an input. A run input is at most 8000 characters.
   - No other fields.
 - `tests.json`: required. `{ "cases": [...] }` with 1 to 20 cases with unique names. A case has `name`, `input`, `stubs`, `expect`.
 - `prompts/<name>.md`: the system prompt for `model.judge`. At most 65536 bytes.
-- `fixtures/<name>.json`: sample data. No SDK function reads it.
+- `fixtures/<name>.json`: sample data, not read by the SDK.
 
 Names in `prompts` and `fixtures`: lowercase letters, digits and `-`.
 If `dryRunInput` or `liveInput` does not match `inputSchema`, save fails.
@@ -52,7 +50,7 @@ Import from `talon`. Tool names are `<server>.<tool>`.
 - `memory.read(key, namespace?)`, `memory.list(namespace?)`, `memory.write(key, value, namespace?)`, `memory.delete(key, namespace?)`. They use the `talon.memory_*` tools. List them in `tools`.
 - `notify(channelId, content, externalChatId?)` sends a message through `talon.channel_send`, which must be in `tools`, or the call fails with `NOT_IN_MANIFEST`. `channelId` must be in `channels`. Content is 1 to 4000 characters.
 - `model.judge({ prompt: "triage", input, schema })` asks a model. `prompt` is a file name in `prompts/` without `.md`. `schema` has `type: "object"`, at most 16384 characters, and the same keyword rules as `inputSchema`. `input` is at most 200000 characters. List `model.judge` in `tools`.
-- `decide.ifjev(question, state, threshold?)` asks a decision model for a typed judgment. Also `findMeaning`, `partitionMeaning`, `rankMeaning`, `changedMeaning`, `askNoul` and `askScore`. The `tools` action must list `model.decide` first. Then add it to the manifest `tools`. Ask literal English questions. Do dates and math in code.
+- `decide.ifjev(question, state, threshold?)` asks a decision model for a typed judgment. Also `findMeaning`, `partitionMeaning`, `rankMeaning`, `changedMeaning`, `askNoul` and `askScore`. The `tools` action must list `model.decide` first, then add it to the manifest. Ask literal English questions. Do dates and math in code.
 - A failed call throws `TalonToolError` with a `code`.
 - An MCP tool (not `talon.` or `model.`) returns an object, or `{ content: [{ type: "text", text }] }`. Parse JSON text. Never guess fields. Write stubs in the same shape.
 

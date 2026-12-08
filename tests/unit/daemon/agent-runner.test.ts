@@ -3288,6 +3288,18 @@ describe('AgentRunner', () => {
       );
     });
 
+    it('tells the roller the context window of a stateless provider, and not of a resumable one', async () => {
+      useOpenAiCompatible({ resumable: false, summarizer: 'session-observer' });
+      await runner.run(makeQueueItem());
+      expect(vi.mocked(ctx.contextRoller!.checkAndRotateOM).mock.calls[0]![11]).toEqual({
+        statelessContextWindowTokens: 250_000,
+      });
+
+      useOpenAiCompatible({ resumable: true, summarizer: 'session-observer' });
+      await runner.run(makeQueueItem());
+      expect(vi.mocked(ctx.contextRoller!.checkAndRotateOM).mock.calls[0]![11]).toEqual({});
+    });
+
     it('runs the summarizers under their provider fallback names when those are bound', async () => {
       useOpenAiCompatible({ resumable: false, summarizer: 'session-observer' });
       (ctx.contextRoller as any).summarizerNameFor = (name: string, provider: string) =>

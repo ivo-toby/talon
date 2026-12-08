@@ -31,6 +31,7 @@ import {
   type VoicePrivacyClassification,
 } from '../observability/langfuse/voice-observation.js';
 import { providerFallbackSummarizerKey } from './summarizer-fallback.js';
+import { CHARS_PER_TOKEN } from '../core/config/context-budget.js';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -130,6 +131,23 @@ export interface ContextRotationResult {
   rotated: boolean;
   /** Whether the summarizer found unfinished work (open threads). */
   hasOpenThreads: boolean;
+}
+
+/**
+ * A stateless provider rebuilds its prompt from the database on every run, so
+ * only the stored history can shrink by a rotation. When the history since
+ * the last observation is under this share of the context window, the usage
+ * came from tool output inside the run and a rotation frees nothing.
+ */
+export const STATELESS_MIN_HISTORY_RATIO = 0.1;
+
+/** Options for {@link ContextRoller.checkAndRotateOM}. */
+export interface RotateOMOptions {
+  /**
+   * Set for a provider without a provider-side session: its context window.
+   * The roller then rotates only when the stored history is large enough.
+   */
+  statelessContextWindowTokens?: number;
 }
 
 /** What made the roller write an observation. */
@@ -488,6 +506,7 @@ export class ContextRoller {
     channelId?: string,
     imageContext?: RotationImageContext,
     diagnostics?: ContextRollerDiagnostics,
+    options: RotateOMOptions = {},
   ): Promise<ContextRotationResult> {
     const resolvedDiagnostics = normalizeContextRollerDiagnostics(diagnostics);
     const logger = contextRollerLogger(this.deps.logger, resolvedDiagnostics);
@@ -496,11 +515,6 @@ export class ContextRoller {
     if (contextUsage.ratio < threshold) {
       return noRotation;
     }
-
-    logger.info(
-      { threadId, contextUsage, thresholdRatio: threshold },
-      'context-roller-om: threshold exceeded, creating observations',
-    );
 
     // 1. Reconstruct transcript — only messages since the previous rotation so
     //    the observer sees new content rather than re-observing the full thread
@@ -529,6 +543,32 @@ export class ContextRoller {
       logger.warn({ threadId }, 'context-roller-om: no messages found, skipping rotation');
       return noRotation;
     }
+
+    const windowTokens = options.statelessContextWindowTokens;
+    if (windowTokens !== undefined) {
+      // A rotation replaces the pre-roll tail too, so a large tail counts.
+      const tails = this.deps.memoryRepo.findByThread(threadId, 'pre-roll-tail');
+      const tailChars = tails.isOk()
+        ? tails.value.reduce((sum, item) => sum + item.content.length, 0)
+        : 0;
+      const historyTokens = Math.round(
+        (messages.reduce((sum, msg) => sum + this.messageBody(msg).length, 0) + tailChars) /
+          CHARS_PER_TOKEN,
+      );
+      const minHistoryTokens = Math.round(windowTokens * STATELESS_MIN_HISTORY_RATIO);
+      if (historyTokens < minHistoryTokens) {
+        logger.info(
+          { threadId, contextUsage, historyTokens, minHistoryTokens },
+          'context-roller-om: usage came from tool output inside the run; the stored history is small, no rotation',
+        );
+        return noRotation;
+      }
+    }
+
+    logger.info(
+      { threadId, contextUsage, thresholdRatio: threshold },
+      'context-roller-om: threshold exceeded, creating observations',
+    );
 
     const appended = await this.appendObservations({
       threadId,
