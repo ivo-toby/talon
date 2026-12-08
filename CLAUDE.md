@@ -127,7 +127,7 @@ YAML config validated by Zod schema in `config-schema.ts`. Supports `${ENV_VAR}`
 - Unused args prefixed with `_`
 - Structured logging via pino (`createLogger` from `src/core/logging/`)
 - All side effects audit-logged to `audit_log` table
-- Node.js 22+ required (uses native `process.loadEnvFile`)
+- Node.js 24+ required (uses native `process.loadEnvFile`)
 
 ## Testing
 

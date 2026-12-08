@@ -1,6 +1,6 @@
 # Configuration
 
-Talon uses a single YAML configuration file. A fully annotated example ships at [`talond.yaml.example`](../../talond.yaml.example).
+Talon uses a single YAML configuration file. A fully annotated example ships at [`config/talond.example.yaml`](../../config/talond.example.yaml).
 
 ## Minimal Configuration
 
@@ -103,7 +103,6 @@ dataDir: data
 | `personas`             | Persona profiles: model, system prompt, skills, capabilities                  |
 | `channels`             | Channel connector entries with `type`, `name`, and connector `config` payload |
 | `bindings`             | Channel-to-persona routing with default persona per channel                   |
-| `schedules`            | Agent-managed cron schedule entries                     |
 | `scheduler`            | Scheduler tick interval                                                       |
 | `auth`                 | `subscription` or `api_key` authentication mode                               |
 | `voice`                | Optional browser voice listener, authentication, live model, and lifecycle limits |

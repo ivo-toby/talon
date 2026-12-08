@@ -14,12 +14,12 @@
 
 ## What is Talon?
 
-Talon (`talond`) is a daemon that runs AI personas on your own hardware. You talk to a persona through the chat channels that you already use: Telegram, Slack, Discord, WhatsApp, email, a terminal or your browser. Each persona has its own system prompt, model provider, tools and capabilities.
+Talon (`talond`) is a daemon that runs AI personas on your own hardware. You talk to a persona through the chat channels that you already use: Telegram, Slack, WhatsApp, email, a terminal or your browser. Each persona has its own system prompt, model provider, tools and capabilities.
 
 Talon gets work done in two ways:
 
 - **The agent.** A model reads your message, reasons about it, calls tools and writes an answer. Use it for work that needs judgment.
-- **Scripts.** A script is a small TypeScript program for a routine with fixed steps. An agent writes it, you approve it in the chat, and a schedule runs it in a Docker container. No model runs between the tool calls, so a run costs no model tokens.
+- **Scripts.** A script is a small TypeScript program for a routine with fixed steps. An agent writes it, you approve it in the chat, and a schedule runs it in a Docker container. No model runs between the tool calls, so a run costs no model tokens between the tool calls.
 
 |  | Agent | Script |
 | --- | --- | --- |
@@ -36,7 +36,7 @@ Talon is self-hosted software, not a hosted AI service. Talon keeps its data in 
 - **Use the tools you already have.** Connect chat channels, schedules, skills and MCP servers to one assistant.
 - **Run it where you choose.** You deploy Talon yourself and select the model endpoint and the integrations.
 - **Keep working after the message.** A durable queue, persistent threads and background agents keep work alive across restarts and long tasks.
-- **Make routines cheap and predictable.** The agent can write a script for a task that is the same each day. After your approval, the routine runs with no model and no model tokens.
+- **Make routines cheap and predictable.** The agent can write a script for a task that is the same each day. After your approval, the routine runs with no model and no model tokens between the tool calls.
 - **Set clear limits.** A persona gets only the host-tool capabilities that you give it. Talon writes each side effect on the host to the audit log. A script runs only the exact version that you approved.
 - **Combine personas.** Use one persona for one job, or let personas hand tasks to each other.
 
@@ -78,7 +78,7 @@ Full bundle reference: [`starter/README.md`](starter/README.md).
 
 ## Quick start (from source)
 
-Use this path for a systemd service or for development. You need Node.js 24 or later and an authenticated provider CLI (Claude Code is the default).
+Use this path for a systemd service or for development. You need Node.js 24 or later, Docker and an authenticated provider CLI (Claude Code is the default).
 
 ```bash
 git clone https://github.com/ivo-toby/talon.git && cd talon
@@ -86,6 +86,8 @@ npm install && npm run build
 npx talonctl setup && npx talonctl doctor
 node dist/index.js --config talond.yaml
 ```
+
+The daemon starts with no channel and no persona. Add a channel and a persona first, see Deployment.
 
 The full steps, the systemd service and the wake-only timer are in [Deployment](docs/manual/deployment.md).
 
@@ -104,7 +106,7 @@ Channel connector → MessagePipeline (normalize, dedup, route, persist)
   → Channel connector (formats and sends the answer)
 ```
 
-The agent uses Talon through host tools: schedules, channels, memory, HTTP, the database, sub-agents, background agents and scripts. The persona's capabilities decide which of these tools the agent sees. The diagrams and the details are in [Architecture](docs/manual/architecture.md), and each tool is in [Host tools](docs/manual/host-tools.md).
+The agent uses Talon through host tools: schedules, channels, memory, HTTP, the database, sub-agents, background agents and scripts. The persona's capabilities decide which of these tools the agent sees. The diagrams and the details are in [Architecture](docs/manual/architecture.md), and the core tools are in [Host tools](docs/manual/host-tools.md).
 
 ### How a script is made
 
@@ -138,6 +140,8 @@ A schedule that runs a script has a `script` field in its payload, and Talon enq
 { "label": "Mail intake", "script": "mail-intake", "input": { "quiet": true } }
 ```
 
+The agent makes the schedule with `schedule_manage`, or you run `talonctl add-schedule --script <name>`.
+
 To stop a script, remove its `script.run` label from the persona and reload, or remove its schedule.
 
 ---
@@ -154,7 +158,7 @@ To stop a script, remove its `script.run` label from the persona and reload, or 
 - Terminal, through the `talonctl chat` client
 - Browser voice (see below)
 
-You can run more than one connector of the same type. A message that you send during a run steers the agent. `/stop` stops the run. On Telegram and WhatsApp the agent sees replies and reactions, and a Telegram forum topic is a separate conversation. See [Channels](docs/manual/channels.md) and [Telegram topic workspaces](docs/manual/telegram-topics.md).
+You can run more than one connector of the same type. On Claude Code and the OpenAI-compatible provider, a message that you send during a run steers the agent. `/stop` stops the run. On Telegram and WhatsApp the agent sees replies and reactions, and a Telegram forum topic is a separate conversation. See [Channels](docs/manual/channels.md) and [Telegram topic workspaces](docs/manual/telegram-topics.md).
 
 ### Providers
 
@@ -162,7 +166,7 @@ Claude Code is the default provider. Gemini CLI and Codex CLI are supported. An 
 
 ### Personas and capabilities
 
-A persona has a system prompt, a provider, a model, skills, sub-agents and capabilities. Capabilities are default-deny: a persona gets only the tools that its `capabilities.allow` list names. A capability in `requireApproval` asks you in the chat before the tool runs. An example:
+A persona has a system prompt, a provider, a model, skills, sub-agents and capabilities. Capabilities are default-deny: a persona gets only the tools that its `capabilities.allow` list names. `requireApproval` is not an approval gate today. A label in that list shows the tool the same as `allow`. The one exception is `script.run`, which asks you in the chat before a run that the agent starts. An example:
 
 ```yaml
 personas:

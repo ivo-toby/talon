@@ -1,4 +1,4 @@
-# Provider choice
+# Providers
 
 Choose the model runtime that fits your deployment. Talon keeps personas, channels, scheduling, and host-tool policy in its own layer while provider adapters execute the model call.
 

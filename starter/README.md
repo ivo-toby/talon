@@ -113,7 +113,7 @@ optionally `--client-secret-env` when adding the server; keep client values in
 leaving Talon and configured MCP tools available. Codex CLI is rejected because
 it cannot enforce that restriction. Use `--scopes` to request only the OAuth
 permissions this persona needs. See the Talon manual's
-[HTTP MCP Servers and OAuth](../docs/manual/skills-and-mcp.md#http-mcp-servers-and-oauth) guide for
+[HTTP MCP Servers and OAuth](https://github.com/ivo-toby/talon/blob/main/docs/manual/skills-and-mcp.md#http-mcp-servers-and-oauth) guide for
 the available token-endpoint methods. Re-run `auth-mcp` after changing the MCP
 resource URL or configured scopes; cached credentials are bound to both.
 

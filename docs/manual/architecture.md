@@ -157,7 +157,7 @@ Talon uses SQLite with WAL mode and foreign keys. All persistence goes through t
 ```
 talon/
   config/
-    talond.yaml.example          # Annotated example configuration
+    talond.example.yaml          # Annotated example configuration
   deploy/
     Dockerfile                   # talond container image
     Dockerfile.sandbox           # Agent sandbox image

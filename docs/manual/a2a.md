@@ -1,4 +1,4 @@
-# Multi-Agent Collaboration
+# Agent-to-agent (A2A)
 
 Talon's data model supports supervisor/worker patterns via `parent_run_id` in the `runs` table. Full multi-agent collaboration (provider runtime subagent/Task tool support) is planned in TASK-054.
 

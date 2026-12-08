@@ -1,4 +1,4 @@
-# Quick start (from source)
+# Deployment
 
 Run Talon from a clone — the path for native/systemd deployments and
 local development. For the zero-build container path, see
@@ -69,7 +69,7 @@ node dist/index.js --config talond.yaml
 npm run talond
 ```
 
-A healthy start logs `daemon starting`, one `channel started` line per enabled channel, and `daemon ready`. Then send a message to the bot; the agent answers within a few seconds. The daemon logs structured JSON to stdout. Use `logLevel: info` for normal operation and `debug` when you debug connector issues.
+A healthy start logs `daemon: starting`, one `channel connector started` line per enabled channel, `daemon: all channel connectors started` and `daemon: running`. Then send a message to the bot; the agent answers within a few seconds. The daemon logs structured JSON to stdout. Use `logLevel: info` for normal operation and `debug` when you debug connector issues.
 
 ## Deployment
 

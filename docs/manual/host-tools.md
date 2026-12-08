@@ -30,6 +30,8 @@ Creates, updates, cancels, deletes, or lists schedules owned by the current pers
 | `label` | string | Optional human-readable label |
 | `prompt` | string | Inline prompt; mutually exclusive with `promptFile` |
 | `promptFile` | string | Prompt alias from the persona's `prompts/` directory; mutually exclusive with `prompt` |
+| `script` | string | Name of an approved script to run instead of a prompt; excludes `prompt` and `promptFile` |
+| `input` | any | Input of the script; allowed only with `script`, and it must match the input schema |
 
 Notes:
 

@@ -18,7 +18,7 @@ This guide sets that up from scratch.
 
 ## Before you start
 
-- A working Telegram channel in `talond.yaml` (see the [Channels](channels.md)).
+- A working Telegram channel in `talond.yaml` (see [Channels](channels.md)).
 - The bot can already talk to you in a private chat.
 - `allowedChatIds` lists your own chat ID. Recommended: it is what lets the `/chatid` command recognise you in a group that is not configured yet.
 

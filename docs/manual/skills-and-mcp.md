@@ -1,4 +1,4 @@
-# Skills
+# Skills and MCP
 
 Skills are modular bundles of prompts, tools, and configuration that snap onto personas. Skills use **lazy loading** — only metadata (name + description) is injected into the system prompt. Full instructions are loaded on demand when the agent calls the `skill_load` tool.
 

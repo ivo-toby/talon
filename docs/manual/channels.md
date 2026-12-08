@@ -126,12 +126,6 @@ attachments:
 
 The host checks every path, but what that protects depends on the persona. A persona without native tools (the default since `nativeTools` became opt-in) cannot create or copy files on the host, so it can only attach files that reach an allowed folder another way, such as an `execution_env` download into its thread folder, an MCP tool, or a folder you allowed. A persona with `nativeTools: true` has a shell and could copy any file it can read into `artifacts/` first, so for it the checks only stop direct references; Talon logs a warning at startup for every persona that combines `channel.attach` with `nativeTools: true`. Paths must be absolute and must lie inside an allowed root both before and after symlink resolution. System directories, key and credential files (`.ssh`, `.env`, `*.pem`, …) and Talon's own data directory and config are always refused; the exception is the run's own artifacts directory. The type is sniffed from the bytes, not taken from the extension. Any refused item (each with its own code, such as `outside_allowed_roots`, `symlink_escape`, `too_large` or `mime_not_allowed`) fails the whole call before anything is sent. If the text arrives but an upload fails at the channel, the human gets a short notice and the agent gets the per-file result. Delivered attachment messages enter the message ledger, so replies and reactions to them work. The stored message keeps only filename, type, size and hash. To answer with a file, the agent calls `channel_send` into the current conversation and then responds `NO_REPLY`; the final reply text itself never carries files. Changing `attachments` needs a restart; `talonctl reload` keeps the running values and logs a warning. Design: [docs/adr/0003-outbound-attachments.md](../adr/0003-outbound-attachments.md).
 
-**Limits.**
-
-- Only reactions on messages that Talon sent are forwarded. Reactions on other messages, and removed reactions, are ignored.
-- A reaction on a message from before the message ledger existed is ignored.
-- Each forwarded reaction costs one agent run.
-
 **Telegram topics.** A message inside a topic (a forum supergroup topic, or a topic in a private chat with the bot) belongs to its own Talon thread, `<chat_id>:<topic_id>`. Each topic has its own conversation, session and memory, and answers go back into the topic. Messages outside a topic keep using the plain `chat_id` thread.
 
 > **Upgrading:** topic messages previously shared the chat's single thread and were answered in the General topic. After this change each topic starts a fresh conversation; the old shared thread keeps serving messages outside topics.
@@ -337,7 +331,7 @@ channels:
       triggerWords: ['@Talon'] # Optional — filter by trigger word
 ```
 
-Optional fields: `browser` is the `[clientName, browserName, version]` tuple shown in Linked Devices, and `markOnlineOnConnect` (default `false`) toggles online presence. `authDir` defaults to `./baileys-auth`. In normal mode, group messages are ignored.
+Optional fields: `browser` is the `[clientName, browserName, version]` tuple shown in Linked Devices, and `markOnlineOnConnect` (default `false`) toggles online presence. `authDir` defaults to `./baileys-auth`. Group messages are ignored by default. Set `allowGroupChats: true` and one or more `triggerWords` to answer in groups.
 
 ### Self-Chat Mode
 

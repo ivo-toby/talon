@@ -27,7 +27,7 @@ personas:
         - schedule.manage:own
 ```
 
-The MCP tool is `schedule_manage`. Inside the daemon its internal name is `schedule.manage`. It supports the actions `create`, `update`, `cancel`, `delete` and `list`, and the fields `action`, `scheduleId`, `cronExpr`, `label`, `prompt` and `promptFile`. `prompt` and `promptFile` are mutually exclusive. `promptFile` is a prompt alias from the persona's `prompts/` directory, not an arbitrary path. The scheduler ticks every `scheduler.tickIntervalMs` (5 seconds by default).
+The MCP tool is `schedule_manage`. Inside the daemon its internal name is `schedule.manage`. It supports the actions `create`, `update`, `cancel`, `delete` and `list`, and the fields `action`, `scheduleId`, `cronExpr`, `label`, `prompt`, `promptFile`, `script` and `input`. A schedule with `script` runs an approved script, see [Scripts](scripts.md#schedules-that-run-a-script). `prompt` and `promptFile` are mutually exclusive. `promptFile` is a prompt alias from the persona's `prompts/` directory, not an arbitrary path. The scheduler ticks every `scheduler.tickIntervalMs` (5 seconds by default).
 
 `schedule_manage` and `talonctl add-schedule` create cron schedules only, for example `0 9 * * *` for 09:00 daily. Interval and one-shot schedules cannot be created today.
 

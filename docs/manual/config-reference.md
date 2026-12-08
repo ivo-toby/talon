@@ -105,7 +105,7 @@ personas:
 | `mounts` | array | `[]` | Sandbox mounts |
 | `maxConcurrent` | integer ≥ 1 | — | Optional per-persona concurrency cap |
 | `executionEnv` | object | — | Per-persona defaults for [Sprites](#sprites) execution environments; see below |
-| `nativeTools` | boolean | unset (off) | Provider-native shell/filesystem tools (Claude Bash/Read/Write, Mastra workspace tools, Gemini core tools) on the host. Only an explicit `true` enables them; unset and `false` are both off, for the persona's own runs, its background agents and personas it delegates to. Required for codex-cli, which cannot switch them off: config load refuses a persona without it when codex-cli is its `provider`, its `backgroundProvider`, or (with `subagent.background`) its implicit background fallback. See [Provider-native tools](https://github.com/ivo-toby/talon/blob/main/docs/manual/security.md#provider-native-tools) |
+| `nativeTools` | boolean | unset (off) | Provider-native shell/filesystem tools (Claude Bash/Read/Write, Mastra workspace tools, Gemini core tools) on the host. Only an explicit `true` enables them; unset and `false` are both off, for the persona's own runs, its background agents and personas it delegates to. Required for codex-cli, which cannot switch them off: config load refuses a persona without it when codex-cli is its `provider`, its `backgroundProvider`, or (with `subagent.background`) its implicit background fallback. See [Provider-native tools](security.md#provider-native-tools) |
 
 ### `personas[].mounts[]`
 
@@ -676,6 +676,23 @@ capability labels, not here. See
 [ADR 0003](https://github.com/ivo-toby/talon/blob/main/docs/adr/0003-a2a-completion-notification.md).
 
 ---
+
+## `scripts`
+
+Scripts that an agent writes and Talon runs in a Docker container. The feature is off by default. This section is fixed for the life of the process. See [Scripts](scripts.md#configuration).
+
+| Field | Type | Default | Notes |
+|---|---|---|---|
+| `enabled` | boolean | `false` | Turns the feature on |
+| `root` | string | `data/scripts` | Directory of script files; a relative path resolves against the working directory |
+| `image` | string | `""` | Node.js image pinned by digest, `name@sha256:<64 hex>`; required when `enabled` is true |
+| `dockerSocket` | string | `/var/run/docker.sock` | Docker socket path |
+| `runTimeoutMs` | integer | `120000` | Time limit of one run; 1000 to 600000 |
+| `maxCallsPerRun` | integer | `200` | Tool calls in one run; 1 to 2000 |
+| `judgeTimeoutMs` | integer | `60000` | Time limit of one model request; 1000 to 300000 |
+| `approvalTtlMinutes` | integer | `1440` | How long an approval code stays valid; 5 to 10080 |
+| `network` | boolean | `true` | An approved live run of a script whose manifest sets `network: true` gets the default Docker bridge network. Unit cases and dry runs never have network |
+| `toolClasses` | map | `{}` | Sets the class (`read` or `write`) of an MCP tool by its script name `<server>.<tool>` |
 
 ## `images`
 

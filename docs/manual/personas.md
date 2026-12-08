@@ -128,7 +128,7 @@ flowchart LR
 ## Skills, sub-agents and background profiles
 
 - `skills` lists skill names. Talon loads skill directories from `./skills/<name>` and `<dataDir>/skills/<name>`. The persona sees only the skill index until the agent calls `skill_load`. A skill is usable only if every `requiredCapabilities` label is in the persona's combined `allow` and `requireApproval` set. See [Skills and MCP](skills-and-mcp.md).
-- `subagents` is an allow-list of sub-agent names that the persona can invoke through `subagent_invoke`. The built-in sub-agents are `session-summarizer`, `memory-retriever`, `memory-groomer` and `file-searcher`. See [Sub-agents](sub-agents.md).
+- `subagents` is an allow-list of sub-agent names that the persona can invoke through `subagent_invoke`. The built-in sub-agents are listed in [Sub-agents](sub-agents.md#built-in-sub-agents).
 - Any loaded persona can act as a background-agent profile. When a foreground agent calls `background_agent` with `action: "profiles"`, Talon returns the persona names plus the description from each persona's `system.md` frontmatter. See [Background agents](background-agents.md).
 
 ## Bindings

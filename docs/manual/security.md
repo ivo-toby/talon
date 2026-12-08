@@ -173,11 +173,5 @@ It is not an approval control today. The host-tool filter exposes tools listed
 in `requireApproval` in the same way as tools listed in `allow`; bridge-level
 approval enforcement is future work. Use the `allow` list to grant only the
 capabilities you are prepared to expose, and keep high-risk integrations out
-of a persona until their policy is implemented and verified.
-
-## Security
-
-- **Default-deny capabilities** — Tools are gated by capability labels (`channel.send`, `schedule.manage`, etc.)
-- **Scoped host-tool access** — Personas expose only the configured host tools
-- **Secrets management** — Credentials via `${ENV_VAR}` substitution, never hardcoded in config
-- **Audit logging** — Every side-effecting operation recorded with full provenance
+of a persona until their policy is implemented and verified. The one exception
+is `script.run`, which asks you in the chat before a run that the agent starts.

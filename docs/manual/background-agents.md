@@ -1,4 +1,4 @@
-# Background Agent Workers
+# Background agents
 
 Talon includes a `background_agent` host tool for work that should keep running after the foreground turn returns. Typical examples are repo-wide refactors, large code searches, or longer research/coding tasks that should not block the active conversation.
 
