@@ -10,7 +10,6 @@
  */
 
 import { z } from 'zod';
-import { isBuiltinProfileName } from '../../subagents/background/builtin-profiles.js';
 import { SCRIPT_IMAGE_DIGEST_RE } from './script-image.js';
 import { isUnsafeCodexSandboxToken } from '../../subagents/codex-sandbox-protocol.js';
 import {
@@ -862,13 +861,6 @@ export const TalondConfigSchema = z
     );
 
     value.personas.forEach((persona, index) => {
-      if (isBuiltinProfileName(persona.name)) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: ['personas', index, 'name'],
-          message: `"${persona.name}" is a built-in background profile; choose another persona name`,
-        });
-      }
       if (persona.reasoningEffort) {
         const validateProvider = (
           providerName: string,

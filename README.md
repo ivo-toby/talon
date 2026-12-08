@@ -666,7 +666,7 @@ Built-in profiles run only on a background provider that enforces MCP `allowedTo
 
 > **Upgrading:** `backgroundAgent.defaultProvider` used to default to `claude-code`. It now defaults to `openai-compatible`. An existing install that relies on the old default must set `backgroundAgent.defaultProvider: claude-code`, or enable `openai-compatible` under `backgroundAgent.providers`. The daemon logs a warning at startup when the default provider is not enabled there. Spawns then use the first enabled provider, and the warning names it. Built-in profiles fail unless that provider enforces `allowedTools`.
 
-Persona names `researcher` and `script-writer` are reserved. Config load fails if a persona uses either name. `backgroundAgent.defaultProvider` defaults to `openai-compatible`. That provider must still be enabled under `backgroundAgent.providers`, with `options.baseUrl` and `options.defaultModel` set. A persona whose own `provider` is enabled under `backgroundAgent.providers` runs its background agents on that provider instead. For such a persona, set `backgroundProvider: openai-compatible` to run built-in profiles.
+A persona with the name `researcher` or `script-writer` wins over the built-in profile of that name: `profile: "researcher"` then spawns the persona. Talon logs a warning at start and on reload, and the built-in profile is not available until you rename the persona. `backgroundAgent.defaultProvider` defaults to `openai-compatible`. That provider must still be enabled under `backgroundAgent.providers`, with `options.baseUrl` and `options.defaultModel` set. A persona whose own `provider` is enabled under `backgroundAgent.providers` runs its background agents on that provider instead. For such a persona, set `backgroundProvider: openai-compatible` to run built-in profiles.
 
 Parallel tool calls: When the main agent runs on `openai-compatible`, Mastra runs up to 10 tool calls from one step at the same time. This is the Mastra default tool call concurrency of 10. Talon does not set a lower limit. At most `backgroundAgent.maxConcurrent` (default 3) background tasks run at once. A spawn with `wait: true` waits for a free slot within the same wait bound, then fails. A run that stops or ends during that slot wait starts nothing. If any tool in the active set needs approval or can suspend, all tool calls run one at a time. This comes from reading the code and is not verified in a live run.
 
@@ -2430,9 +2430,9 @@ exponents); the CLI rejects invalid values before writing any file.
 ```bash
 npx talonctl setup --config talond.yaml --data-dir data
 npx talonctl add-channel --name work-slack --type slack
-npx talonctl add-persona --name researcher --model claude-sonnet-5-5 --provider claude-code \
+npx talonctl add-persona --name web-researcher --model claude-sonnet-5-5 --provider claude-code \
   --capabilities "channel.send:slack,fs.read:*" --skills web-search
-npx talonctl add-skill --name web-search --persona researcher --format skillmd
+npx talonctl add-skill --name web-search --persona web-researcher --format skillmd
 npx talonctl add-mcp --skill web-search --name tavily \
   --transport stdio --command npx --args @anthropic-ai/mcp-web-search
 ```

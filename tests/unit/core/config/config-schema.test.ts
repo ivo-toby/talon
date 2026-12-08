@@ -1154,14 +1154,13 @@ describe('ImagesConfigSchema', () => {
 // ---------------------------------------------------------------------------
 
 describe('TalondConfigSchema built-in profile names', () => {
-  it('refuses a persona named after a built-in profile', () => {
-    const r = TalondConfigSchema.safeParse({
-      personas: [{ name: 'researcher', model: 'claude-sonnet-4-6' }],
-    });
-    expect(r.success).toBe(false);
-    expect(r.error?.issues.map((issue) => issue.message)).toContain(
-      '"researcher" is a built-in background profile; choose another persona name',
-    );
+  it('accepts a persona named after a built-in profile', () => {
+    for (const name of ['researcher', 'script-writer']) {
+      const r = TalondConfigSchema.safeParse({
+        personas: [{ name, model: 'claude-sonnet-4-6' }],
+      });
+      expect(r.success).toBe(true);
+    }
   });
 });
 

@@ -1865,11 +1865,69 @@ describe('BackgroundAgentHandler built-in profiles', () => {
   });
 
   it('lists built-in profiles first', async () => {
-    const { handler } = createHandler({ builtinProfiles });
+    const { handler } = createHandler({ builtinProfiles, ...withCaps(['subagent.background']) });
     const r = await handler.execute({ action: 'profiles' }, ctx);
     const profiles = (r.result as { profiles: any[] }).profiles;
     expect(profiles[0]).toEqual({ name: 'researcher', description: 'Reads', builtIn: true });
     expect(profiles[1].name).toBe('script-writer');
     expect(profiles[2].name).toBe('TestBot');
+  });
+
+  describe('a persona named like a built-in profile', () => {
+    function withResearcherPersona() {
+      const persona = ok({
+        config: { skills: [], provider: 'claude-code', model: 'm' },
+        resolvedCapabilities: { allow: ['subagent.background'], requireApproval: [] },
+      });
+      return {
+        personaLoader: {
+          getByName: vi.fn().mockReturnValue(persona),
+          listNames: vi.fn().mockReturnValue(['TestBot', 'researcher']),
+          listProfiles: vi.fn().mockReturnValue([
+            { name: 'TestBot', description: 'A test bot' },
+            { name: 'researcher', description: 'My own researcher' },
+          ]),
+        } as any,
+      };
+    }
+
+    it('spawns the persona, not the built-in profile', async () => {
+      const { handler, backgroundAgentManager } = createHandler({
+        builtinProfiles,
+        getScriptService: () => scriptService('read'),
+        ...withResearcherPersona(),
+      });
+      const r = await handler.execute(
+        { action: 'spawn', prompt: 'x', profile: 'researcher' },
+        ctx,
+      );
+      expect(r.status).toBe('success');
+      const input = backgroundAgentManager.spawn.mock.calls[0][0];
+      expect(input.builtinProfile).toBeUndefined();
+      expect(input.profileName).toBe('researcher');
+    });
+
+    it('lists the persona once and not the built-in of that name', async () => {
+      const { handler } = createHandler({ builtinProfiles, ...withResearcherPersona() });
+      const r = await handler.execute({ action: 'profiles' }, ctx);
+      const profiles = (r.result as { profiles: any[] }).profiles;
+      expect(profiles.filter((p) => p.name === 'researcher')).toEqual([
+        { name: 'researcher', description: 'My own researcher' },
+      ]);
+      expect(profiles.map((p) => p.name)).toContain('script-writer');
+    });
+
+    it('runs the built-in when no such persona exists', async () => {
+      const { handler, backgroundAgentManager } = createHandler({
+        builtinProfiles,
+        getScriptService: () => scriptService('read'),
+      });
+      const r = await handler.execute(
+        { action: 'spawn', prompt: 'x', profile: 'researcher', tools: ['perplexity.search'] },
+        ctx,
+      );
+      expect(r.status).toBe('success');
+      expect(backgroundAgentManager.spawn.mock.calls[0][0].builtinProfile.name).toBe('researcher');
+    });
   });
 });
