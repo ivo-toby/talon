@@ -408,39 +408,49 @@ function defaultClaudeAgentRunnerProviderConfig(): z.infer<typeof AgentRunnerPro
   });
 }
 
-export const AgentRunnerConfigSchema = z.object({
-  defaultProvider: z.string().default('claude-code'),
-  providers: z
-    .record(z.string(), AgentRunnerProviderConfigSchema)
-    .default(() => ({ 'claude-code': defaultClaudeAgentRunnerProviderConfig() })),
-  /**
-   * Steering: a chat message that arrives while a foreground run of the same
-   * conversation is working is handed to that run, so the agent takes it
-   * into account mid-turn ("put 5 milk on the list… oh wait, make that 2").
-   * Only providers that can take a message mid-run steer (claude-code,
-   * openai-compatible); for the others, and when this is false, the message
-   * waits in the queue and runs next.
-   */
-  steering: z.boolean().default(true),
-});
-
-// ---------------------------------------------------------------------------
-// Background agent
-// ---------------------------------------------------------------------------
-
 /**
- * The background default provider when `backgroundAgent.defaultProvider` is not
- * set: an enabled `openai-compatible`, else an enabled `claude-code`, else the
- * first enabled provider in config order (the one the registry falls back to).
- * With nothing enabled, `claude-code`.
+ * The default provider when `agentRunner.defaultProvider` or
+ * `backgroundAgent.defaultProvider` is not set: an enabled `openai-compatible`,
+ * else an enabled `claude-code`, else the first enabled provider in config
+ * order (the one the registry falls back to). With nothing enabled,
+ * `claude-code`.
  */
-export function resolveUnsetBackgroundDefaultProvider(
+export function resolveUnsetDefaultProvider(
   providers: Readonly<Record<string, { enabled?: boolean }>>,
 ): string {
   if (providers['openai-compatible']?.enabled) return 'openai-compatible';
   if (providers['claude-code']?.enabled) return 'claude-code';
   return Object.entries(providers).find(([, p]) => p.enabled)?.[0] ?? 'claude-code';
 }
+
+export const AgentRunnerConfigSchema = z
+  .object({
+    /**
+     * Not set: an enabled `openai-compatible`, else an enabled `claude-code`,
+     * else the first enabled provider. An explicit value is kept as it is.
+     */
+    defaultProvider: z.string().optional(),
+    providers: z
+      .record(z.string(), AgentRunnerProviderConfigSchema)
+      .default(() => ({ 'claude-code': defaultClaudeAgentRunnerProviderConfig() })),
+    /**
+     * Steering: a chat message that arrives while a foreground run of the same
+     * conversation is working is handed to that run, so the agent takes it
+     * into account mid-turn ("put 5 milk on the list… oh wait, make that 2").
+     * Only providers that can take a message mid-run steer (claude-code,
+     * openai-compatible); for the others, and when this is false, the message
+     * waits in the queue and runs next.
+     */
+    steering: z.boolean().default(true),
+  })
+  .transform((value) => ({
+    ...value,
+    defaultProvider: value.defaultProvider ?? resolveUnsetDefaultProvider(value.providers),
+  }));
+
+// ---------------------------------------------------------------------------
+// Background agent
+// ---------------------------------------------------------------------------
 
 export const BackgroundAgentConfigSchema = z
   .object({
@@ -459,8 +469,7 @@ export const BackgroundAgentConfigSchema = z
   })
   .transform((value) => ({
     ...value,
-    defaultProvider:
-      value.defaultProvider ?? resolveUnsetBackgroundDefaultProvider(value.providers),
+    defaultProvider: value.defaultProvider ?? resolveUnsetDefaultProvider(value.providers),
   }));
 
 export const SpritesConfigSchema = z
@@ -760,7 +769,12 @@ export const OutboundAttachmentsConfigSchema = z.object({
   threadArtifacts: z.boolean().default(true),
   /** Extra absolute directories files may be sent from. */
   allowedRoots: z
-    .array(z.string().min(1).refine((p) => p.startsWith('/'), 'must be an absolute path'))
+    .array(
+      z
+        .string()
+        .min(1)
+        .refine((p) => p.startsWith('/'), 'must be an absolute path'),
+    )
     .default([]),
   /**
    * Extra absolute path prefixes that are never sent, on top of the built-in
@@ -768,7 +782,12 @@ export const OutboundAttachmentsConfigSchema = z.object({
    * …) and Talon's own data directory and config file.
    */
   deniedPaths: z
-    .array(z.string().min(1).refine((p) => p.startsWith('/'), 'must be an absolute path'))
+    .array(
+      z
+        .string()
+        .min(1)
+        .refine((p) => p.startsWith('/'), 'must be an absolute path'),
+    )
     .default([]),
   /** Per-file size cap in bytes; each connector may cap lower. */
   maxBytes: z.number().int().min(1).default(20_971_520),
@@ -776,12 +795,19 @@ export const OutboundAttachmentsConfigSchema = z.object({
   maxPerMessage: z.number().int().min(1).max(20).default(5),
   /** Sniffed MIME types that may be sent; the file extension is never trusted. */
   allowedMimeTypes: z
-    .array(z.string().min(1).transform((m) => m.toLowerCase()))
+    .array(
+      z
+        .string()
+        .min(1)
+        .transform((m) => m.toLowerCase()),
+    )
     .default(() => [...DEFAULT_OUTBOUND_ATTACHMENT_MIME_TYPES]),
 });
 
 export const AttachmentsConfigSchema = z.object({
-  outbound: OutboundAttachmentsConfigSchema.default(() => OutboundAttachmentsConfigSchema.parse({})),
+  outbound: OutboundAttachmentsConfigSchema.default(() =>
+    OutboundAttachmentsConfigSchema.parse({}),
+  ),
 });
 
 // ---------------------------------------------------------------------------
@@ -960,7 +986,8 @@ export const TalondConfigSchema = z
         const checks: Array<[string, string | undefined, 'provider' | 'backgroundProvider']> = [
           [
             persona.provider ?? value.agentRunner.defaultProvider,
-            value.agentRunner.providers[persona.provider ?? value.agentRunner.defaultProvider]?.type,
+            value.agentRunner.providers[persona.provider ?? value.agentRunner.defaultProvider]
+              ?.type,
             'provider',
           ],
         ];
@@ -991,7 +1018,9 @@ export const TalondConfigSchema = z
         const canRunBackground = [
           ...persona.capabilities.allow,
           ...persona.capabilities.requireApproval,
-        ].some((label) => label === 'subagent.background' || label.startsWith('subagent.background:'));
+        ].some(
+          (label) => label === 'subagent.background' || label.startsWith('subagent.background:'),
+        );
         if (value.backgroundAgent.enabled && !persona.backgroundProvider && canRunBackground) {
           const implicit =
             persona.provider && enabledBackgroundProviders.has(persona.provider)
@@ -1003,7 +1032,8 @@ export const TalondConfigSchema = z
                   }
                 : {
                     // A default that is not enabled: the registry uses the first enabled provider.
-                    name: [...enabledBackgroundProviders][0] ?? value.backgroundAgent.defaultProvider,
+                    name:
+                      [...enabledBackgroundProviders][0] ?? value.backgroundAgent.defaultProvider,
                     via: 'the first enabled background provider',
                   };
           if (isCodex(implicit.name, value.backgroundAgent.providers[implicit.name]?.type)) {

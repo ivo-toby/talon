@@ -568,6 +568,35 @@ describe('VoiceConfigSchema', () => {
   });
 });
 
+describe('AgentRunnerConfigSchema default provider', () => {
+  it('resolves an empty config to claude-code', () => {
+    expect(AgentRunnerConfigSchema.parse({}).defaultProvider).toBe('claude-code');
+  });
+
+  it('resolves to openai-compatible when it is enabled and no default is set', () => {
+    expect(
+      AgentRunnerConfigSchema.parse({
+        providers: {
+          'claude-code': { enabled: true, command: 'claude' },
+          'openai-compatible': { enabled: true, command: '' },
+        },
+      }).defaultProvider,
+    ).toBe('openai-compatible');
+  });
+
+  it('keeps an explicit default provider', () => {
+    expect(
+      AgentRunnerConfigSchema.parse({
+        defaultProvider: 'claude-code',
+        providers: {
+          'claude-code': { enabled: true, command: 'claude' },
+          'openai-compatible': { enabled: true, command: '' },
+        },
+      }).defaultProvider,
+    ).toBe('claude-code');
+  });
+});
+
 // ---------------------------------------------------------------------------
 // BackgroundAgentConfigSchema
 // ---------------------------------------------------------------------------

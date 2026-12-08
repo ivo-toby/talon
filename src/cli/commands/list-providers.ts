@@ -9,7 +9,7 @@ import {
   DEFAULT_CONFIG_PATH,
   readConfig,
 } from '../config-utils.js';
-import { resolveUnsetBackgroundDefaultProvider } from '../../core/config/config-schema.js';
+import { resolveUnsetDefaultProvider } from '../../core/config/config-schema.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -49,10 +49,23 @@ export async function listProviders(options: ListProvidersOptions = {}): Promise
 
   // agentRunner.providers
   const agentRunnerSection = doc.agentRunner as Record<string, unknown> | undefined;
-  const agentRunnerDefault = typeof agentRunnerSection?.defaultProvider === 'string'
+  const explicitAgentRunnerDefault = typeof agentRunnerSection?.defaultProvider === 'string'
     ? agentRunnerSection.defaultProvider
     : undefined;
   const agentRunnerProviders = agentRunnerSection?.providers as Record<string, unknown> | undefined;
+  // An unset default follows the same rule as the config schema.
+  const agentRunnerDefault =
+    explicitAgentRunnerDefault ??
+    (agentRunnerProviders && typeof agentRunnerProviders === 'object'
+      ? resolveUnsetDefaultProvider(
+          Object.fromEntries(
+            Object.entries(agentRunnerProviders).map(([name, entry]) => [
+              name,
+              { enabled: (entry as Record<string, unknown>).enabled !== false },
+            ]),
+          ),
+        )
+      : undefined);
   if (agentRunnerProviders && typeof agentRunnerProviders === 'object') {
     for (const [name, entry] of Object.entries(agentRunnerProviders)) {
       const p = entry as Record<string, unknown>;
@@ -82,7 +95,7 @@ export async function listProviders(options: ListProvidersOptions = {}): Promise
     // An unset default follows the same rule as the config schema.
     const backgroundDefault =
       explicitBackgroundDefault ??
-      resolveUnsetBackgroundDefaultProvider(
+      resolveUnsetDefaultProvider(
         Object.fromEntries(
           Object.entries(backgroundProviders).map(([name, entry]) => [
             name,
