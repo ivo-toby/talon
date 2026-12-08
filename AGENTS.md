@@ -124,7 +124,7 @@ Migration numbering: the runner tracks a single `PRAGMA user_version`, so each m
 
 ### Config
 
-YAML config validated by Zod schema in `config-schema.ts`. Supports `${ENV_VAR}` substitution. Browser voice is configured under the opt-in `voice` section; see `docs/guides/voice.mdx` and `docs/reference/config-schema.mdx`. Example at `config/talond.example.yaml`.
+YAML config validated by Zod schema in `config-schema.ts`. Supports `${ENV_VAR}` substitution. Browser voice is configured under the opt-in `voice` section; see `docs/manual/voice.md` and `docs/manual/config-reference.md`. Example at `config/talond.example.yaml`.
 
 ## Code Conventions
 
@@ -210,8 +210,8 @@ rtk lsof -nP -iTCP:17701 -sTCP:LISTEN
 - `selfdoc.md` — Architecture overview written as self-documentation
 - `BOARD.md` — Project task tracking
 - `config/talond.example.yaml` — Full config reference
-- `docs/guides/voice.mdx` — Browser voice setup, lifecycle, privacy, and validation boundaries
-- `docs/reference/config-schema.mdx` — Complete schema reference, including `voice`
+- `docs/manual/voice.md` — Browser voice setup, lifecycle, privacy, and validation boundaries
+- `docs/manual/config-reference.md` — Complete schema reference, including `voice`
 - `templates/assistant/system.md` — Default persona system prompt template
 
 ## Workflow

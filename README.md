@@ -104,7 +104,7 @@ Channel connector → MessagePipeline (normalize, dedup, route, persist)
   → Channel connector (formats and sends the answer)
 ```
 
-The agent uses Talon through host tools: schedules, channels, memory, HTTP, the database, sub-agents, background agents and scripts. The persona's capabilities decide which of these tools the agent sees. The diagrams and the details are in [Architecture](docs/manual/architecture.md).
+The agent uses Talon through host tools: schedules, channels, memory, HTTP, the database, sub-agents, background agents and scripts. The persona's capabilities decide which of these tools the agent sees. The diagrams and the details are in [Architecture](docs/manual/architecture.md), and each tool is in [Host tools](docs/manual/host-tools.md).
 
 ### How a script is made
 
@@ -154,11 +154,11 @@ To stop a script, remove its `script.run` label from the persona and reload, or 
 - Terminal, through the `talonctl chat` client
 - Browser voice (see below)
 
-You can run more than one connector of the same type. A message that you send during a run steers the agent. `/stop` stops the run. On Telegram and WhatsApp the agent sees replies and reactions, and a Telegram forum topic is a separate conversation. See [Channels](docs/manual/channels.md).
+You can run more than one connector of the same type. A message that you send during a run steers the agent. `/stop` stops the run. On Telegram and WhatsApp the agent sees replies and reactions, and a Telegram forum topic is a separate conversation. See [Channels](docs/manual/channels.md) and [Telegram topic workspaces](docs/manual/telegram-topics.md).
 
 ### Providers
 
-Claude Code is the default provider. Gemini CLI and Codex CLI are supported. An experimental OpenAI-compatible provider works with Ollama, vLLM, Groq and other compatible endpoints. Foreground and background work can use different providers. Each provider has its own context window and session rotation policy. See [Providers](docs/manual/providers.md) and [Configuration](docs/manual/configuration.md).
+Claude Code is the default provider. Gemini CLI and Codex CLI are supported. An experimental OpenAI-compatible provider works with Ollama, vLLM, Groq and other compatible endpoints. Foreground and background work can use different providers. Each provider has its own context window and session rotation policy. See [Providers](docs/manual/providers.md), [Configuration](docs/manual/configuration.md) and the [Config reference](docs/manual/config-reference.md).
 
 ### Personas and capabilities
 
@@ -199,7 +199,7 @@ An agent writes a TypeScript script, Talon tests it and does a dry run, and you 
 
 ### Scheduling
 
-Agents create, change and delete their own cron, interval and one-shot schedules with the `schedule_manage` tool. A scheduled task goes through the same queue as a message. A schedule can also run an approved script, and then no agent runs. See [Scheduling](docs/manual/scheduling.md).
+Agents create, change and delete their own cron schedules with the `schedule_manage` tool. A scheduled task goes through the same queue as a message. A schedule can also run an approved script, and then no agent runs. See [Scheduling](docs/manual/scheduling.md).
 
 ### Memory
 
