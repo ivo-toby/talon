@@ -16,6 +16,17 @@ import type {
 export interface AgentRunInput {
   threadId: string;
   prompt: string;
+  /**
+   * Optional structured form of `prompt`: the same content split at its section
+   * boundaries, most stable section first. The separators between parts are not
+   * part of them: a consumer that joins the parts uses a blank line, which can
+   * add one newline compared with `prompt` inside the history block. Only the
+   * openai-compatible provider uses it: it keeps the system message stable and,
+   * with `options.splitHistoryMessages`, sends one user message per section so a
+   * server with per-message prefix-cache checkpoints can resume at the first
+   * changed section. Every other provider ignores it.
+   */
+  promptParts?: readonly string[];
   systemPrompt: string;
   mcpServers: Record<string, CanonicalMcpServer>;
   cwd: string;

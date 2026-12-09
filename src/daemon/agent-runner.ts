@@ -1237,10 +1237,17 @@ export class AgentRunner {
                 },
                 loadedPersona.resolvedCapabilities,
               );
+              // openai-compatible on a prefix-caching server (llama.cpp): the system
+              // prompt must be byte-identical for every request of a persona, so the
+              // per-thread channel context (and the schedule flag in it) moves into
+              // the live prompt, and the live prompt is also handed over as separate
+              // user messages. Other providers keep today's single string.
+              const splitPromptForCache =
+                !isVoiceTask && providerEntry.type === 'openai-compatible';
               const systemPromptParts = [
                 personaRuntimeContext.personaPrompt,
                 toolInstructionsBlock,
-                channelContext,
+                ...(splitPromptForCache ? [] : [channelContext]),
                 ...(isVoiceTask ? [timeContext] : []),
                 ...(isVoiceTask
                   ? [
@@ -1255,6 +1262,7 @@ export class AgentRunner {
               // message (plus the persona's own prompt), never the source
               // thread's summary, recent messages or image inventory/Findings.
               let historyBlock = '';
+              let historyParts: string[] = [];
               if (!resumeSessionId && !isScheduleTask && !isA2ATask) {
                 // Fresh-session image replay is independent of the current
                 // message's live association: foreground messages without a
@@ -1273,28 +1281,40 @@ export class AgentRunner {
                     systemPromptParts.push(previous.text);
                   } else {
                     historyBlock = previous.text;
+                    historyParts = previous.parts;
                   }
                 }
               }
 
               // Prefix-cache layout: everything that is stable between turns (persona,
-              // tool instructions, channel context) stays in the system prompt, and
+              // tool instructions; the channel context too, except for openai-compatible,
+              // which gets it in the last user message) stays in the system prompt, and
               // everything that grows or changes per turn goes at the END of the live
               // prompt. Servers that render tools after the system text (llama.cpp
               // chat templates) otherwise see the grown history in the middle of the
               // prompt and re-process all content behind it on every turn.
               // Voice requests pass the server-admitted text verbatim as the prompt, so
               // they keep the history and the time context in the system prompt.
+              // Not user text: framed, because it now sits in a user-role message.
+              const channelContextTail = splitPromptForCache
+                ? [`Runtime context (from Talon, not from the user):\n${channelContext}`]
+                : [];
+              const newMessageSection = [
+                historyBlock ? '## New user message' : '',
+                livePromptBody,
+                ...channelContextTail,
+                timeContext,
+              ].filter(Boolean);
               const livePrompt = isVoiceTask
                 ? livePromptBody
-                : [
-                    historyBlock,
-                    historyBlock ? '## New user message' : '',
-                    livePromptBody,
-                    timeContext,
-                  ]
-                    .filter(Boolean)
-                    .join('\n\n');
+                : [historyBlock, ...newMessageSection].filter(Boolean).join('\n\n');
+              // Same content as livePrompt, one entry per section (consumers join them
+              // with a blank line): Observation Log, Recent Messages, image projection,
+              // then the new message. The openai-compatible wrapper turns this into
+              // separate user messages only with options.splitHistoryMessages.
+              const livePromptParts = splitPromptForCache
+                ? [...historyParts, newMessageSection.join('\n\n')].filter(Boolean)
+                : undefined;
 
               const systemPrompt = systemPromptParts.filter(Boolean).join('\n\n');
               this.warnOnLargeFixedPrompt(
@@ -1546,6 +1566,9 @@ export class AgentRunner {
                     ...(steeringInbox ? { steering: steeringInbox } : {}),
                     threadId: item.threadId,
                     prompt: livePrompt,
+                    ...(livePromptParts !== undefined && livePromptParts.length > 0
+                      ? { promptParts: livePromptParts }
+                      : {}),
                     systemPrompt,
                     mcpServers: resolvedMcpServers,
                     ...(disableNativeShellAndFilesystemTools
