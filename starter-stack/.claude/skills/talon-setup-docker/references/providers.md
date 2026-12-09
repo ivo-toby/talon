@@ -7,7 +7,7 @@ Read this for the provider menu, the persona and provider YAML edits, and adding
 Ask: **"Which AI provider do you want to use?"**
 
 ```
-a) Claude (Anthropic API)            — default, smartest, costs $
+a) Claude (Anthropic API)            — smartest, costs $; the starter config ships with it
 b) OpenAI-compatible endpoint        — local Ollama, vLLM, Groq, Together, custom
 c) Gemini CLI                        — Google's CLI, preinstalled in the image
 d) Codex CLI                         — OpenAI's CLI, preinstalled in the image
@@ -65,7 +65,7 @@ If Gemini CLI:
 
 #### Replace the `agentRunner.providers` block
 
-For Claude (default), no change.
+For Claude, no change (the starter config ships with it).
 
 For OpenAI-compatible — replace the `claude-code:` block under
 `agentRunner.providers:` with:
@@ -118,7 +118,7 @@ fresh session and replays assembled prior-conversation state.
 
 #### Replace `auth.providers`
 
-For Claude, the default block is fine.
+For Claude, the block in the starter config is fine.
 
 For OpenAI-compatible:
 ```yaml

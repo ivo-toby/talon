@@ -4,7 +4,9 @@ Choose the model runtime that fits your deployment. Talon keeps personas, channe
 
 Under the hood, the provider layer separates the daemon from the model runtime, so changing or adding a provider does not require changes to the runner, queue, or context management. Each provider prepares an execution invocation, parses output, estimates context usage, and creates a runtime strategy. The daemon resolves providers separately for foreground and background agents.
 
-The current provider matrix is deliberately implementation detail: Claude Code is the default; Gemini CLI and Codex CLI are supported; and the **experimental** Mastra-backed OpenAI-compatible provider can use Ollama, vLLM, Groq, and other compatible endpoints. Provider entries can set `type` to reuse an implementation under another name, such as `ollama-mac` alongside an Ollama Cloud entry.
+The current provider matrix is deliberately implementation detail: you choose Claude Code, Codex CLI, Gemini CLI or the Mastra-backed OpenAI-compatible provider, which can use Ollama, vLLM, Groq, and other compatible endpoints. When no default is set, Talon uses an enabled OpenAI-compatible provider (the one named `openai-compatible` wins over a match by `type`), else an enabled `claude-code`, else the first enabled provider. The same rule applies to `backgroundAgent.defaultProvider`. An explicit value is kept as it is. Provider entries can set `type` to reuse an implementation under another name, such as `ollama-mac` alongside an Ollama Cloud entry.
+
+> **Upgrading:** `agentRunner.defaultProvider` used to be `claude-code` when unset. It now follows the rule above, so a config with no `defaultProvider` can change in two ways when it has an enabled OpenAI-compatible provider or has `claude-code` disabled. New threads run on the resolved provider, while existing threads stay on theirs. And some configs fail at load, because persona checks (such as `reasoningEffort` and `nativeTools`) now run against the resolved provider. An example is a config where only `codex-cli` is enabled: it now fails at load unless the persona sets `nativeTools: true`. To keep the old behavior, add one line: `defaultProvider: claude-code`. The daemon logs the resolved default at startup.
 
 This matters because it means you can:
 
@@ -15,7 +17,7 @@ This matters because it means you can:
 
 ```yaml
 agentRunner:
-  defaultProvider: claude-code
+  # defaultProvider is not set: claude-code is the only enabled provider here.
   providers:
     claude-code:
       enabled: true
@@ -39,7 +41,7 @@ agentRunner:
         summarizer: session-summarizer
       options:
         defaultModel: gpt-5.4
-    openai-compatible: # experimental
+    openai-compatible:
       enabled: false
       command: node
       contextWindowTokens: 256000

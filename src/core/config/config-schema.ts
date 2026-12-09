@@ -408,39 +408,55 @@ function defaultClaudeAgentRunnerProviderConfig(): z.infer<typeof AgentRunnerPro
   });
 }
 
-export const AgentRunnerConfigSchema = z.object({
-  defaultProvider: z.string().default('claude-code'),
-  providers: z
-    .record(z.string(), AgentRunnerProviderConfigSchema)
-    .default(() => ({ 'claude-code': defaultClaudeAgentRunnerProviderConfig() })),
-  /**
-   * Steering: a chat message that arrives while a foreground run of the same
-   * conversation is working is handed to that run, so the agent takes it
-   * into account mid-turn ("put 5 milk on the list… oh wait, make that 2").
-   * Only providers that can take a message mid-run steer (claude-code,
-   * openai-compatible); for the others, and when this is false, the message
-   * waits in the queue and runs next.
-   */
-  steering: z.boolean().default(true),
-});
+/**
+ * The default provider when `agentRunner.defaultProvider` or
+ * `backgroundAgent.defaultProvider` is not set: the provider named
+ * `openai-compatible` if enabled, else the first enabled provider whose `type`
+ * is `openai-compatible`, else an enabled `claude-code`, else the first enabled
+ * provider in config order (the one the registry falls back to). With nothing
+ * enabled, `claude-code`.
+ */
+export function resolveUnsetDefaultProvider(
+  providers: Readonly<Record<string, { enabled?: boolean; type?: string }>>,
+): string {
+  if (providers['openai-compatible']?.enabled) return 'openai-compatible';
+  const byType = Object.entries(providers).find(
+    ([, p]) => p.enabled && p.type === 'openai-compatible',
+  );
+  if (byType) return byType[0];
+  if (providers['claude-code']?.enabled) return 'claude-code';
+  return Object.entries(providers).find(([, p]) => p.enabled)?.[0] ?? 'claude-code';
+}
+
+export const AgentRunnerConfigSchema = z
+  .object({
+    /**
+     * Not set: an enabled `openai-compatible` provider (by name or `type`), else
+     * an enabled `claude-code`, else the first enabled provider. An explicit
+     * value is kept as it is.
+     */
+    defaultProvider: z.string().optional(),
+    providers: z
+      .record(z.string(), AgentRunnerProviderConfigSchema)
+      .default(() => ({ 'claude-code': defaultClaudeAgentRunnerProviderConfig() })),
+    /**
+     * Steering: a chat message that arrives while a foreground run of the same
+     * conversation is working is handed to that run, so the agent takes it
+     * into account mid-turn ("put 5 milk on the list… oh wait, make that 2").
+     * Only providers that can take a message mid-run steer (claude-code,
+     * openai-compatible); for the others, and when this is false, the message
+     * waits in the queue and runs next.
+     */
+    steering: z.boolean().default(true),
+  })
+  .transform((value) => ({
+    ...value,
+    defaultProvider: value.defaultProvider ?? resolveUnsetDefaultProvider(value.providers),
+  }));
 
 // ---------------------------------------------------------------------------
 // Background agent
 // ---------------------------------------------------------------------------
-
-/**
- * The background default provider when `backgroundAgent.defaultProvider` is not
- * set: an enabled `openai-compatible`, else an enabled `claude-code`, else the
- * first enabled provider in config order (the one the registry falls back to).
- * With nothing enabled, `claude-code`.
- */
-export function resolveUnsetBackgroundDefaultProvider(
-  providers: Readonly<Record<string, { enabled?: boolean }>>,
-): string {
-  if (providers['openai-compatible']?.enabled) return 'openai-compatible';
-  if (providers['claude-code']?.enabled) return 'claude-code';
-  return Object.entries(providers).find(([, p]) => p.enabled)?.[0] ?? 'claude-code';
-}
 
 export const BackgroundAgentConfigSchema = z
   .object({
@@ -448,8 +464,9 @@ export const BackgroundAgentConfigSchema = z
     maxConcurrent: z.number().int().min(1).max(10).default(3),
     defaultTimeoutMinutes: z.number().int().min(15).max(480).default(30),
     /**
-     * Not set: an enabled `openai-compatible`, else an enabled `claude-code`,
-     * else the first enabled provider. An explicit value is kept as it is.
+     * Not set: an enabled `openai-compatible` provider (by name or `type`),
+     * else an enabled `claude-code`, else the first enabled provider. An
+     * explicit value is kept as it is.
      */
     defaultProvider: z.string().optional(),
     providers: z
@@ -460,7 +477,7 @@ export const BackgroundAgentConfigSchema = z
   .transform((value) => ({
     ...value,
     defaultProvider:
-      value.defaultProvider ?? resolveUnsetBackgroundDefaultProvider(value.providers),
+      value.defaultProvider ?? resolveUnsetDefaultProvider(value.providers),
   }));
 
 export const SpritesConfigSchema = z

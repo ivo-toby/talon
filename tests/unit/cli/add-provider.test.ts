@@ -433,4 +433,55 @@ backgroundAgent:
     const providers = await listProviders({ configPath: p });
     expect(providers.filter((x) => x.isDefault).map((x) => x.name)).toEqual(['openai-compatible']);
   });
+
+  it('marks the agent-runner default with the schema rule when none is set', async () => {
+    const p = writeYaml(`
+agentRunner:
+  providers:
+    claude-code:
+      enabled: true
+      command: claude
+    openai-compatible:
+      enabled: true
+      command: node
+`);
+    const providers = await listProviders({ configPath: p });
+    expect(
+      providers.filter((x) => x.context === 'agent-runner' && x.isDefault).map((x) => x.name),
+    ).toEqual(['openai-compatible']);
+  });
+
+  it('marks an enabled alias of type openai-compatible as the unset default', async () => {
+    const p = writeYaml(`
+agentRunner:
+  providers:
+    claude-code:
+      enabled: true
+      command: claude
+    ollama-mac:
+      enabled: true
+      type: openai-compatible
+      command: node
+`);
+    const providers = await listProviders({ configPath: p });
+    expect(
+      providers.filter((x) => x.context === 'agent-runner' && x.isDefault).map((x) => x.name),
+    ).toEqual(['ollama-mac']);
+  });
+
+  it('treats a missing enabled as disabled when it picks the unset default', async () => {
+    const p = writeYaml(`
+agentRunner:
+  providers:
+    claude-code:
+      enabled: true
+      command: claude
+    openai-compatible:
+      command: node
+`);
+    const providers = await listProviders({ configPath: p });
+    expect(
+      providers.filter((x) => x.context === 'agent-runner' && x.isDefault).map((x) => x.name),
+    ).toEqual(['claude-code']);
+  });
 });

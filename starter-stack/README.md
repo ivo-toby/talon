@@ -29,7 +29,7 @@ after changing it so the container receives the new value.
 
 - Docker (Engine on Linux, or Docker Desktop on macOS/Windows) with `docker compose`
 - An OpenAI API key — Postgram uses it to embed knowledge for semantic search
-- An AI provider for Talon itself (Claude API key by default)
+- An AI provider for Talon itself (a Claude API key in the shipped config, or an OpenAI-compatible endpoint)
 - A Telegram bot token (from [@BotFather](https://t.me/BotFather))
 
 ## Quickstart

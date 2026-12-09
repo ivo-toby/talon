@@ -73,7 +73,7 @@ agentRunner:
         thresholdRatio: 0.5
         recentMessageCount: 10
         summarizer: session-summarizer
-    openai-compatible: # experimental
+    openai-compatible:
       enabled: false
       command: node
       contextWindowTokens: 256000
@@ -117,6 +117,8 @@ dataDir: data
 | `scripts`              | Model-written scripts in a Docker container: image, limits, approval lifetime. See [Scripts](scripts.md#scripts) |
 | `sandbox` / `ipc`      | Sandbox runtime limits and IPC socket/polling settings                        |
 | `logLevel` / `dataDir` | Runtime logging level and data root                                           |
+
+`agentRunner.defaultProvider` and `backgroundAgent.defaultProvider` follow one rule when they are not set: an enabled OpenAI-compatible provider (by name or `type`), else an enabled `claude-code`, else the first enabled provider. An explicit value is kept as it is.
 
 Every field, type and default is listed in the [config reference](config-reference.md). Connector fields are in [Channels](channels.md), and group topics are in [Telegram topic workspaces](telegram-topics.md).
 

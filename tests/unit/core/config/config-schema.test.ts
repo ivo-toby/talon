@@ -568,6 +568,129 @@ describe('VoiceConfigSchema', () => {
   });
 });
 
+describe('AgentRunnerConfigSchema default provider', () => {
+  const claude = { enabled: true, command: 'claude' };
+  const openai = { enabled: true, command: '' };
+
+  it('resolves an empty config to claude-code', () => {
+    expect(AgentRunnerConfigSchema.parse({}).defaultProvider).toBe('claude-code');
+  });
+
+  it('resolves to claude-code when nothing is enabled', () => {
+    expect(
+      AgentRunnerConfigSchema.parse({
+        providers: { 'claude-code': { enabled: false, command: 'claude' } },
+      }).defaultProvider,
+    ).toBe('claude-code');
+  });
+
+  it('resolves to the first enabled provider when only another one is enabled', () => {
+    expect(
+      AgentRunnerConfigSchema.parse({
+        providers: {
+          'claude-code': { enabled: false, command: 'claude' },
+          'gemini-cli': { enabled: true, command: 'gemini' },
+        },
+      }).defaultProvider,
+    ).toBe('gemini-cli');
+  });
+
+  it('resolves to openai-compatible when it is enabled and no default is set', () => {
+    expect(
+      AgentRunnerConfigSchema.parse({
+        providers: { 'claude-code': claude, 'openai-compatible': openai },
+      }).defaultProvider,
+    ).toBe('openai-compatible');
+  });
+
+  it('resolves to an enabled alias whose type is openai-compatible', () => {
+    expect(
+      AgentRunnerConfigSchema.parse({
+        providers: {
+          'claude-code': claude,
+          'ollama-mac': { ...openai, type: 'openai-compatible' },
+        },
+      }).defaultProvider,
+    ).toBe('ollama-mac');
+  });
+
+  it('prefers the provider named openai-compatible over an alias', () => {
+    expect(
+      AgentRunnerConfigSchema.parse({
+        providers: {
+          'ollama-mac': { ...openai, type: 'openai-compatible' },
+          'openai-compatible': openai,
+        },
+      }).defaultProvider,
+    ).toBe('openai-compatible');
+  });
+
+  it('ignores a disabled alias', () => {
+    expect(
+      AgentRunnerConfigSchema.parse({
+        providers: {
+          'claude-code': claude,
+          'ollama-mac': { ...openai, enabled: false, type: 'openai-compatible' },
+        },
+      }).defaultProvider,
+    ).toBe('claude-code');
+  });
+
+  it('keeps an explicit default that is not the resolver pick', () => {
+    expect(
+      AgentRunnerConfigSchema.parse({
+        defaultProvider: 'gemini-cli',
+        providers: {
+          'gemini-cli': { enabled: true, command: 'gemini' },
+          'openai-compatible': openai,
+        },
+      }).defaultProvider,
+    ).toBe('gemini-cli');
+  });
+});
+
+describe('TalondConfigSchema persona checks use the resolved agentRunner default', () => {
+  it('rejects reasoningEffort when the resolved default is openai-compatible in chat mode', () => {
+    const result = TalondConfigSchema.safeParse({
+      personas: [{ name: 'a', reasoningEffort: 'high' }],
+      agentRunner: {
+        providers: {
+          'claude-code': { enabled: true, command: 'claude' },
+          'openai-compatible': { enabled: true, command: 'node' },
+        },
+      },
+    });
+    expect(result.success).toBe(false);
+    expect(JSON.stringify(result.error?.issues)).toMatch(/reasoningEffort/);
+  });
+
+  it('checks the persona against the pinned provider when the default is explicit', () => {
+    const result = TalondConfigSchema.safeParse({
+      personas: [{ name: 'a', reasoningEffort: 'high' }],
+      agentRunner: {
+        defaultProvider: 'claude-code',
+        providers: {
+          'claude-code': { enabled: true, command: 'claude' },
+          'openai-compatible': { enabled: true, command: 'node' },
+        },
+      },
+    });
+    expect(result.success).toBe(false);
+    expect(JSON.stringify(result.error?.issues)).toMatch(/provider \\"claude-code\\"/);
+  });
+
+  it('rejects a codex-cli default that cannot disable native tools', () => {
+    const result = TalondConfigSchema.safeParse({
+      personas: [{ name: 'a' }],
+      agentRunner: {
+        providers: { 'codex-cli': { enabled: true, command: 'codex' } },
+      },
+    });
+    expect(result.success).toBe(false);
+    expect(JSON.stringify(result.error?.issues)).toMatch(/codex-cli/);
+  });
+});
+
 // ---------------------------------------------------------------------------
 // BackgroundAgentConfigSchema
 // ---------------------------------------------------------------------------
@@ -602,6 +725,17 @@ describe('BackgroundAgentConfigSchema', () => {
         providers: { 'gemini-cli': { enabled: true, command: 'gemini' } },
       }).defaultProvider,
     ).toBe('gemini-cli');
+  });
+
+  it('defaults the background provider to an enabled alias of type openai-compatible', () => {
+    expect(
+      BackgroundAgentConfigSchema.parse({
+        providers: {
+          'claude-code': { enabled: true, command: 'claude' },
+          'ollama-mac': { enabled: true, command: 'node', type: 'openai-compatible' },
+        },
+      }).defaultProvider,
+    ).toBe('ollama-mac');
   });
 
   it('keeps an explicit background default provider', () => {

@@ -42,6 +42,18 @@ Talon is self-hosted software, not a hosted AI service. Talon keeps its data in 
 
 ---
 
+## Set up with a coding agent
+
+A coding agent can set up Talon with you. Clone the repository, or extract the starter bundle, and open a coding agent in that folder. In the repository the skills are in `.agents/skills/`. The starter bundle ships them in `.claude/skills/`, which Claude Code reads; another agent can read that folder if you point it there. Ask the agent to set up Talon.
+
+- `talon-setup` is for an install from source. It checks the environment, helps you pick a provider and channels, writes the config with `talonctl` commands, and checks the result with `talonctl doctor` and `talonctl test-provider`.
+- `talon-setup-docker` is for the starter bundle. It asks about the provider and the channel one question at a time, helps you fill in `.env` and `config/talond.yaml`, starts the daemon, and checks it with `talonctl doctor`.
+- The `add-<channel>` skills (for example `add-telegram` and `add-slack`) add one channel later.
+
+The skills never ask for a secret. Real tokens go in `.env`. If you prefer to do it by hand, use the quick starts below.
+
+---
+
 ## Quick start (Docker)
 
 This is the fastest way to run Talon. You do not clone, build or install a toolchain. Download
@@ -68,9 +80,7 @@ The daemon image is at `ghcr.io/ivo-toby/talond`, for linux/amd64 and linux/arm6
 with a `:latest` tag and a tag for each release. The compose file pulls the image.
 You build nothing.
 
-**Guided setup with Claude Code.** The bundle has a setup skill. Run
-`claude` in the extracted folder and type `/talon-setup-docker`. The skill
-helps you select a provider, set up a channel and start Talon for the first time.
+**Guided setup.** The bundle has a setup skill. See [Set up with a coding agent](#set-up-with-a-coding-agent).
 
 **Scripts are not supported in the Docker deployment.** Talon starts a script container through the Docker socket. Do not mount that socket into the talond container. To use scripts, run Talon from source. See [Host safety](docs/manual/scripts.md#host-safety).
 
@@ -78,7 +88,7 @@ Full bundle reference: [`starter/README.md`](starter/README.md).
 
 ## Quick start (from source)
 
-Use this path for a systemd service or for development. You need Node.js 24 or later, Docker and an authenticated provider CLI (Claude Code is the default).
+Use this path for a systemd service or for development. You need Node.js 24 or later, Docker and a model provider: an OpenAI-compatible endpoint (a base URL, and an API key if it needs one), or an authenticated Claude Code, Codex CLI or Gemini CLI.
 
 ```bash
 git clone https://github.com/ivo-toby/talon.git && cd talon
@@ -162,7 +172,7 @@ You can run more than one connector of the same type. On Claude Code and the Ope
 
 ### Providers
 
-Claude Code is the default provider. Gemini CLI and Codex CLI are supported. An experimental OpenAI-compatible provider works with Ollama, vLLM, Groq and other compatible endpoints. Foreground and background work can use different providers. Each provider has its own context window and session rotation policy. See [Providers](docs/manual/providers.md), [Configuration](docs/manual/configuration.md) and the [Config reference](docs/manual/config-reference.md).
+You choose the provider: Claude Code, Codex CLI, Gemini CLI or an OpenAI-compatible endpoint (Ollama, vLLM, Groq, OpenAI and others). When no default is set, Talon uses an enabled OpenAI-compatible provider (by name or `type`), else an enabled `claude-code`, else the first enabled provider. Foreground and background work can use different providers. Each provider has its own context window and session rotation policy. See [Providers](docs/manual/providers.md), [Configuration](docs/manual/configuration.md) and the [Config reference](docs/manual/config-reference.md).
 
 ### Personas and capabilities
 

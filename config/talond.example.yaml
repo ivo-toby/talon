@@ -189,7 +189,11 @@ queue:
   concurrencyLimit: 5
 
 agentRunner:
-  defaultProvider: claude-code
+  # defaultProvider is not set here. Not set means: an enabled openai-compatible
+  # provider (a provider named openai-compatible wins over one matched by type),
+  # else an enabled claude-code, else the first enabled provider below. Enable
+  # the provider you want below (claude-code, gemini-cli, codex-cli or
+  # openai-compatible). An explicit defaultProvider is kept as it is.
   # Hand a chat message that arrives while the agent is still working to the
   # running run ("put 5 milk on the list… oh wait, make that 2"). Supported by
   # claude-code and openai-compatible; other providers queue it. Default: true.
@@ -335,10 +339,12 @@ backgroundAgent:
   maxConcurrent: 3
   defaultTimeoutMinutes: 30
   # Built-in profiles `researcher` and `script-writer` need openai-compatible.
-  # defaultProvider is not set here. Not set means: an enabled openai-compatible, else an
-  # enabled claude-code, else the first enabled provider below. Enable openai-compatible below to use the
-  # built-in profiles. An explicit defaultProvider is kept as it is; if it is not
-  # enabled, Talon warns at start and falls back to the first enabled provider.
+  # defaultProvider is not set here. Not set means: an enabled openai-compatible
+  # provider (a provider named openai-compatible wins over one matched by type),
+  # else an enabled claude-code, else the first enabled provider below. Enable
+  # openai-compatible below to use the built-in profiles. An explicit
+  # defaultProvider is kept as it is; if it is not enabled, Talon warns at start
+  # and falls back to the first enabled provider.
   providers:
     claude-code:
       enabled: true

@@ -189,6 +189,10 @@ export async function bootstrap(
   }
 
   logger.info({ logLevel: config.logLevel }, 'bootstrap: config loaded');
+  logger.info(
+    { defaultProvider: config.agentRunner.defaultProvider },
+    `bootstrap: agentRunner default provider is ${config.agentRunner.defaultProvider}`,
+  );
   for (const warning of checkContextBudget(config).warnings) {
     logger.warn({ path: warning.path.join('.') }, `bootstrap: context budget: ${warning.message}`);
   }

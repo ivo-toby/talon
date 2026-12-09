@@ -119,7 +119,7 @@ resource URL or configured scopes; cached credentials are bound to both.
 
 ## Using a different AI provider
 
-The minimal `talond.yaml` defaults to Claude (`claude-code` provider) and reads
+The minimal `talond.yaml` enables Claude (`claude-code` provider) and reads
 `ANTHROPIC_API_KEY` from `.env`. To use something else:
 
 | Provider | What to change in `talond.yaml` | What to set in `.env` |

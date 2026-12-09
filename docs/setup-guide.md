@@ -1,6 +1,16 @@
 # Setting up Talon
 
-Talon runs on a dedicated VM or server, receives messages from your chat channels, processes them through an AI provider (Claude Code, Gemini CLI, or Codex CLI), and sends responses back. This guide gets you from zero to a working deployment.
+Talon runs on a dedicated VM or server, receives messages from your chat channels, processes them through an AI provider (Claude Code, Codex CLI, Gemini CLI, or an OpenAI-compatible endpoint), and sends responses back. This guide gets you from zero to a working deployment.
+
+## Set up with a coding agent
+
+You can let a coding agent do these steps with you. Clone the repository, or extract the starter bundle, and open a coding agent in that folder. In the repository the skills are in `.agents/skills/`. The starter bundle ships them in `.claude/skills/`, which Claude Code reads; another agent can read that folder if you point it there. Ask the agent to set up Talon.
+
+- `talon-setup` is for an install from source. It checks the environment, helps you pick a provider and channels, writes the config with `talonctl` commands, and checks the result with `talonctl doctor` and `talonctl test-provider`.
+- `talon-setup-docker` is for the starter bundle. It asks about the provider and the channel one question at a time, helps you fill in `.env` and `config/talond.yaml`, starts the daemon, and checks it with `talonctl doctor`.
+- The `add-<channel>` skills add one channel later.
+
+The skills never ask for a secret. The manual steps below work without an agent.
 
 ## What you need
 
@@ -9,14 +19,19 @@ A Linux server with at least 2 cores, 4GB RAM, and a stable internet connection.
 Software:
 - Node.js 24+ (Talon uses `process.loadEnvFile`)
 - Git
-- One or more AI providers installed and authenticated:
+- One or more AI providers:
+  - **OpenAI-compatible endpoint** (a hosted API, Ollama or vLLM): needs only a base URL, and an API key if the endpoint wants one; no install or login
   - **Claude Code** (`claude` CLI from Anthropic)
   - **Gemini CLI** (`gemini` from Google)
   - **Codex CLI** (`codex` from OpenAI)
 
 ## Provider setup
 
-Talon talks to AI through CLI providers. You need at least one.
+Talon talks to AI through an OpenAI-compatible endpoint or a CLI provider. You need at least one. The CLI providers need an install and a login.
+
+### OpenAI-compatible endpoint
+
+No install or login. You need a base URL (for example `https://api.openai.com/v1` or `http://127.0.0.1:11434/v1` for Ollama), a model name and, for hosted APIs, an API key (Ollama and vLLM need none). See [Providers](manual/providers.md) for the config.
 
 ### Claude Code
 
@@ -98,11 +113,11 @@ The config lives in `talond.yaml`. The setup wizard creates a starter, but you'l
 
 ### Providers
 
-This is the part that matters. You configure which AI providers are available and which one is default.
+This is the part that matters. You configure which AI providers are available and which one is default. If you leave `defaultProvider` out, Talon uses an enabled OpenAI-compatible provider (by name or `type`), else an enabled `claude-code`, else the first enabled provider.
 
 ```yaml
 agentRunner:
-  defaultProvider: claude-code      # alternatives: gemini-cli, codex-cli
+  # defaultProvider: claude-code   # optional; see the rule above. Alternatives: openai-compatible, gemini-cli, codex-cli
   providers:
     claude-code:
       enabled: true
@@ -144,8 +159,8 @@ backgroundAgent:
   maxConcurrent: 2
   defaultTimeoutMinutes: 30
   # No defaultProvider: openai-compatible is enabled below, so it is the default.
-  # Not set means: an enabled openai-compatible, else an enabled claude-code,
-  # else the first enabled provider.
+  # Not set means: an enabled openai-compatible provider (by name or type),
+  # else an enabled claude-code, else the first enabled provider.
   providers:
     openai-compatible:
       enabled: true

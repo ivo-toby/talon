@@ -477,7 +477,7 @@ export class AgentRunner {
       typeof loadedPersona.config.provider === 'string' && loadedPersona.config.provider.length > 0
         ? loadedPersona.config.provider
         : null;
-    const configuredDefaultProvider = this.ctx.config.agentRunner?.defaultProvider ?? 'claude-code';
+    const configuredDefaultProvider = this.ctx.config.agentRunner.defaultProvider;
     const preferredProviderOrder = (
       isVoiceTask
         ? [voiceRequest.policy.providerName]
