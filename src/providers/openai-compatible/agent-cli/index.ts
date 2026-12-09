@@ -3,7 +3,6 @@ import {
   type ProviderErrorDiagnostic,
 } from './error-diagnostics.js';
 import { writeFileSync } from 'node:fs';
-import type { JSONObject } from '@ai-sdk/provider';
 import { Agent } from '@mastra/core/agent';
 import { RequestContext, MASTRA_THREAD_ID_KEY } from '@mastra/core/di';
 import { type Tool } from '@mastra/core/tools';
@@ -27,11 +26,16 @@ import { ToolOutputStore } from './tool-output-excerpter.js';
 import {
   applyMcpToolLimits,
   formatMcpAllowedToolsReport,
-  isSerializableMcpServer,
   selectAllowedMcpTools,
   toMastraMcpServers,
-  type SerializableMcpServer,
 } from './mcp-tool-limits.js';
+import {
+  buildChatPrompt,
+  isRecord,
+  parseInput,
+  resolveApiMode,
+  resolveSessionMode,
+} from './wrapper-input.js';
 import { runResponsesLoop } from './responses-api.js';
 import { buildSandboxEnv } from './safe-env.js';
 import {
@@ -41,61 +45,6 @@ import {
 } from './runtime-limits.js';
 
 const DEFAULT_MAX_STEPS = 1000;
-type OpenAiCompatibleApiMode = 'chat-completions' | 'responses';
-type OpenAiCompatibleSessionMode = 'none' | 'previous_response_id';
-// Keep in sync with ReasoningEffortSchema in src/core/config/config-schema.ts — this
-// file is a standalone subprocess entrypoint and cannot import from src/core.
-type ReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
-
-interface WrapperInput {
-  prompt: string;
-  systemPrompt: string;
-  threadId?: string;
-  cwd: string;
-  model: string;
-  baseUrl: string;
-  apiKey?: string;
-  providerId?: string;
-  providerOptions?: ProviderOptionsPayload;
-  reasoningEffort?: ReasoningEffort;
-  headers?: Record<string, string>;
-  mcpServers: Record<string, SerializableMcpServer>;
-  disableNativeShellAndFilesystemTools?: boolean;
-  streamEvents?: boolean;
-  outputFilePath?: string;
-  /**
-   * Use the OpenAI-compatible Responses endpoint instead of the default
-   * Mastra chat-completions stream.
-   */
-  apiMode?: OpenAiCompatibleApiMode;
-  /**
-   * Cross-run session resumption mode. `previous_response_id` stores and
-   * resumes the prior response id when the endpoint supports stateful
-   * Responses chains.
-   */
-  sessionMode?: OpenAiCompatibleSessionMode;
-  /** @deprecated Use apiMode: responses + sessionMode: previous_response_id. */
-  omlxResponses?: boolean;
-  /** Prior response id to resume with `previous_response_id`. */
-  previousResponseId?: string;
-  /** High safety net for model/tool-call steps. Defaults to DEFAULT_MAX_STEPS. */
-  maxSteps?: number;
-  /**
-   * Provider fallback cap: max chars of tool output allowed into the agent's
-   * message history. A head/tail excerpt is injected and the full output is
-   * kept in-memory for the run so the agent can re-fetch ranges via
-   * fetch_tool_output. Per-server mcpServers[*].toolOutputCap values override
-   * this fallback; 0 disables only this fallback (positive per-server caps
-   * still apply). Defaults to DEFAULT_TOOL_OUTPUT_CAP when omitted.
-   */
-  toolOutputCap?: number;
-  /** Idle limit (s) for response headers / body chunks; 0 = no limit. Default 1800. */
-  requestIdleTimeoutSeconds?: number;
-  /** Default `execute_command` timeout (s). Default 30; agents may still pass `timeout`. */
-  commandTimeoutSeconds?: number;
-}
-
-type ProviderOptionsPayload = Record<string, JSONObject>;
 
 type WrapperEvent =
   | { type: 'text'; content: string }
@@ -214,13 +163,30 @@ async function main(): Promise<void> {
     };
 
     let workspaceTools: Record<string, Tool<unknown, unknown, unknown, unknown>> = {};
+    // Mastra appends the workspace instructions to the system message, and they
+    // name the thread's directory, so the system message would differ per thread.
+    // When the host asked for a stable system message (promptParts), keep the
+    // instructions out of it and send them in the last user message instead.
+    const stableSystemMessage = input.promptParts !== undefined;
+    const workspaceInstructions: string[] = [];
+    let workspaceInstructionsSealed = false;
+    const moveInstructions = stableSystemMessage
+      ? {
+          instructions: ({ defaultInstructions }: { defaultInstructions: string }): string => {
+            if (!workspaceInstructionsSealed) workspaceInstructions.push(defaultInstructions);
+            return '';
+          },
+        }
+      : {};
     if (!input.disableNativeShellAndFilesystemTools) {
       workspace = new Workspace({
         filesystem: new LocalFilesystem({
           basePath: input.cwd,
           contained: false,
+          ...moveInstructions,
         }),
         sandbox: new LocalSandbox({
+          ...moveInstructions,
           workingDirectory: input.cwd,
           // Allowlisted only — never hand the model-driven shell the full env.
           env: buildSandboxEnv(process.env),
@@ -229,6 +195,9 @@ async function main(): Promise<void> {
         tools: workspaceToolsConfig,
       });
       await workspace.init();
+      // Collect the default instructions once; later calls by Mastra find them sealed.
+      workspace.getInstructions();
+      workspaceInstructionsSealed = true;
       workspaceTools = (await createWorkspaceTools(workspace)) as Record<
         string,
         Tool<unknown, unknown, unknown, unknown>
@@ -368,7 +337,11 @@ async function main(): Promise<void> {
     // Mastra's default stopWhen is stepCountIs(5), which stalls the stream
     // after ~5 tool calls. Use a high safety net and let the model stop
     // naturally once it emits a no-tool-calls turn.
-    const stream = await agent.stream(input.prompt, {
+    // One user message per prompt section: the server's prefix cache creates a
+    // checkpoint at the start of every user message, so a changed section only
+    // costs itself and what follows.
+    const promptInput = buildChatPrompt(input, workspaceInstructions);
+    const stream = await agent.stream(promptInput, {
       maxSteps: input.maxSteps ?? DEFAULT_MAX_STEPS,
       // Steering: messages the user sent while this run works arrive on
       // stdin and join the conversation before the next model step, after
@@ -602,81 +575,8 @@ function readBooleanProp(record: Record<string, unknown>, key: string): boolean 
   return typeof value === 'boolean' ? value : undefined;
 }
 
-function isApiMode(value: unknown): value is OpenAiCompatibleApiMode {
-  return value === 'chat-completions' || value === 'responses';
-}
 
-function isSessionMode(value: unknown): value is OpenAiCompatibleSessionMode {
-  return value === 'none' || value === 'previous_response_id';
-}
 
-function isReasoningEffort(value: unknown): value is ReasoningEffort {
-  return (
-    value === 'none' ||
-    value === 'minimal' ||
-    value === 'low' ||
-    value === 'medium' ||
-    value === 'high' ||
-    value === 'xhigh' ||
-    value === 'max' ||
-    value === 'ultra'
-  );
-}
-
-function resolveApiMode(input: WrapperInput): OpenAiCompatibleApiMode {
-  return input.apiMode ?? (input.omlxResponses === true ? 'responses' : 'chat-completions');
-}
-
-function resolveSessionMode(input: WrapperInput): OpenAiCompatibleSessionMode {
-  return input.sessionMode ?? (input.omlxResponses === true ? 'previous_response_id' : 'none');
-}
-
-function parseInput(raw: string): WrapperInput {
-  const parsed: unknown = JSON.parse(raw);
-  if (!isWrapperInput(parsed)) {
-    throw new Error(
-      'OpenAI-compatible wrapper requires prompt, systemPrompt, cwd, model, and baseUrl',
-    );
-  }
-
-  return {
-    prompt: parsed.prompt,
-    systemPrompt: parsed.systemPrompt,
-    ...(parsed.threadId ? { threadId: parsed.threadId } : {}),
-    cwd: parsed.cwd,
-    model: parsed.model,
-    baseUrl: parsed.baseUrl,
-    ...(parsed.apiKey ? { apiKey: parsed.apiKey } : {}),
-    ...(parsed.providerId ? { providerId: parsed.providerId } : {}),
-    ...(parsed.providerOptions ? { providerOptions: parsed.providerOptions } : {}),
-    ...(isReasoningEffort(parsed.reasoningEffort)
-      ? { reasoningEffort: parsed.reasoningEffort }
-      : {}),
-    ...(parsed.headers ? { headers: parsed.headers } : {}),
-    mcpServers: parsed.mcpServers ?? {},
-    ...(parsed.disableNativeShellAndFilesystemTools === true
-      ? { disableNativeShellAndFilesystemTools: true }
-      : {}),
-    ...(typeof parsed.streamEvents === 'boolean' ? { streamEvents: parsed.streamEvents } : {}),
-    ...(typeof parsed.outputFilePath === 'string' && parsed.outputFilePath.length > 0
-      ? { outputFilePath: parsed.outputFilePath }
-      : {}),
-    ...(isApiMode(parsed.apiMode) ? { apiMode: parsed.apiMode } : {}),
-    ...(isSessionMode(parsed.sessionMode) ? { sessionMode: parsed.sessionMode } : {}),
-    ...(typeof parsed.omlxResponses === 'boolean' ? { omlxResponses: parsed.omlxResponses } : {}),
-    ...(typeof parsed.previousResponseId === 'string' && parsed.previousResponseId.length > 0
-      ? { previousResponseId: parsed.previousResponseId }
-      : {}),
-    ...(typeof parsed.maxSteps === 'number' ? { maxSteps: parsed.maxSteps } : {}),
-    ...(typeof parsed.toolOutputCap === 'number' ? { toolOutputCap: parsed.toolOutputCap } : {}),
-    ...(typeof parsed.requestIdleTimeoutSeconds === 'number'
-      ? { requestIdleTimeoutSeconds: parsed.requestIdleTimeoutSeconds }
-      : {}),
-    ...(typeof parsed.commandTimeoutSeconds === 'number'
-      ? { commandTimeoutSeconds: parsed.commandTimeoutSeconds }
-      : {}),
-  };
-}
 
 /** Steering messages read from stdin, waiting for the next model step. */
 const steeringInbox: Array<{ id: string; content: string }> = [];
@@ -732,97 +632,5 @@ async function readInputLine(): Promise<string> {
   });
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
-function isStringRecord(value: unknown): value is Record<string, string> {
-  return isRecord(value) && Object.values(value).every((entry) => typeof entry === 'string');
-}
-
-function isWrapperInput(value: unknown): value is WrapperInput {
-  if (!isRecord(value)) {
-    return false;
-  }
-
-  if (
-    typeof value.prompt !== 'string' ||
-    typeof value.systemPrompt !== 'string' ||
-    (value.threadId !== undefined && typeof value.threadId !== 'string') ||
-    typeof value.cwd !== 'string' ||
-    typeof value.model !== 'string' ||
-    typeof value.baseUrl !== 'string'
-  ) {
-    return false;
-  }
-
-  if (value.apiKey !== undefined && typeof value.apiKey !== 'string') {
-    return false;
-  }
-
-  if (
-    value.disableNativeShellAndFilesystemTools !== undefined &&
-    typeof value.disableNativeShellAndFilesystemTools !== 'boolean'
-  ) {
-    return false;
-  }
-
-  if (value.providerId !== undefined && typeof value.providerId !== 'string') {
-    return false;
-  }
-
-  if (value.headers !== undefined && !isStringRecord(value.headers)) {
-    return false;
-  }
-
-  if (value.providerOptions !== undefined && !isProviderOptions(value.providerOptions)) {
-    return false;
-  }
-
-  if (value.reasoningEffort !== undefined && !isReasoningEffort(value.reasoningEffort)) {
-    return false;
-  }
-
-  if (!isRecord(value.mcpServers)) {
-    return false;
-  }
-
-  if (value.streamEvents !== undefined && typeof value.streamEvents !== 'boolean') {
-    return false;
-  }
-
-  if (value.outputFilePath !== undefined && typeof value.outputFilePath !== 'string') {
-    return false;
-  }
-
-  if (value.apiMode !== undefined && !isApiMode(value.apiMode)) {
-    return false;
-  }
-
-  if (value.sessionMode !== undefined && !isSessionMode(value.sessionMode)) {
-    return false;
-  }
-
-  if (value.omlxResponses !== undefined && typeof value.omlxResponses !== 'boolean') {
-    return false;
-  }
-
-  if (value.previousResponseId !== undefined && typeof value.previousResponseId !== 'string') {
-    return false;
-  }
-
-  if (
-    value.maxSteps !== undefined &&
-    (typeof value.maxSteps !== 'number' || !Number.isInteger(value.maxSteps) || value.maxSteps <= 0)
-  ) {
-    return false;
-  }
-
-  return Object.values(value.mcpServers).every(isSerializableMcpServer);
-}
-
-function isProviderOptions(value: unknown): value is ProviderOptionsPayload {
-  return isRecord(value) && Object.values(value).every(isRecord);
-}
 
 void main();

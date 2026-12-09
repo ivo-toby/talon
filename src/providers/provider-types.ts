@@ -124,6 +124,8 @@ export interface ProviderResult {
 
 export interface ProviderSpawnInput {
   prompt: string;
+  /** Ordered sections of `prompt` (see AgentRunInput.promptParts). */
+  promptParts?: readonly string[];
   systemPrompt: string;
   mcpServers: Record<string, CanonicalMcpServer>;
   cwd: string;

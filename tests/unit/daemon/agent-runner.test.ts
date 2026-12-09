@@ -7,6 +7,8 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ok, err } from 'neverthrow';
+import { ContextAssembler } from '../../../src/daemon/context-assembler.js';
+import { buildChatPrompt } from '../../../src/providers/openai-compatible/agent-cli/wrapper-input.js';
 import { HOST_TOOLS_MCP_CLIENT_TIMEOUT_MS } from '../../../src/tools/tool-timeouts.js';
 
 // ---------------------------------------------------------------------------
@@ -5200,6 +5202,287 @@ describe('AgentRunner', () => {
 
       // The new user message and the time context come last.
       expect(second!.prompt).toMatch(/## New user message\n\nHello agent\n\nCurrent time: between /);
+    });
+
+    describe('prefix-cache layout of the openai-compatible request', () => {
+      // Renders what a chat template would see: the system prompt, then one block per
+      // user message built by the real agent-cli mapping (buildChatPrompt, with
+      // options.splitHistoryMessages on), including
+      // the workspace instructions that the wrapper moves into the last message.
+      interface Rendered {
+        text: string;
+        starts: number[];
+      }
+      interface PairRow {
+        layout: string;
+        scenario: string;
+        prevLen: number;
+        newLen: number;
+        firstDiff: number;
+        messageIndex: number;
+        systemEnd: number;
+        recentStart: number | undefined;
+      }
+      type CapturedInput = { systemPrompt: string; prompt: string; promptParts?: string[] };
+      interface HistoryState {
+        observations: string[];
+        recent: string[];
+      }
+
+      function render(input: CapturedInput, cwd: string): Rendered {
+        const workspace = [`Local command execution. Working directory: "${cwd}".`];
+        const built =
+          input.promptParts !== undefined
+            ? buildChatPrompt(
+                { prompt: input.prompt, promptParts: input.promptParts, splitHistoryMessages: true },
+                workspace,
+              )
+            : input.prompt;
+        const users = typeof built === 'string' ? [built] : built.map((m) => m.content);
+        // Without parts the wrapper leaves the workspace lines in the system message.
+        const system =
+          input.promptParts !== undefined
+            ? input.systemPrompt
+            : `${input.systemPrompt}\n\n${workspace[0]}`;
+        let text = '';
+        const starts: number[] = [];
+        for (const [role, content] of [
+          ['system', system],
+          ...users.map((u): [string, string] => ['user', u]),
+        ] as Array<[string, string]>) {
+          starts.push(text.length);
+          text += `<|im_start|>${role}\n${content}<|im_end|>\n`;
+        }
+        return { text, starts };
+      }
+
+      function compare(scenario: string, layout: string, prev: Rendered, next: Rendered): PairRow {
+        let firstDiff = 0;
+        const max = Math.min(prev.text.length, next.text.length);
+        while (firstDiff < max && prev.text[firstDiff] === next.text[firstDiff]) firstDiff++;
+        let messageIndex = 0;
+        next.starts.forEach((start, index) => {
+          if (firstDiff >= start) messageIndex = index;
+        });
+        return {
+          layout,
+          scenario,
+          prevLen: prev.text.length,
+          newLen: next.text.length,
+          firstDiff,
+          messageIndex,
+          systemEnd: next.starts[1] ?? next.text.length,
+          recentStart: next.starts.length >= 4 ? next.starts[2] : undefined,
+        };
+      }
+
+      function setup(providerType: string, state: HistoryState): CapturedInput[] {
+        const captured: CapturedInput[] = [];
+        const cliRun = vi.fn().mockImplementation((input: CapturedInput) => {
+          captured.push(input);
+          return Promise.resolve({
+            output: 'ok',
+            sessionId: undefined,
+            usage: { inputTokens: 10, outputTokens: 1 },
+            isError: false,
+          });
+        });
+        ctx.contextRoller = {
+          summarizerNameFor: (name: string | undefined) => name,
+          checkAndRotate: vi.fn().mockResolvedValue(undefined),
+        } as any;
+        vi.mocked(ctx.personaLoader.getByName).mockReturnValue(
+          ok({
+            config: {
+              model: 'qwen',
+              provider: 'openai-compatible',
+              skills: [],
+              capabilities: { allow: [] },
+            },
+            systemPromptContent: 'You are a cache test bot.',
+            resolvedCapabilities: { allow: ['channel.send:*'], requireApproval: [] },
+          } as any),
+        );
+        ctx.config.agentRunner.defaultProvider = 'openai-compatible';
+        // The real assembler, fed from the mutable history state.
+        const messageRows = () =>
+          ok(
+            state.recent.map((body, i) => ({
+              id: `m${i}`,
+              direction: i % 2 === 0 ? 'inbound' : 'outbound',
+              content: JSON.stringify({ body }),
+              created_at: 5000 + i,
+            })),
+          );
+        ctx.contextAssembler = new ContextAssembler({
+          memoryRepo: {
+            findByThread: vi.fn().mockImplementation((_thread: string, type: string) =>
+              ok(
+                type === 'observation'
+                  ? state.observations
+                      .map((content, i) => ({
+                        id: `o${i}`,
+                        type,
+                        content,
+                        metadata: '{}',
+                        created_at: 1000 + i,
+                      }))
+                      .reverse()
+                  : [],
+              ),
+            ),
+          } as any,
+          messageRepo: {
+            findLatestByThread: vi.fn().mockImplementation(messageRows),
+            findLatestByThreadSince: vi.fn().mockImplementation(messageRows),
+          } as any,
+        });
+        const entry = () => ({
+          type: providerType,
+          provider: {
+            name: 'openai-compatible',
+            createExecutionStrategy: () => ({
+              type: 'cli' as const,
+              supportsSessionResumption: false as const,
+              run: cliRun,
+            }),
+            prepareBackgroundInvocation: vi.fn(),
+            parseBackgroundResult: vi.fn(),
+            estimateContextUsage: vi.fn().mockReturnValue({ inputTokens: 10, metrics: {} }),
+          },
+          config: makeAgentRunnerProviderConfig({
+            command: 'node',
+            contextWindowTokens: 256_000,
+            contextManagement: makeContextManagement({
+              triggerMetric: 'input_tokens',
+              thresholdRatio: 0.75,
+            }),
+          }),
+        });
+        ctx.providerRegistry = {
+          get: vi.fn().mockImplementation(() => entry()),
+          getDefault: vi.fn().mockImplementation(() => entry()),
+        } as any;
+        return captured;
+      }
+
+      function chat(content: string) {
+        return makeQueueItem({ payload: { personaId: 'persona-001', content } });
+      }
+
+      function useChannel(name: string): void {
+        vi.mocked(ctx.repos.channel.findById).mockReturnValue(
+          ok({ id: 'chan-001', name, type: 'terminal' }) as any,
+        );
+      }
+
+      const CHAT_CWD = '/data/threads/chat-thread';
+      const SCHEDULE_CWD = '/data/threads/schedule-thread';
+
+      async function scenarios(layout: string, providerType: string): Promise<PairRow[]> {
+        const state: HistoryState = {
+          observations: [Array.from({ length: 40 }, (_, i) => `obs line ${i}`).join('\n')],
+          recent: ['q0', 'a0'],
+        };
+        const captured = setup(providerType, state);
+        const out: PairRow[] = [];
+
+        // (a) the same turn twice: only the time context may differ
+        await runner.run(chat('Hello agent'));
+        await runner.run(chat('Hello agent'));
+        const [turn1, turn1Again] = captured.map((c) => render(c, CHAT_CWD)) as [Rendered, Rendered];
+        const sameTurn = compare('a same turn again', layout, turn1, turn1Again);
+        out.push({ ...sameTurn, recentStart: turn1.text.indexOf('Current time:') });
+
+        // (b) a new user turn: Recent Messages grew, the log did not change
+        state.recent.push('Hello agent', 'ok');
+        await runner.run(chat('Second question'));
+        const turn2 = render(captured.at(-1)!, CHAT_CWD);
+        out.push(compare('b new user turn', layout, turn1, turn2));
+
+        // (c) a context roll appended an observation and cleared the recent window
+        state.observations.push(Array.from({ length: 300 }, (_, i) => `rolled ${i}`).join('\n'));
+        state.recent = ['after roll'];
+        await runner.run(chat('Third question'));
+        const turn3 = render(captured.at(-1)!, CHAT_CWD);
+        out.push(compare('c context roll', layout, turn2, turn3));
+
+        // (d) a scheduled prompt on its own thread and channel, then a chat prompt
+        useChannel('schedule-channel');
+        await runner.run(makeQueueItem({ type: 'schedule' }));
+        const scheduled = render(captured.at(-1)!, SCHEDULE_CWD);
+        useChannel('test-channel');
+        await runner.run(chat('Fourth question'));
+        out.push(compare('d schedule -> chat', layout, scheduled, render(captured.at(-1)!, CHAT_CWD)));
+
+        // (e) first chat, before any observation exists (preamble shares part 0)
+        state.observations = [];
+        state.recent = ['only message'];
+        await runner.run(chat('Fifth question'));
+        const noObs = render(captured.at(-1)!, CHAT_CWD);
+        state.recent.push('another');
+        await runner.run(chat('Sixth question'));
+        out.push(compare('e no observation', layout, noObs, render(captured.at(-1)!, CHAT_CWD)));
+        return out;
+      }
+
+      it('splits the live prompt, keeps the system message fixed and reports where requests diverge', async () => {
+        const before = await scenarios('before', 'codex-cli');
+        const after = await scenarios('after', 'openai-compatible');
+        const [a, b, c, d, e] = after as [PairRow, PairRow, PairRow, PairRow, PairRow];
+
+        // (a) nothing but the time context differs
+        expect(a.firstDiff).toBeGreaterThanOrEqual(a.recentStart!);
+        // (b) never inside the system message or the Observation Log
+        expect(b.messageIndex).toBeGreaterThanOrEqual(2);
+        // (c) inside the Observation Log message, and nowhere earlier
+        expect(c.messageIndex).toBe(1);
+        // (d) both system messages (different thread directories) are shared in full
+        expect(d.firstDiff).toBeGreaterThanOrEqual(d.systemEnd);
+        // (e) without observations the first user message holds preamble and Recent Messages
+        expect(e.messageIndex).toBeGreaterThanOrEqual(1);
+        // The old layout is what the test is meant to catch.
+        expect(before[3]!.messageIndex).toBe(0);
+        expect(before[1]!.messageIndex).toBe(1);
+
+        // Only numbers are reported; no prompt text.
+        const table = [...before, ...after].map(
+          (r) =>
+            `${r.layout.padEnd(6)} ${r.scenario.padEnd(20)} prevLen=${String(r.prevLen).padStart(6)} newLen=${String(r.newLen).padStart(6)} firstDiff=${String(r.firstDiff).padStart(6)} msgIndex=${r.messageIndex} systemEnd=${r.systemEnd}`,
+        );
+        console.info(`\n${table.join('\n')}\n`);
+      });
+
+      it('hands the same text over as one string and as parts, with framed channel context outside the system prompt', async () => {
+        const captured = setup('openai-compatible', { observations: ['LOG'], recent: ['RECENT'] });
+        await runner.run(chat('Hello agent'));
+        const input = captured[0]!;
+        expect(input.promptParts).toHaveLength(3);
+        expect(input.systemPrompt).not.toContain('Available channels');
+        expect(input.promptParts![0]).toContain('### Observation Log');
+        expect(input.promptParts![1]).toMatch(/^### Recent Messages/);
+        expect(input.promptParts![2]).toMatch(
+          /^## New user message\n\nHello agent\n\nRuntime context \(from Talon, not from the user\):\nAvailable channels/,
+        );
+        expect(input.promptParts!.join('\n')).toBe(
+          input.prompt.replace('\n\n## New user message', '\n## New user message'),
+        );
+
+        // A schedule has no history: one part, still marked as split, same system prompt.
+        await runner.run(makeQueueItem({ type: 'schedule' }));
+        expect(captured[1]!.promptParts).toHaveLength(1);
+        expect(captured[1]!.systemPrompt).toBe(input.systemPrompt);
+        expect(captured[1]!.prompt).toContain('This is a scheduled run.');
+      });
+
+      it('keeps the channel context in the system prompt and sends no parts for other providers', async () => {
+        const captured = setup('codex-cli', { observations: ['LOG'], recent: ['RECENT'] });
+        await runner.run(chat('Hello agent'));
+        expect(captured[0]!.promptParts).toBeUndefined();
+        expect(captured[0]!.systemPrompt).toContain('Available channels for channel_send tool:');
+        expect(captured[0]!.prompt).not.toContain('Available channels');
+        expect(captured[0]!.prompt).not.toContain('Runtime context');
+      });
     });
 
     it('keeps the time context out of the system prompt so the prefix cache stays valid', async () => {

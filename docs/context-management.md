@@ -129,6 +129,36 @@ The effective threshold is:
 selected_metric / contextWindowTokens >= thresholdRatio
 ```
 
+## Prompt layout and prefix caches
+
+Servers that cache by prefix (llama.cpp) only resume from a checkpoint at the
+start of a user message. For `openai-compatible` with `splitHistoryMessages: true`
+Talon therefore sends the live
+prompt, with `options.splitHistoryMessages: true` (default `false`), as separate user messages, most stable first: Observation Log (with the
+preamble), Recent Messages, image projection, then the new user message. Runs
+without history (scheduled runs, A2A) send one user message. With the option off (the default) the same text goes out as one user message and only the system message is made stable. Templates that need strict user/assistant alternation (Gemma, older Mistral) fail with it on. With the option off (the default) the same text goes out as one user message; only the system message is made stable. Templates that need strict user/assistant alternation (Gemma, older Mistral) fail with it on.
+
+The system message is identical for every request of a persona, scheduled runs
+and other threads included. Two things that vary per thread moved out of it, into
+the end of the last user message: the channel context (under the line "Runtime
+context (from Talon, not from the user):") and the workspace instructions that
+Mastra would otherwise add to the system message (they name the thread's
+working directory).
+
+What this saves: a new turn changes Recent Messages and what follows, so the
+Observation Log message is reused. What it does not save: there is no checkpoint
+inside a message, so any change to the Observation Log message reprocesses all of
+it. That includes an observation appended by a rotation, an append by
+`observeRecentWindowOverflow` (it adds observations and drops the pre-roll tail
+without a rotation), the continuation hint that follows the log, and the oldest
+observations that leave the replay budget. The log is rendered oldest first and
+only changes through those events, never per turn.
+
+With `apiMode: responses` the parts are joined into one string, so there are no
+per-section checkpoints. The system prompt is still the same for every thread.
+Other providers get the same text as one string and keep the channel context in
+the system prompt.
+
 ## Context budget
 
 With `enabled: true`, rotation bounds the replayed history. Talon derives the
