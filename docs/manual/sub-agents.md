@@ -392,6 +392,15 @@ Two rules distinguish it from the other sub-agents:
 
 Failover keeps every image part: each retry is an independent request carrying the question and all images, rechecking availability and honouring timeouts. If the chain is exhausted, no Finding is created — Talon never drops pixels to manufacture an answer. See [Images](images.md#images).
 
+### Input forms
+
+`subagent_invoke` expects the task fields in an `input` object. Some models send another form, so Talon normalizes two of them before the sub-agent runs:
+
+- **`input` is a JSON string.** Talon parses the string. If the result is not a JSON object, the call fails with an error and no sub-agent runs.
+- **`input` is missing or empty, and `question` or `imageIds` is next to `name`.** Talon uses these two fields as the input. It ignores all other extra fields. If `input` contains a field, Talon ignores the top-level fields.
+
+Each call writes one log line with `inputShape` (`object`, `string`, `toplevel`, `empty` or `invalid`) and `normalized` (true or false). The line does not contain the question, the Image IDs or image data. For voice calls, Talon replaces the line with a generic one.
+
 ## Rolling Context Window
 
 Long conversations eventually fill a provider's context window. Talon monitors provider-specific context metrics after each agent run and automatically rotates the session when the configured threshold is exceeded, keeping conversations seamless without jarring resets. For Claude latency optimization, `cache_total_input_tokens` is the strongest signal because it tracks the total cached session footprint after the run. For Codex, `cache_read_input_tokens` is the best latency-oriented signal because the CLI reports cached prompt reuse as `cached_input_tokens`, which Talon normalizes into `cache_read_input_tokens`.

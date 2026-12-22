@@ -34,6 +34,9 @@ it should look at:
 }
 ```
 
+Put both fields inside `input`, not next to `name`, and send `input` as a JSON
+object, not as a string.
+
 Rules that decide whether the call runs at all:
 
 - `imageIds` are **opaque Image IDs** taken from an Image descriptor in this

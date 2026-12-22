@@ -196,7 +196,7 @@ Runs a named sub-agent synchronously and returns its structured result.
 | Parameter | Type | Notes |
 |---|---|---|
 | `name` | string | Required sub-agent name |
-| `input` | object | Optional JSON object passed through to the sub-agent |
+| `input` | object | Optional JSON object passed through to the sub-agent. See [Input forms](sub-agents.md#input-forms) for the other forms that Talon accepts |
 
 Built-in sub-agents shipped in this repo:
 

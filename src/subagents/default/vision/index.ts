@@ -55,6 +55,7 @@ import type {
   SubAgentServices,
 } from '../../subagent-types.js';
 import { SubAgentError } from '../../../core/errors/index.js';
+import { VISION_INPUT_FORMAT } from '../../vision-input-format.js';
 import type { ImageAccess, ImageInspectionBytes } from '../../../images/image-types.js';
 import type { FindingTokenUsage } from '../../../images/finding-types.js';
 import type { FindingRecord } from '../../../core/database/repositories/finding-repository.js';
@@ -173,19 +174,28 @@ function validateInspectionInput(
 ): Result<ValidatedInspection, SubAgentError> {
   const question = typeof input.question === 'string' ? input.question.trim() : '';
   if (question === '') {
-    return err(new SubAgentError('Inspection requires a nonempty question.'));
+    return err(
+      new SubAgentError(
+        `Inspection requires a nonempty question. Expected: ${VISION_INPUT_FORMAT}`,
+      ),
+    );
   }
 
   if (!Array.isArray(input.imageIds)) {
     return err(
       new SubAgentError(
-        'Inspection requires imageIds: an array of current-thread Image IDs (not paths or URLs).',
+        'Inspection requires imageIds: an array of current-thread Image IDs (not paths or URLs). ' +
+          `Expected: ${VISION_INPUT_FORMAT}`,
       ),
     );
   }
   const rawIds: readonly unknown[] = input.imageIds;
   if (rawIds.length === 0) {
-    return err(new SubAgentError('Inspection requires at least one Image ID.'));
+    return err(
+      new SubAgentError(
+        `Inspection requires at least one Image ID. Expected: ${VISION_INPUT_FORMAT}`,
+      ),
+    );
   }
   if (rawIds.length > maxPerInspection) {
     return err(

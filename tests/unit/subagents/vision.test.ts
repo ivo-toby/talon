@@ -722,6 +722,22 @@ describe('vision input validation', () => {
     expect(findings.entries).toHaveLength(0);
   });
 
+  it.each<{ name: string; input: SubAgentInput }>([
+    { name: 'empty input', input: {} },
+    { name: 'missing imageIds', input: { question: 'What is here?' } },
+    { name: 'empty imageIds', input: { question: 'What is here?', imageIds: [] } },
+  ])('names the expected call format for $name', async ({ input }) => {
+    const context = makeContext({
+      services: makeServices({ images: new FakeImageAccess(), findings: makeFindingLedger() }),
+    });
+
+    const result = await visionRun(context, input);
+
+    expect(result._unsafeUnwrapErr().message).toContain(
+      '{ name: "vision", input: { imageIds: [...], question: "..." } }',
+    );
+  });
+
   it('enforces the wired maxPerInspection from the validated images config', async () => {
     const images = new FakeImageAccess();
     for (const id of ['img-1', 'img-2', 'img-3']) images.addAvailable(id, jpegBytes(id));

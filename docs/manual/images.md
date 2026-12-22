@@ -168,6 +168,10 @@ multimodal request:
 }
 ```
 
+Put `question` and `imageIds` inside `input`. Some models do not follow this
+format, so Talon also accepts [two other forms](sub-agents.md#input-forms). If
+the question or the Image IDs are missing, the error shows the expected format.
+
 A successful Inspection returns and **saves** a Finding: `{ findingId, imageIds,
 answer, extractedText, uncertainty, model, usage }`. Findings are canonical rows
 in SQLite, survive failed runs, context rotation, and file expiry, and are

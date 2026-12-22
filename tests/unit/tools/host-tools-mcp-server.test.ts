@@ -197,3 +197,24 @@ describe('persona delegation tool definitions', () => {
     expect(findTool('persona_send').description).toContain('persona_task_cancel');
   });
 });
+
+describe('subagent_invoke tool definition', () => {
+  const tool = findTool('subagent_invoke');
+
+  it('shows where the vision fields go, with an example that matches the schema', () => {
+    const { input } = tool.inputSchema.properties;
+
+    expect(input.type).toBe('object');
+    expect(tool.description).toContain('"input"');
+    const example = /\{ ?"name".*\}/.exec(input.description)?.[0];
+    expect(JSON.parse(example ?? 'null')).toEqual({
+      name: 'vision',
+      input: { imageIds: ['img-0001'], question: expect.any(String) },
+    });
+  });
+
+  it('keeps the accepted top-level fields unchanged', () => {
+    expect(Object.keys(tool.inputSchema.properties).sort()).toEqual(['input', 'name', 'scope']);
+    expect(tool.inputSchema.required).toEqual(['name']);
+  });
+});
