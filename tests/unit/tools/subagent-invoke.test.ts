@@ -276,3 +276,178 @@ describe('SubAgentInvokeHandler', () => {
     expect(result.error).toContain('Loaded persona not found');
   });
 });
+
+describe('SubAgentInvokeHandler input normalization', () => {
+  const QUESTION = 'What does the secret sign say?';
+  const visionInput = { imageIds: ['img-0001'], question: QUESTION };
+  const context = { runId: 'r1', threadId: 't1', personaId: 'p1' };
+
+  function setup() {
+    const execute = vi.fn().mockResolvedValue(ok({ summary: 'Done' }));
+    const logger = makeLogger();
+    const resolvedCapabilities = { allow: ['subagent.invoke'], requireApproval: [] };
+    const handler = new SubAgentInvokeHandler({
+      runner: { execute } as any,
+      personaLoader: {
+        getByName: vi
+          .fn()
+          .mockReturnValue(ok({ config: { subagents: ['vision'] }, resolvedCapabilities })),
+      } as any,
+      personaRepository: { findById: vi.fn().mockReturnValue(ok({ name: 'bot' })) } as any,
+      logger,
+    });
+    // Tool arguments are model-authored, so tests pass shapes the type forbids.
+    const invoke = (args: Record<string, unknown>) => handler.execute(args as any, context);
+    return { execute, logger, invoke, resolvedCapabilities };
+  }
+
+  it.each([
+    {
+      name: 'object input, unchanged',
+      args: { input: visionInput },
+      expected: visionInput,
+      log: { inputShape: 'object', normalized: false },
+    },
+    {
+      name: 'JSON string input',
+      args: { input: JSON.stringify(visionInput) },
+      expected: visionInput,
+      log: { inputShape: 'string', normalized: true },
+    },
+    {
+      name: 'top-level fields without input',
+      args: { ...visionInput },
+      expected: visionInput,
+      log: { inputShape: 'toplevel', normalized: true },
+    },
+    {
+      name: 'top-level fields next to an empty object',
+      args: { input: {}, ...visionInput },
+      expected: visionInput,
+      log: { inputShape: 'toplevel', normalized: true },
+    },
+    {
+      name: 'top-level fields next to a null input',
+      args: { input: null, ...visionInput },
+      expected: visionInput,
+      log: { inputShape: 'toplevel', normalized: true },
+    },
+    {
+      name: 'top-level fields next to a blank string',
+      args: { input: ' ', ...visionInput },
+      expected: visionInput,
+      log: { inputShape: 'toplevel', normalized: true },
+    },
+    {
+      name: 'top-level fields next to an empty JSON object string',
+      args: { input: '{}', ...visionInput },
+      expected: visionInput,
+      log: { inputShape: 'toplevel', normalized: true },
+    },
+    {
+      name: 'no input at all',
+      args: {},
+      expected: {},
+      log: { inputShape: 'empty', normalized: false },
+    },
+  ])('forwards and logs $name', async ({ args, expected, log }) => {
+    const { execute, logger, invoke } = setup();
+
+    const result = await invoke({ name: 'vision', ...args });
+
+    expect(result.status).toBe('success');
+    expect(execute.mock.calls[0][1]).toEqual(expected);
+    expect(logger.info).toHaveBeenCalledWith(
+      { runId: 'r1', threadId: 't1', subagent: 'vision', ...log },
+      expect.any(String),
+    );
+    const logged = JSON.stringify(logger.info.mock.calls);
+    expect(logged).not.toContain(QUESTION);
+    expect(logged).not.toContain('img-0001');
+  });
+
+  it('takes only question and imageIds from the top level', async () => {
+    const { execute, invoke } = setup();
+
+    await invoke({ name: 'vision', ...visionInput, scope: 'thread', path: '/etc/passwd', runId: 'x' });
+
+    expect(execute.mock.calls[0][1]).toEqual(visionInput);
+    expect(execute.mock.calls[0][2].runId).toBe('r1');
+  });
+
+  it('never merges top-level fields into a nonempty input', async () => {
+    const { execute, invoke } = setup();
+
+    await invoke({ name: 'vision', input: { imageIds: ['img-0002'] }, ...visionInput });
+
+    expect(execute.mock.calls[0][1]).toEqual({ imageIds: ['img-0002'] });
+  });
+
+  it.each([
+    { name: 'unparseable string', input: `{"question": "${QUESTION}"`, inputShape: 'string' },
+    { name: 'JSON string holding an array', input: '["img-0001"]', inputShape: 'string' },
+    { name: 'JSON string holding a scalar', input: '42', inputShape: 'string' },
+    { name: 'array', input: ['img-0001'], inputShape: 'invalid' },
+  ])('rejects $name with the expected format', async ({ input, inputShape }) => {
+    const { execute, logger, invoke } = setup();
+
+    const result = await invoke({ name: 'vision', input });
+
+    expect(result.status).toBe('error');
+    expect(result.error).toContain('input must be a JSON object');
+    expect(result.error).toContain(
+      '{ name: "vision", input: { imageIds: [...], question: "..." } }',
+    );
+    expect(result.error).not.toContain(QUESTION);
+    expect(execute).not.toHaveBeenCalled();
+    expect(logger.warn).toHaveBeenCalledWith(
+      { runId: 'r1', threadId: 't1', subagent: 'vision', inputShape, normalized: false },
+      expect.any(String),
+    );
+    expect(JSON.stringify(logger.warn.mock.calls)).not.toContain(QUESTION);
+  });
+
+  it('keeps the vision format out of errors for other sub-agents', async () => {
+    const { invoke } = setup();
+
+    const result = await invoke({ name: 'memory-groomer', input: 'not json' });
+
+    expect(result.error).toContain('input must be a JSON object');
+    expect(result.error).not.toContain('vision');
+  });
+
+  it('does not log a name that is not assigned to the persona', async () => {
+    const { logger, invoke } = setup();
+
+    await invoke({ name: QUESTION, input: {} });
+
+    expect(logger.info).toHaveBeenCalledWith(
+      expect.objectContaining({ subagent: 'unassigned' }),
+      expect.any(String),
+    );
+    expect(JSON.stringify(logger.info.mock.calls)).not.toContain(QUESTION);
+  });
+
+  it('passes assignment and capabilities on unchanged for normalized input', async () => {
+    const { execute, invoke, resolvedCapabilities } = setup();
+
+    await invoke({ name: 'vision', ...visionInput });
+
+    expect(execute.mock.calls[0][2]).toEqual({
+      ...context,
+      personaSubagents: ['vision'],
+      personaCapabilities: resolvedCapabilities,
+      traceparent: undefined,
+      voiceObservation: undefined,
+    });
+  });
+
+  it('still refuses an unavailable scope for normalized input', async () => {
+    const { execute, invoke } = setup();
+
+    const result = await invoke({ name: 'vision', ...visionInput, scope: 'bogus' });
+
+    expect(result.status).toBe('error');
+    expect(execute).not.toHaveBeenCalled();
+  });
+});

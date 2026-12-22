@@ -818,17 +818,19 @@ const TOOLS = [
   },
   {
     name: 'subagent_invoke',
-    description: 'Delegate a task to a specialized sub-agent that runs a cheap, fast model',
+    description:
+      'Delegate a task to a specialized sub-agent that runs a cheap, fast model. Put every task field inside "input", not next to "name". The vision sub-agent needs input.question and input.imageIds.',
     inputSchema: {
       type: 'object' as const,
       properties: {
         name: {
           type: 'string' as const,
-          description: 'Sub-agent name (e.g. "memory-groomer", "file-searcher")',
+          description: 'Sub-agent name (e.g. "vision", "memory-groomer", "file-searcher")',
         },
         input: {
           type: 'object' as const,
-          description: 'Task-specific input for the sub-agent',
+          description:
+            'Task-specific input for the sub-agent, as a JSON object (not a string). For vision: imageIds (array of Image IDs from this thread) and question (one nonempty question). Example call: {"name":"vision","input":{"imageIds":["img-0001"],"question":"What does the sign say?"}}',
         },
         scope: {
           type: 'string' as const,

@@ -268,6 +268,7 @@ describe('Rolling context window integration', () => {
     const context = assembler.assemble('nonexistent-thread', 10);
     expect(context).toEqual({
       text: '',
+      parts: [],
       summaryFound: false,
       recentMessageCount: 0,
       charCount: 0,
