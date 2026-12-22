@@ -132,11 +132,14 @@ selected_metric / contextWindowTokens >= thresholdRatio
 ## Prompt layout and prefix caches
 
 Servers that cache by prefix (llama.cpp) only resume from a checkpoint at the
-start of a user message. For `openai-compatible` with `splitHistoryMessages: true`
-Talon therefore sends the live
-prompt, with `options.splitHistoryMessages: true` (default `false`), as separate user messages, most stable first: Observation Log (with the
-preamble), Recent Messages, image projection, then the new user message. Runs
-without history (scheduled runs, A2A) send one user message. With the option off (the default) the same text goes out as one user message and only the system message is made stable. Templates that need strict user/assistant alternation (Gemma, older Mistral) fail with it on. With the option off (the default) the same text goes out as one user message; only the system message is made stable. Templates that need strict user/assistant alternation (Gemma, older Mistral) fail with it on.
+start of a user message. For `openai-compatible` with
+`options.splitHistoryMessages: true` (default `false`), Talon therefore sends the
+live prompt as separate user messages, most stable first: Observation Log (with
+the preamble), Recent Messages, image projection, then the new user message. Runs
+without history (scheduled runs, A2A) send one user message. With the option off,
+the same text goes out as one user message and only the system message is made
+stable. Templates that need strict user/assistant alternation (Gemma, older
+Mistral) fail with the option on.
 
 The system message is identical for every request of a persona, scheduled runs
 and other threads included. Two things that vary per thread moved out of it, into
