@@ -60,3 +60,6 @@ chat-ui-*.png
 # Starter bundle — synced skill dirs are regenerated from .agents/skills/ via
 # scripts/sync-starter-skills.sh. INCLUDED.txt stays tracked.
 starter/.claude/skills/*/
+
+docs/reviews/*
+tinysdd-profiles/*
