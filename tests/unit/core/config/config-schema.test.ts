@@ -874,6 +874,17 @@ describe('SpritesConfigSchema', () => {
 // ---------------------------------------------------------------------------
 
 describe('ProviderConfigSchema', () => {
+  it('accepts a boolean options.splitHistoryMessages and rejects other types', () => {
+    const parse = (value: unknown) =>
+      ProviderConfigSchema.safeParse({
+        command: 'node',
+        options: { splitHistoryMessages: value },
+      });
+    expect(parse(true).success).toBe(true);
+    expect(parse(false).success).toBe(true);
+    expect(parse('yes').success).toBe(false);
+  });
+
   it('parses provider defaults', () => {
     const result = ProviderConfigSchema.safeParse({ command: 'claude' });
     expect(result.success).toBe(true);

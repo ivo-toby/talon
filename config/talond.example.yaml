@@ -275,6 +275,15 @@ agentRunner:
         # commandTimeoutSeconds: default timeout of the native execute_command
         # tool (default 30, 1..86400). Agents may still pass `timeout` per call.
         commandTimeoutSeconds: 30
+        # splitHistoryMessages (default false): send the replayed history as
+        # separate user messages (Observation Log, Recent Messages, new message)
+        # so a prefix-caching server (llama.cpp) resumes at the first changed
+        # one. WARNING: chat templates that need strict user/assistant
+        # alternation (Gemma, older Mistral) reject consecutive user messages
+        # and fail the run; leave it off for those. The system message is
+        # identical for every thread either way (channel context and the
+        # workspace directory go to the end of the last user message).
+        # splitHistoryMessages: true
         # Per-MCP-server caps and timeouts live in skills/<skill>/mcp/<server>.json
         # (see docs/manual/skills-and-mcp.md, "Per-server MCP request timeout and tool-output cap");
         # they are not daemon-level settings. An explicit per-server value

@@ -96,6 +96,114 @@ describe('OpenAiCompatibleProvider', () => {
     expect(provider.name).toBe('ollama-mac');
   });
 
+  it('sends promptParts instead of prompt, and prompt when there are no parts', () => {
+    const provider = new OpenAiCompatibleProvider({
+      enabled: true,
+      command: 'node',
+      contextWindowTokens: 8_000,
+      options: { defaultModel: 'qwen', baseUrl: 'http://127.0.0.1:8080/v1' },
+    });
+    const base = {
+      prompt: 'one\n\ntwo',
+      systemPrompt: 's',
+      mcpServers: {},
+      cwd: '/tmp',
+      timeoutMs: 10_000,
+      model: 'qwen',
+    };
+    const payloadOf = (extra: Record<string, unknown>) =>
+      JSON.parse(
+        provider.prepareBackgroundInvocation({ ...base, ...extra })._unsafeUnwrap().stdin,
+      ) as Record<string, unknown>;
+
+    const split = payloadOf({ promptParts: ['one', 'two'] });
+    expect(split.promptParts).toEqual(['one', 'two']);
+    expect(split).not.toHaveProperty('prompt');
+
+    const singlePart = payloadOf({ promptParts: ['only'] });
+    expect(singlePart.promptParts).toEqual(['only']);
+    expect(singlePart).not.toHaveProperty('prompt');
+
+    expect(split).not.toHaveProperty('splitHistoryMessages');
+
+    const plain = payloadOf({});
+    expect(plain.prompt).toBe('one\n\ntwo');
+    expect(plain).not.toHaveProperty('promptParts');
+  });
+
+  it('forwards splitHistoryMessages only when the option is true', () => {
+    const payloadFor = (option: unknown) => {
+      const provider = new OpenAiCompatibleProvider({
+        enabled: true,
+        command: 'node',
+        contextWindowTokens: 8_000,
+        options: {
+          defaultModel: 'qwen',
+          baseUrl: 'http://127.0.0.1:8080/v1',
+          ...(option === undefined ? {} : { splitHistoryMessages: option }),
+        },
+      });
+      return JSON.parse(
+        provider
+          .prepareBackgroundInvocation({
+            prompt: 'x',
+            promptParts: ['a', 'b'],
+            systemPrompt: 's',
+            mcpServers: {},
+            cwd: '/tmp',
+            timeoutMs: 10_000,
+            model: 'qwen',
+          })
+          ._unsafeUnwrap().stdin,
+      ) as Record<string, unknown>;
+    };
+    expect(payloadFor(true).splitHistoryMessages).toBe(true);
+    expect(payloadFor(false)).not.toHaveProperty('splitHistoryMessages');
+    expect(payloadFor(undefined)).not.toHaveProperty('splitHistoryMessages');
+  });
+
+  it('passes promptParts and splitHistoryMessages to the wrapper on the foreground run path', async () => {
+    let stdin = '';
+    vi.mocked(mockedSpawn).mockImplementation((() => {
+      const child = makeFakeChild({
+        stdoutLines: [
+          JSON.stringify({ type: 'result', output: 'ok', usage: { inputTokens: 1, outputTokens: 1 } }),
+        ],
+      });
+      child.stdin.on('data', (chunk: Buffer) => {
+        stdin += chunk.toString();
+      });
+      return child;
+    }) as unknown as typeof mockedSpawn);
+    const provider = new OpenAiCompatibleProvider({
+      enabled: true,
+      command: 'node',
+      contextWindowTokens: 8_000,
+      options: {
+        defaultModel: 'qwen',
+        baseUrl: 'http://127.0.0.1:8080/v1',
+        splitHistoryMessages: true,
+      },
+    });
+    for await (const _event of provider.createExecutionStrategy().run({
+      threadId: 'thread-test',
+      prompt: 'joined',
+      promptParts: ['one', 'two'],
+      systemPrompt: 'system',
+      mcpServers: {},
+      cwd: '/tmp',
+      model: 'qwen',
+      maxTurns: 5,
+      timeoutMs: 10_000,
+    })) {
+      // drain
+    }
+    const payload = JSON.parse(stdin.split('\n')[0]!) as Record<string, unknown>;
+    expect(payload.promptParts).toEqual(['one', 'two']);
+    expect(payload.splitHistoryMessages).toBe(true);
+    expect(payload).not.toHaveProperty('prompt');
+  });
+
   it('forwards options.toolOutputCap to the wrapper payload when configured', () => {
     const provider = new OpenAiCompatibleProvider({
       enabled: true,

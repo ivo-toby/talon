@@ -38,7 +38,12 @@ type OpenAiCompatibleApiMode = 'chat-completions' | 'responses';
 type OpenAiCompatibleSessionMode = 'none' | 'previous_response_id';
 
 interface WrapperPayload {
-  prompt: string;
+  /** Sent only when there are no `promptParts`; the wrapper joins the parts itself. */
+  prompt?: string;
+  /** Ordered sections of the prompt (see AgentRunInput.promptParts). */
+  promptParts?: readonly string[];
+  /** Send the parts as separate user messages (chat-completions); otherwise one joined message. */
+  splitHistoryMessages?: boolean;
   systemPrompt: string;
   threadId?: string;
   cwd: string;
@@ -299,6 +304,7 @@ export class OpenAiCompatibleProvider implements AgentProvider {
     const invocationResult = this.prepareInvocation(
       {
         prompt: input.prompt,
+        ...(input.promptParts !== undefined ? { promptParts: input.promptParts } : {}),
         systemPrompt: input.systemPrompt,
         threadId: input.threadId,
         mcpServers: input.mcpServers,
@@ -573,7 +579,14 @@ export class OpenAiCompatibleProvider implements AgentProvider {
       apiMode === 'responses' && sessionMode === 'previous_response_id';
     const sessionInput = input as ProviderSpawnInput & { sessionId?: string };
     const payload: WrapperPayload = {
-      prompt: input.prompt,
+      ...(input.promptParts !== undefined && input.promptParts.length > 0
+        ? {
+            promptParts: input.promptParts,
+            ...(this.readBooleanOption('splitHistoryMessages') === true
+              ? { splitHistoryMessages: true }
+              : {}),
+          }
+        : { prompt: input.prompt }),
       systemPrompt: input.systemPrompt,
       ...(input.threadId ? { threadId: input.threadId } : {}),
       cwd: input.cwd,

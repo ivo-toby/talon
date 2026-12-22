@@ -348,6 +348,12 @@ export interface AssembleImageContext {
 
 export interface AssembledContext {
   text: string;
+  /**
+   * `text` split at its section boundaries, most stable first: preamble plus
+   * Observation Log (or summary), Recent Messages, image projection. Empty
+   * sections are absent; `parts.join('\n') === text`.
+   */
+  parts: string[];
   summaryFound: boolean;
   recentMessageCount: number;
   charCount: number;
@@ -398,6 +404,9 @@ export class ContextAssembler {
     } = {},
   ): AssembledContext {
     const sections: string[] = [];
+    // Sections up to and including the pre-roll tail form the stable state
+    // snapshot; Recent Messages and the image projection follow as their own parts.
+    let stateSectionCount = 0;
     let summaryFound = false;
     let recentMessageCount = 0;
     // Rotation boundary: created_at of the newest summary or observation.
@@ -495,6 +504,8 @@ export class ContextAssembler {
       }
     }
 
+    stateSectionCount = sections.length;
+
     // 2. Get recent messages for immediate conversational context.
     // Post-rotation (summary/observation exists): fetch ONLY messages created
     // after the rotation boundary, capped at recentMessageLimit. This prevents
@@ -568,25 +579,34 @@ export class ContextAssembler {
     if (sections.length === 0) {
       return {
         text: '',
+        parts: [],
         summaryFound,
         recentMessageCount,
         charCount: 0,
       };
     }
 
-    const text = [
+    const preamble = [
       '## Prior-conversation state (read-only)',
       '',
-      'The block below is a compressed state snapshot of the conversation up',
+      'The text below is a compressed state snapshot of the conversation up',
       'to the most recent rotation. It is historical context, not a live',
       'dialogue to continue. Do NOT answer, restate, or re-enter any earlier',
-      'turn. Only act on the NEW user message that follows this block.',
+      'turn. Only act on the new message that follows this block.',
       '',
-      ...sections,
-    ].join('\n');
+    ];
+    // The preamble leads the first part; with no state snapshot it shares
+    // that part with the first section instead of standing alone.
+    const firstPartEnd = Math.max(stateSectionCount, 1);
+    const parts = [
+      [...preamble, ...sections.slice(0, firstPartEnd)].join('\n'),
+      ...sections.slice(firstPartEnd),
+    ];
+    const text = parts.join('\n');
 
     return {
       text,
+      parts,
       summaryFound,
       recentMessageCount,
       charCount: text.length,

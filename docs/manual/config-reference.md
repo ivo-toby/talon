@@ -428,7 +428,7 @@ providers:
 | `type` | non-empty string | provider name | Implementation to use (`claude-code`, `codex-cli`, `gemini-cli`, `openai-compatible`); lets one implementation run under another name, e.g. `ollama-mac` |
 | `command` | string | required | CLI command |
 | `contextWindowTokens` | integer ≥ 1000 | `200000` | Context window size |
-| `options` | object | — | Provider-specific options |
+| `options` | object | — | Provider-specific options. `openai-compatible` also reads `splitHistoryMessages` (boolean, default `false`): send the replayed history as separate user messages for prefix-caching servers such as llama.cpp. Chat templates that need strict user/assistant alternation (Gemma, older Mistral) fail with it on. See [providers](providers.md) |
 | `contextManagement.enabled` | boolean | `false` | Enable rotation |
 | `contextManagement.triggerMetric` | `input_tokens \| cache_read_input_tokens \| cache_creation_input_tokens \| cache_total_input_tokens` | — | Required when enabled |
 | `contextManagement.thresholdRatio` | number `0..1` | — | Required when enabled |

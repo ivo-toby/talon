@@ -20,10 +20,34 @@ describe('ContextAssembler', () => {
     const result = assembler.assemble('thread-1', 10);
     expect(result).toEqual({
       text: '',
+      parts: [],
       summaryFound: false,
       recentMessageCount: 0,
       charCount: 0,
     });
+  });
+
+  it('splits the text into Observation Log, Recent Messages and image parts at section boundaries', () => {
+    const deps = makeDeps({
+      memoryRepo: {
+        findByThread: vi.fn().mockImplementation((_thread: string, type: string) =>
+          ok(type === 'observation'
+            ? [{ id: 'o1', thread_id: 'thread-1', type, content: 'obs one', metadata: '{}', created_at: 1000 }]
+            : []),
+        ),
+      } as any,
+      messageRepo: {
+        findLatestByThread: vi.fn().mockReturnValue(ok([])),
+        findLatestByThreadSince: vi.fn().mockReturnValue(
+          ok([{ id: 'm1', direction: 'inbound', content: JSON.stringify({ body: 'hi' }), created_at: 2000 }]),
+        ),
+      } as any,
+    });
+    const result = new ContextAssembler(deps).assemble('thread-1', 10);
+    expect(result.parts).toHaveLength(2);
+    expect(result.parts[0]).toMatch(/^## Prior-conversation state[\s\S]*### Observation Log\n\nobs one$/);
+    expect(result.parts[1]).toBe('### Recent Messages\n\n[previous turn, user]: hi');
+    expect(result.parts.join('\n')).toBe(result.text);
   });
 
   it('includes session summary when available', () => {
@@ -948,5 +972,59 @@ describe('ContextAssembler image-aware assembly', () => {
 
     expect(result.text).toContain('img img-earlier ');
     expect(result.text).not.toContain('img img-current ');
+  });
+
+  describe('parts', () => {
+    const memoryByType = (rows: Record<string, unknown[]>) =>
+      ({
+        findByThread: vi.fn().mockImplementation((_thread: string, type: string) => ok(rows[type] ?? [])),
+      }) as any;
+    const recentRows = [
+      { id: 'm1', direction: 'inbound', content: JSON.stringify({ body: 'hi' }), created_at: 2000 },
+    ];
+    const messageRepo = {
+      findLatestByThread: vi.fn().mockReturnValue(ok(recentRows)),
+      findLatestByThreadSince: vi.fn().mockReturnValue(ok(recentRows)),
+    } as any;
+    const PREAMBLE_END = 'Only act on the new message that follows this block.';
+
+    it('puts the pre-roll tail into the state part and the images into their own last part', () => {
+      const deps = makeDeps({
+        memoryRepo: memoryByType({
+          observation: [{ id: 'o1', type: 'observation', content: 'obs one', metadata: '{}', created_at: 1000 }],
+          'pre-roll-tail': [{ id: 't1', type: 'pre-roll-tail', content: 'TAIL', metadata: '{}', created_at: 1500 }],
+        }),
+        messageRepo,
+      });
+      const result = new ContextAssembler(deps).assemble('thread-1', 10, {
+        images: imageContext({ inventoryDescriptors: [makeImage({ imageId: 'img-a' })] }),
+      });
+      expect(result.parts).toHaveLength(3);
+      expect(result.parts[0]).toContain(PREAMBLE_END);
+      expect(result.parts[0]).toMatch(/### Observation Log\n\nobs one\nTAIL$/);
+      expect(result.parts[1]).toMatch(/^### Recent Messages/);
+      expect(result.parts[2]).toContain('img img-a ');
+      expect(result.parts.join('\n')).toBe(result.text);
+    });
+
+    it('shares the first part between preamble and Recent Messages when there is no state snapshot', () => {
+      const result = new ContextAssembler(makeDeps({ messageRepo })).assemble('thread-1', 10);
+      expect(result.parts).toHaveLength(1);
+      expect(result.parts[0]).toContain(PREAMBLE_END);
+      expect(result.parts[0]).toContain('### Recent Messages');
+      expect(result.parts.join('\n')).toBe(result.text);
+    });
+
+    it('keeps the legacy summary in the state part', () => {
+      const deps = makeDeps({
+        memoryRepo: memoryByType({
+          summary: [{ id: 's1', type: 'summary', content: 'SUMMARY', metadata: '{}', created_at: 1000 }],
+        }),
+        messageRepo,
+      });
+      const result = new ContextAssembler(deps).assemble('thread-1', 10);
+      expect(result.parts).toHaveLength(2);
+      expect(result.parts[0]).toMatch(/\nSUMMARY$/);
+    });
   });
 });

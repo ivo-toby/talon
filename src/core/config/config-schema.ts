@@ -317,6 +317,13 @@ function validateRuntimeLimitOptions(options: Record<string, unknown>, ctx: z.Re
   };
   check('requestIdleTimeoutSeconds', 0, ' (0 = no limit)');
   check('commandTimeoutSeconds', 1, '');
+  if (options.splitHistoryMessages !== undefined && typeof options.splitHistoryMessages !== 'boolean') {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['splitHistoryMessages'],
+      message: 'options.splitHistoryMessages must be a boolean',
+    });
+  }
 }
 
 export const ProviderConfigSchema = z.object({
