@@ -14,6 +14,7 @@ import {
   type WorkspaceToolsConfig,
 } from '@mastra/core/workspace';
 import { MCPClient } from '@mastra/mcp';
+import { reopenFreeformObjects } from './freeform-schema.js';
 import {
   chooseUsage,
   extractCumulativeUsage,
@@ -87,7 +88,7 @@ function emit(event: WrapperEvent): void {
 }
 
 // ---------------------------------------------------------------------------
-// Fetch-level stream_options injection
+// Fetch-level chat request fixes: stream_options and free-form tool schemas
 // ---------------------------------------------------------------------------
 // Mastra's OpenAICompatibleConfig model path does NOT send
 // `stream_options: { include_usage: true }` in the request body (unlike the
@@ -98,11 +99,13 @@ function emit(event: WrapperEvent): void {
 // pipeline correctly propagates the values onto finish/step-finish chunks
 // and stream.usage.
 //
+// Mastra also closes free-form object parameters; see freeform-schema.ts.
+//
 // This patch is safe because the wrapper runs as a short-lived child
 // process — it does not affect the daemon's fetch.
 // ---------------------------------------------------------------------------
 
-function installStreamOptionsInterceptor(baseUrl: string): void {
+function installChatRequestInterceptor(baseUrl: string): void {
   const originalFetch = globalThis.fetch;
 
   globalThis.fetch = async function interceptedFetch(
@@ -113,21 +116,25 @@ function installStreamOptionsInterceptor(baseUrl: string): void {
       typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
 
     if (url.startsWith(baseUrl) && url.includes('/chat/completions')) {
-      return originalFetch(input, injectStreamOptions(init));
+      return originalFetch(input, rewriteChatRequest(init));
     }
 
     return originalFetch(input, init);
   };
 }
 
-function injectStreamOptions(init?: RequestInit): RequestInit | undefined {
+function rewriteChatRequest(init?: RequestInit): RequestInit | undefined {
   if (!init?.body || typeof init.body !== 'string') return init;
   try {
     const body = JSON.parse(init.body) as Record<string, unknown>;
-    if (body.stream !== true) return init;
-    if (body.stream_options) return init;
-    body.stream_options = { include_usage: true };
-    return { ...init, body: JSON.stringify(body) };
+    const rewritten = {
+      ...body,
+      ...(Array.isArray(body.tools) ? { tools: reopenFreeformObjects(body.tools) } : {}),
+      ...(body.stream === true && !body.stream_options
+        ? { stream_options: { include_usage: true } }
+        : {}),
+    };
+    return { ...init, body: JSON.stringify(rewritten) };
   } catch {
     return init;
   }
@@ -144,7 +151,7 @@ async function main(): Promise<void> {
 
   try {
     const input = parseInput(await readInputLine());
-    installStreamOptionsInterceptor(input.baseUrl);
+    installChatRequestInterceptor(input.baseUrl);
     installIdleTimeoutDispatcher(resolveRequestIdleTimeoutMs(input.requestIdleTimeoutSeconds));
 
     // These tools run with host authority (uncontained filesystem, local shell).
