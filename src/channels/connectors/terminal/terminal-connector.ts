@@ -18,7 +18,12 @@ import type {
   TerminalConfig,
   ClientMessage,
   ServerMessage,
+  TerminalPersonaResolver,
 } from './terminal-types.js';
+
+export interface TerminalConnectorOptions {
+  readonly resolvePersona?: TerminalPersonaResolver;
+}
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -61,6 +66,7 @@ export class TerminalConnector implements ChannelConnector {
     private readonly config: TerminalConfig,
     private readonly channelName: string,
     private readonly logger: pino.Logger,
+    private readonly options: TerminalConnectorOptions = {},
   ) {
     if (!config.token) {
       throw new Error('TerminalConnector: config.token is required');
@@ -203,6 +209,13 @@ export class TerminalConnector implements ChannelConnector {
     }, AUTH_TIMEOUT_MS);
 
     ws.once('message', (data: Buffer) => {
+      void this.onAuthMessage(ws, data, authTimeout);
+    });
+
+    ws.on('close', () => clearTimeout(authTimeout));
+  }
+
+  private async onAuthMessage(ws: WebSocket, data: Buffer, authTimeout: NodeJS.Timeout): Promise<void> {
       let msg: ClientMessage;
       try {
         msg = JSON.parse(String(data)) as ClientMessage;
@@ -225,6 +238,27 @@ export class TerminalConnector implements ChannelConnector {
         return;
       }
 
+      // Resolve a requested persona before auth_ok, so the first message
+      // cannot route to the wrong persona. No silent fallback to default.
+      let confirmedPersona: string | undefined;
+      if (msg.persona) {
+        if (!this.options.resolvePersona) {
+          ws.send(JSON.stringify({
+            type: 'auth_error',
+            reason: `persona "${msg.persona}" cannot be selected: persona selection is not available on this server`,
+          } satisfies ServerMessage));
+          ws.close();
+          return;
+        }
+        const resolved = await this.options.resolvePersona(msg.clientId, msg.persona);
+        if (resolved.isErr()) {
+          ws.send(JSON.stringify({ type: 'auth_error', reason: resolved.error } satisfies ServerMessage));
+          ws.close();
+          return;
+        }
+        confirmedPersona = resolved.value;
+      }
+
       // Auth succeeded — clear timeout and register the client.
       clearTimeout(authTimeout);
       const clientId = msg.clientId;
@@ -239,7 +273,9 @@ export class TerminalConnector implements ChannelConnector {
       this.authenticated.set(ws, clientId);
       this.clients.set(clientId, ws);
 
-      const authOk: ServerMessage = { type: 'auth_ok' };
+      const authOk: ServerMessage = confirmedPersona
+        ? { type: 'auth_ok', persona: confirmedPersona }
+        : { type: 'auth_ok' };
       ws.send(JSON.stringify(authOk));
 
       this.logger.info(
@@ -260,9 +296,6 @@ export class TerminalConnector implements ChannelConnector {
         }
         this.logger.debug({ channelName: this.name, clientId }, 'terminal: client disconnected');
       });
-    });
-
-    ws.on('close', () => clearTimeout(authTimeout));
   }
 
   private handleMessage(_ws: WebSocket, clientId: string, raw: string): void {

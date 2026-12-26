@@ -154,6 +154,14 @@ export class AuditLogger {
     this.write('run.cancel', entry);
   }
 
+  /**
+   * Record a terminal client selecting a persona with `--persona`.
+   * Include channel, client and persona in `entry.details`; never the token.
+   */
+  logTerminalPersonaSelection(entry: AuditEntry): void {
+    this.write('terminal.persona', entry);
+  }
+
   // ---------------------------------------------------------------------------
   // Private helpers
   // ---------------------------------------------------------------------------

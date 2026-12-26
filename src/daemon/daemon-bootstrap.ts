@@ -1345,6 +1345,7 @@ export async function bootstrap(
     messagePipeline,
     logger,
     threadRepo: repos.thread,
+    auditLogger,
   });
   if (voiceSessionService && voiceChannelId) {
     const voiceConnector = registerVoiceConnector({

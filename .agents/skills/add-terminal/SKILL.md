@@ -78,6 +78,8 @@ Tell the user:
 
 > 1. Make sure talond is running (or restart it)
 > 2. Run: `npx talonctl chat --port 8089 --token <your-token>`
+
+`--persona <name>` binds that `--client-id` to the persona before the first message (runtime thread binding). Unknown personas, a client-id already bound to another persona, and config bindings for another persona are refused at connect. The binding persists across reconnects, even without `--persona`. Anyone with the terminal token can select any persona, including `nativeTools: true` personas.
 > 3. Type a message and press Enter — you should get a response
 
 For TLS connections (if running behind a reverse proxy):

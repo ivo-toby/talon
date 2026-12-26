@@ -19,6 +19,8 @@ import type { ChannelRegistry } from './channel-registry.js';
 import type { ChannelConnector, InboundEvent } from './channel-types.js';
 import type { MessagePipeline } from '../pipeline/message-pipeline.js';
 import { createConnector } from '../daemon/channel-factory.js';
+import { createTerminalPersonaResolver } from './connectors/terminal/persona-selection.js';
+import type { AuditLogger } from '../core/logging/audit-logger.js';
 import { BrowserVoiceConnector } from './connectors/browser-voice.js';
 import type { VoiceSessionService } from '../voice/voice-types.js';
 
@@ -34,6 +36,7 @@ export interface ChannelSetupDeps {
    * absent those entries are skipped with a warning.
    */
   readonly threadRepo?: Pick<ThreadRepository, 'findByExternalId' | 'insert'>;
+  readonly auditLogger?: Pick<AuditLogger, 'logTerminalPersonaSelection'>;
 }
 
 /** Durable logical channel identity used by browservoice threads. */
@@ -198,22 +201,8 @@ export function registerChannels(
   };
 
   for (const channelConfig of config.channels.filter((channel) => channel.enabled)) {
-    const connector = createConnector(
-      channelConfig.type,
-      channelConfig.name,
-      channelConfig.config,
-      logger,
-      imageSettings,
-    );
-    if (connector === null) {
-      logger.warn(
-        { channelName: channelConfig.name, channelType: channelConfig.type },
-        'channel-setup: unknown connector type; skipping',
-      );
-      continue;
-    }
-
-    // Ensure the channel exists in the database.
+    // Ensure the channel exists in the database first: terminal persona
+    // selection resolves against this channel row before `auth_ok`.
     const existing = channelRepo.findByName(channelConfig.name);
     let channelId: string;
     if (existing.isOk() && existing.value !== null) {
@@ -228,6 +217,33 @@ export function registerChannels(
         credentials_ref: null,
         enabled: 1,
       });
+    }
+
+    const connector = createConnector(
+      channelConfig.type,
+      channelConfig.name,
+      channelConfig.config,
+      logger,
+      imageSettings,
+      channelConfig.type === 'terminal' && deps.threadRepo
+        ? {
+            resolvePersona: createTerminalPersonaResolver({
+              channelId,
+              personaRepo,
+              bindingRepo,
+              threadRepo: deps.threadRepo,
+              logger,
+              ...(deps.auditLogger ? { auditLogger: deps.auditLogger } : {}),
+            }),
+          }
+        : undefined,
+    );
+    if (connector === null) {
+      logger.warn(
+        { channelName: channelConfig.name, channelType: channelConfig.type },
+        'channel-setup: unknown connector type; skipping',
+      );
+      continue;
     }
 
     // Create a default binding to the first persona if none exists.

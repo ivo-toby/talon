@@ -5,6 +5,7 @@
  * and provides a readline-based chat interface with markdown rendering.
  */
 
+import { authOkLines } from './chat-auth.js';
 import { createInterface } from 'node:readline';
 import { randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
@@ -24,6 +25,7 @@ interface ServerMessage {
   body?: string;
   reason?: string;
   message?: string;
+  persona?: string;
 }
 
 export async function chatCommand(options: ChatOptions): Promise<void> {
@@ -78,8 +80,8 @@ export async function chatCommand(options: ChatOptions): Promise<void> {
       case 'auth_ok':
         authenticated = true;
         console.log('Authenticated. Connected to Talon.');
-        if (options.persona) {
-          console.log(`Persona: ${options.persona}`);
+        for (const line of authOkLines(msg, options.persona)) {
+          console.log(line);
         }
         console.log('Type your message (Ctrl+C to exit):\n');
         startReadline();
