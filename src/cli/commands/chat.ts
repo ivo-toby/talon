@@ -5,7 +5,7 @@
  * and provides a readline-based chat interface with markdown rendering.
  */
 
-import { authOkLines } from './chat-auth.js';
+import { authOkLines, personaClientIdError } from './chat-auth.js';
 import { createInterface } from 'node:readline';
 import { randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
@@ -29,6 +29,11 @@ interface ServerMessage {
 }
 
 export async function chatCommand(options: ChatOptions): Promise<void> {
+  const clientIdError = personaClientIdError(options.persona, options.clientId);
+  if (clientIdError) {
+    console.error(`Error: ${clientIdError}`);
+    process.exit(1);
+  }
   const clientId = options.clientId ?? `${hostname()}-${randomUUID().slice(0, 8)}`;
   const protocol = options.tls ? 'wss' : 'ws';
   const url = `${protocol}://${options.host}:${options.port}`;

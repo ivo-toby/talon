@@ -443,7 +443,7 @@ channels:
 - **Outbound**: JSON response over WebSocket, client renders with `marked-terminal`
 - **Auth**: Shared token with constant-time comparison, 64KB max payload, 10s auth timeout
 - **Thread mapping**: `clientId` — same client always gets the same conversation thread
-- **Persona override**: `--persona` binds the `--client-id` to that persona as a thread-scoped `runtime` binding before `auth_ok`, so the first message already routes to it. Unknown personas, a client-id already bound to another persona, and config bindings for another persona are refused with an `auth_error`. The binding persists across reconnects (with or without `--persona`); the channel default and other clients are untouched. The choice is audit-logged (`terminal.persona`, never the token). Anyone with the token can select any persona, including `nativeTools: true` personas.
+- **Persona override**: `--persona` binds the `--client-id` to that persona as a thread-scoped `runtime` binding before `auth_ok`, so the first message already routes to it. Unknown personas, a client-id already bound to another persona, and config bindings for another persona are refused with an `auth_error`. `--persona` requires `--client-id`. The binding persists across reconnects (with or without `--persona`); the channel default and other clients are untouched. The choice is audit-logged (`terminal.persona`, never the token). Anyone with the token can select any persona, including `nativeTools: true` personas.
 - **Format**: Raw markdown passthrough (client handles rendering)
 
 ### Connecting

@@ -823,6 +823,11 @@ export class TalondDaemon {
       messagePipeline: this.ctx.messagePipeline,
       logger: this.logger,
       threadRepo: this.ctx.repos.thread,
+      messageRepo: this.ctx.repos.message,
+      isPersonaLoaded: (name) => {
+        const result = this.ctx!.personaLoader.getByName(name);
+        return result.isOk() && result.value !== undefined;
+      },
       auditLogger: this.ctx.auditLogger,
     });
     if (newConfig.voice?.enabled && this.ctx.voiceSessionService) {

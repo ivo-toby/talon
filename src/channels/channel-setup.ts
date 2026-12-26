@@ -11,6 +11,7 @@ import type pino from 'pino';
 import type { TalondConfig, BindingConfig } from '../core/config/config-types.js';
 import type { ChannelRepository } from '../core/database/repositories/channel-repository.js';
 import type { ThreadRepository } from '../core/database/repositories/thread-repository.js';
+import type { MessageRepository } from '../core/database/repositories/message-repository.js';
 import { err, ok, type Result } from 'neverthrow';
 import { DbError } from '../core/errors/error-types.js';
 import type { BindingRepository } from '../core/database/repositories/binding-repository.js';
@@ -36,6 +37,8 @@ export interface ChannelSetupDeps {
    * absent those entries are skipped with a warning.
    */
   readonly threadRepo?: Pick<ThreadRepository, 'findByExternalId' | 'insert'>;
+  readonly messageRepo?: Pick<MessageRepository, 'findByThread'>;
+  readonly isPersonaLoaded?: (name: string) => boolean;
   readonly auditLogger?: Pick<AuditLogger, 'logTerminalPersonaSelection'>;
 }
 
@@ -219,24 +222,35 @@ export function registerChannels(
       });
     }
 
+    let terminalOptions: Parameters<typeof createConnector>[5] | undefined;
+    if (channelConfig.type === 'terminal') {
+      if (deps.threadRepo) {
+        terminalOptions = {
+          resolvePersona: createTerminalPersonaResolver({
+            channelId,
+            personaRepo,
+            bindingRepo,
+            threadRepo: deps.threadRepo,
+            ...(deps.messageRepo ? { messageRepo: deps.messageRepo } : {}),
+            ...(deps.isPersonaLoaded ? { isPersonaLoaded: deps.isPersonaLoaded } : {}),
+            logger,
+            ...(deps.auditLogger ? { auditLogger: deps.auditLogger } : {}),
+          }),
+        };
+      } else {
+        logger.warn(
+          { channelName: channelConfig.name },
+          'channel-setup: threadRepo absent; terminal --persona selection unavailable',
+        );
+      }
+    }
     const connector = createConnector(
       channelConfig.type,
       channelConfig.name,
       channelConfig.config,
       logger,
       imageSettings,
-      channelConfig.type === 'terminal' && deps.threadRepo
-        ? {
-            resolvePersona: createTerminalPersonaResolver({
-              channelId,
-              personaRepo,
-              bindingRepo,
-              threadRepo: deps.threadRepo,
-              logger,
-              ...(deps.auditLogger ? { auditLogger: deps.auditLogger } : {}),
-            }),
-          }
-        : undefined,
+      terminalOptions,
     );
     if (connector === null) {
       logger.warn(

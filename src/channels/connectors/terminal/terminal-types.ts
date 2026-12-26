@@ -55,10 +55,11 @@ export interface AuthOkMessage {
  * The connector never writes to the database itself; the injected
  * resolver owns that.
  */
+// Synchronous: the connector attaches its message listener immediately
 export type TerminalPersonaResolver = (
   clientId: string,
   persona: string,
-) => Result<string, string> | Promise<Result<string, string>>;
+) => Result<string, string>;
 
 export interface AuthErrorMessage {
   type: 'auth_error';

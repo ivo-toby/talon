@@ -24,7 +24,7 @@ describe('TerminalConnector persona selection', () => {
 
   it('confirms resolved persona in auth_ok', async () => {
     connector = new TerminalConnector({ port: 0, token: 'secret' }, 't', silentLogger(), {
-      resolvePersona: async () => ok('ai-therapist'),
+      resolvePersona: () => ok('ai-therapist'),
     });
     await connector.start();
     const ws = await connect(connector.port); clients.push(ws);
@@ -33,7 +33,7 @@ describe('TerminalConnector persona selection', () => {
 
   it('rejects unknown persona with auth_error before any message', async () => {
     connector = new TerminalConnector({ port: 0, token: 'secret' }, 't', silentLogger(), {
-      resolvePersona: async () => err('unknown persona "nope"'),
+      resolvePersona: () => err('unknown persona "nope"'),
     });
     await connector.start();
     const ws = await connect(connector.port); clients.push(ws);
@@ -54,17 +54,41 @@ describe('TerminalConnector persona selection', () => {
 
   it('auth_ok without persona when none requested', async () => {
     connector = new TerminalConnector({ port: 0, token: 'secret' }, 't', silentLogger(), {
-      resolvePersona: async () => { throw new Error('must not be called'); },
+      resolvePersona: () => { throw new Error('must not be called'); },
     });
     await connector.start();
     const ws = await connect(connector.port); clients.push(ws);
     expect(await auth(ws)).toEqual({ type: 'auth_ok' });
   });
 
+  it('rejects a null auth frame without crashing', async () => {
+    connector = new TerminalConnector({ port: 0, token: 'secret' }, 't', silentLogger());
+    await connector.start();
+    const ws = await connect(connector.port); clients.push(ws);
+    const closed = new Promise<void>((r) => ws.on('close', () => r()));
+    ws.send('null');
+    await closed;
+    expect(ws.readyState).toBe(WebSocket.CLOSED);
+  });
+
+  it('delivers a message sent immediately after auth, with persona set', async () => {
+    const received: string[] = [];
+    connector = new TerminalConnector({ port: 0, token: 'secret' }, 't', silentLogger(), {
+      resolvePersona: () => ok('ai-therapist'),
+    });
+    connector.onMessage(async (event) => { received.push(event.content); });
+    await connector.start();
+    const ws = await connect(connector.port); clients.push(ws);
+    ws.send(JSON.stringify({ type: 'auth', token: 'secret', clientId: 'eval-1', persona: 'ai-therapist' }));
+    ws.send(JSON.stringify({ type: 'message', content: 'immediate' }));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(received).toEqual(['immediate']);
+  });
+
   it('reconnect with same persona is confirmed again', async () => {
     let calls = 0;
     connector = new TerminalConnector({ port: 0, token: 'secret' }, 't', silentLogger(), {
-      resolvePersona: async () => { calls++; return ok('ai-therapist'); },
+      resolvePersona: () => { calls++; return ok('ai-therapist'); },
     });
     await connector.start();
     const ws1 = await connect(connector.port); clients.push(ws1);

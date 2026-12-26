@@ -1,5 +1,13 @@
 import { describe, it, expect } from 'vitest';
-import { authOkLines } from '../../../src/cli/commands/chat-auth.js';
+import { authOkLines, personaClientIdError } from '../../../src/cli/commands/chat-auth.js';
+
+describe('personaClientIdError', () => {
+  it('requires --client-id with --persona', () => {
+    expect(personaClientIdError('ai-therapist', undefined)).toMatch(/requires --client-id/);
+    expect(personaClientIdError('ai-therapist', 'eval-1')).toBeNull();
+    expect(personaClientIdError(undefined, undefined)).toBeNull();
+  });
+});
 
 describe('authOkLines', () => {
   it('shows server-confirmed persona, not requested', () => {

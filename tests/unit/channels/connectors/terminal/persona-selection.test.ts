@@ -12,7 +12,16 @@ const logger = pino({ level: 'silent' });
 
 function seedPersona(repo: PersonaRepository, name: string): string {
   const id = uuid();
-  repo.insert({ id, name, model: 'm', system_prompt_file: null, skills: '[]', capabilities: '{}', mounts: '[]', max_concurrent: null });
+  repo.insert({
+    id,
+    name,
+    model: 'm',
+    system_prompt_file: null,
+    skills: '[]',
+    capabilities: '{}',
+    mounts: '[]',
+    max_concurrent: null,
+  });
   return id;
 }
 
@@ -28,13 +37,26 @@ describe('createTerminalPersonaResolver', () => {
     db = createTestDb();
     const channelRepo = new ChannelRepository(db);
     channelId = uuid();
-    channelRepo.insert({ id: channelId, type: 'terminal', name: 'terminal', config: '{}', credentials_ref: null, enabled: 1 });
+    channelRepo.insert({
+      id: channelId,
+      type: 'terminal',
+      name: 'terminal',
+      config: '{}',
+      credentials_ref: null,
+      enabled: 1,
+    });
     const personaRepo = new PersonaRepository(db);
     defaultId = seedPersona(personaRepo, 'assistant');
     therapistId = seedPersona(personaRepo, 'ai-therapist');
     otherId = seedPersona(personaRepo, 'coder');
     const bindingRepo = new BindingRepository(db);
-    bindingRepo.insert({ id: uuid(), channel_id: channelId, thread_id: null, persona_id: defaultId, is_default: 1 });
+    bindingRepo.insert({
+      id: uuid(),
+      channel_id: channelId,
+      thread_id: null,
+      persona_id: defaultId,
+      is_default: 1,
+    });
     auditEntries = [];
   });
   afterEach(() => db.close());
@@ -56,10 +78,14 @@ describe('createTerminalPersonaResolver', () => {
     expect(res._unsafeUnwrap()).toBe('ai-therapist');
     const thread = new ThreadRepository(db).findByExternalId(channelId, 'eval-1')._unsafeUnwrap()!;
     expect(thread).not.toBeNull();
-    const binding = new BindingRepository(db).findByChannelAndThread(channelId, thread!.id)._unsafeUnwrap()!;
+    const binding = new BindingRepository(db)
+      .findByChannelAndThread(channelId, thread!.id)
+      ._unsafeUnwrap()!;
     expect(binding.persona_id).toBe(therapistId);
     expect(binding.source).toBe('runtime');
-    expect(new BindingRepository(db).findDefaultForChannel(channelId)._unsafeUnwrap()!.persona_id).toBe(defaultId);
+    expect(
+      new BindingRepository(db).findDefaultForChannel(channelId)._unsafeUnwrap()!.persona_id,
+    ).toBe(defaultId);
     expect(auditEntries).toHaveLength(1);
   });
 
@@ -67,7 +93,9 @@ describe('createTerminalPersonaResolver', () => {
     const res = await resolver()('eval-1', 'nope');
     expect(res.isErr()).toBe(true);
     expect(res._unsafeUnwrapErr()).toContain('unknown persona "nope"');
-    expect(new ThreadRepository(db).findByExternalId(channelId, 'eval-1')._unsafeUnwrap()).toBeNull();
+    expect(
+      new ThreadRepository(db).findByExternalId(channelId, 'eval-1')._unsafeUnwrap(),
+    ).toBeNull();
   });
 
   it('allows reconnect with same persona, rejects a different persona for same client-id', async () => {
@@ -82,8 +110,17 @@ describe('createTerminalPersonaResolver', () => {
 
   it('rejects when a config binding exists for a different persona', async () => {
     const threadRepo = new ThreadRepository(db);
-    const thread = threadRepo.insert({ id: uuid(), channel_id: channelId, external_id: 'eval-1', metadata: '{}' })._unsafeUnwrap();
-    new BindingRepository(db).insert({ id: uuid(), channel_id: channelId, thread_id: thread.id, persona_id: otherId, is_default: 0, source: 'config' });
+    const thread = threadRepo
+      .insert({ id: uuid(), channel_id: channelId, external_id: 'eval-1', metadata: '{}' })
+      ._unsafeUnwrap();
+    new BindingRepository(db).insert({
+      id: uuid(),
+      channel_id: channelId,
+      thread_id: thread.id,
+      persona_id: otherId,
+      is_default: 0,
+      source: 'config',
+    });
     const res = await resolver()('eval-1', 'ai-therapist');
     expect(res.isErr()).toBe(true);
     expect(res._unsafeUnwrapErr()).toContain('config');
@@ -91,14 +128,79 @@ describe('createTerminalPersonaResolver', () => {
 
   it('allows config binding for the same persona', async () => {
     const threadRepo = new ThreadRepository(db);
-    const thread = threadRepo.insert({ id: uuid(), channel_id: channelId, external_id: 'eval-1', metadata: '{}' })._unsafeUnwrap();
-    new BindingRepository(db).insert({ id: uuid(), channel_id: channelId, thread_id: thread.id, persona_id: therapistId, is_default: 0, source: 'config' });
+    const thread = threadRepo
+      .insert({ id: uuid(), channel_id: channelId, external_id: 'eval-1', metadata: '{}' })
+      ._unsafeUnwrap();
+    new BindingRepository(db).insert({
+      id: uuid(),
+      channel_id: channelId,
+      thread_id: thread.id,
+      persona_id: therapistId,
+      is_default: 0,
+      source: 'config',
+    });
     expect((await resolver()('eval-1', 'ai-therapist')).isOk()).toBe(true);
+  });
+
+  it('refuses a persona that is in the DB but not currently loaded', async () => {
+    const res = await createTerminalPersonaResolver({
+      channelId,
+      personaRepo: new PersonaRepository(db),
+      bindingRepo: new BindingRepository(db),
+      threadRepo: new ThreadRepository(db),
+      logger,
+      isPersonaLoaded: () => false,
+    })('eval-1', 'ai-therapist');
+    expect(res.isErr()).toBe(true);
+    expect(res._unsafeUnwrapErr()).toContain('not currently loaded');
+    expect(
+      new ThreadRepository(db).findByExternalId(channelId, 'eval-1')._unsafeUnwrap(),
+    ).toBeNull();
+  });
+
+  it('refuses to bind a thread that already chatted via the channel default', async () => {
+    const threadRepo = new ThreadRepository(db);
+    const thread = threadRepo
+      .insert({ id: uuid(), channel_id: channelId, external_id: 'eval-1', metadata: '{}' })
+      ._unsafeUnwrap();
+    const { MessageRepository } =
+      await import('../../../../../src/core/database/repositories/message-repository.js');
+    new MessageRepository(db).insert({
+      id: uuid(),
+      thread_id: thread.id,
+      direction: 'inbound',
+      content: 'hi',
+      idempotency_key: 'k1',
+      provider_id: null,
+      run_id: null,
+    });
+    const res = await createTerminalPersonaResolver({
+      channelId,
+      personaRepo: new PersonaRepository(db),
+      bindingRepo: new BindingRepository(db),
+      threadRepo,
+      messageRepo: new MessageRepository(db),
+      logger,
+    })('eval-1', 'ai-therapist');
+    expect(res.isErr()).toBe(true);
+    expect(res._unsafeUnwrapErr()).toContain('already has a conversation');
+    // Binding to the channel default itself stays allowed.
+    const okRes = await createTerminalPersonaResolver({
+      channelId,
+      personaRepo: new PersonaRepository(db),
+      bindingRepo: new BindingRepository(db),
+      threadRepo,
+      messageRepo: new MessageRepository(db),
+      logger,
+    })('eval-1', 'assistant');
+    expect(okRes.isOk()).toBe(true);
   });
 
   it('does not touch a second client', async () => {
     await resolver()('eval-1', 'ai-therapist');
-    expect(new ThreadRepository(db).findByExternalId(channelId, 'other-client')._unsafeUnwrap()).toBeNull();
+    expect(
+      new ThreadRepository(db).findByExternalId(channelId, 'other-client')._unsafeUnwrap(),
+    ).toBeNull();
     expect((await resolver()('other-client', 'coder')).isOk()).toBe(true);
   });
 });

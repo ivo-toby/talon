@@ -34,7 +34,7 @@ npx talonctl reload
 npx talonctl chat --token mytoken --persona assistant
 ```
 
-`chat --persona <name>` binds that `--client-id` to the persona before the first message is accepted, so the thread, history, memory and capabilities are the persona's, not the channel default's. The CLI prints the persona the server confirms. An unknown persona, a client-id already bound to another persona, or a config binding for another persona is refused at connect time — there is no silent fallback to the default. The binding persists, so reconnecting with the same `--client-id` keeps the persona even without `--persona`; use a different `--client-id` for another persona. Anyone holding the terminal token can select any persona, including one with `nativeTools: true`; see [Security](security.md).
+`chat --persona <name>` requires `--client-id` (a generated client-id would leave a permanent dead binding) and binds that `--client-id` to the persona before the first message is accepted, so the thread, history, memory and capabilities are the persona's, not the channel default's. The CLI prints the persona the server confirms. An unknown persona, a client-id already bound to another persona, or a config binding for another persona is refused at connect time — there is no silent fallback to the default. The binding persists, so reconnecting with the same `--client-id` keeps the persona even without `--persona`; use a different `--client-id` for another persona. Anyone holding the terminal token can select any persona, including one with `nativeTools: true`; see [Security](security.md).
 
 ## Setup and Configuration
 

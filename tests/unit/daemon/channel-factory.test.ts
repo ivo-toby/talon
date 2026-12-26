@@ -137,7 +137,7 @@ describe('createConnector', () => {
     const connector = createConnector('terminal', name, config, logger);
 
     expect(connector).not.toBeNull();
-    expect(TerminalConnector).toHaveBeenCalledWith(config, name, logger);
+    expect(TerminalConnector).toHaveBeenCalledWith(config, name, logger, undefined);
   });
 
   it('returns null for unknown type', () => {
