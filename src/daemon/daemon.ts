@@ -824,6 +824,7 @@ export class TalondDaemon {
       logger: this.logger,
       threadRepo: this.ctx.repos.thread,
       messageRepo: this.ctx.repos.message,
+      runRepo: this.ctx.repos.run,
       isPersonaLoaded: (name) => {
         const result = this.ctx!.personaLoader.getByName(name);
         return result.isOk() && result.value !== undefined;

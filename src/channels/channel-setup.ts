@@ -12,6 +12,7 @@ import type { TalondConfig, BindingConfig } from '../core/config/config-types.js
 import type { ChannelRepository } from '../core/database/repositories/channel-repository.js';
 import type { ThreadRepository } from '../core/database/repositories/thread-repository.js';
 import type { MessageRepository } from '../core/database/repositories/message-repository.js';
+import type { RunRepository } from '../core/database/repositories/run-repository.js';
 import { err, ok, type Result } from 'neverthrow';
 import { DbError } from '../core/errors/error-types.js';
 import type { BindingRepository } from '../core/database/repositories/binding-repository.js';
@@ -38,6 +39,7 @@ export interface ChannelSetupDeps {
    */
   readonly threadRepo?: Pick<ThreadRepository, 'findByExternalId' | 'insert'>;
   readonly messageRepo?: Pick<MessageRepository, 'findByThread'>;
+  readonly runRepo?: Pick<RunRepository, 'findByThread'>;
   readonly isPersonaLoaded?: (name: string) => boolean;
   readonly auditLogger?: Pick<AuditLogger, 'logTerminalPersonaSelection'>;
 }
@@ -232,6 +234,7 @@ export function registerChannels(
             bindingRepo,
             threadRepo: deps.threadRepo,
             ...(deps.messageRepo ? { messageRepo: deps.messageRepo } : {}),
+            ...(deps.runRepo ? { runRepo: deps.runRepo } : {}),
             ...(deps.isPersonaLoaded ? { isPersonaLoaded: deps.isPersonaLoaded } : {}),
             logger,
             ...(deps.auditLogger ? { auditLogger: deps.auditLogger } : {}),

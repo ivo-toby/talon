@@ -205,6 +205,13 @@ export class TerminalConnector implements ChannelConnector {
   private handleConnection(ws: WebSocket): void {
     this.logger.debug({ channelName: this.name }, 'terminal: new connection');
 
+    // Without this, an invalid frame emits 'error' with no listener and
+    // becomes an uncaught exception that can stop the daemon.
+    ws.on('error', (wsErr) => {
+      this.logger.warn({ channelName: this.name, err: wsErr }, 'terminal: client socket error');
+      ws.terminate();
+    });
+
     // Auth timeout — disconnect if client doesn't authenticate in time.
     const authTimeout = setTimeout(() => {
       if (!this.authenticated.has(ws)) {
@@ -340,7 +347,15 @@ export class TerminalConnector implements ChannelConnector {
   private handleMessage(_ws: WebSocket, clientId: string, raw: string): void {
     let msg: ClientMessage;
     try {
-      msg = JSON.parse(raw) as ClientMessage;
+      const parsed: unknown = JSON.parse(raw);
+      if (
+        typeof parsed !== 'object' || parsed === null ||
+        typeof (parsed as Record<string, unknown>).type !== 'string' ||
+        typeof (parsed as Record<string, unknown>).content !== 'string'
+      ) {
+        throw new Error('malformed message');
+      }
+      msg = parsed as ClientMessage;
     } catch {
       this.logger.debug({ channelName: this.name, clientId }, 'terminal: malformed JSON, ignoring');
       return;

@@ -453,7 +453,7 @@ channels:
 export TERMINAL_TOKEN=your-secret-token
 
 # Connect to a running Talon instance
-talonctl chat --host 10.0.1.95 --port 7700 --persona assistant
+talonctl chat --host 10.0.1.95 --port 7700 --persona assistant --client-id eval-1
 
 # Or with explicit token
 talonctl chat --host 10.0.1.95 --port 7700 --token your-secret-token

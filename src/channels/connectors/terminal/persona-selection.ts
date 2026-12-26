@@ -22,6 +22,7 @@ import type { PersonaRepository } from '../../../core/database/repositories/pers
 import type { BindingRepository } from '../../../core/database/repositories/binding-repository.js';
 import type { ThreadRepository } from '../../../core/database/repositories/thread-repository.js';
 import type { MessageRepository } from '../../../core/database/repositories/message-repository.js';
+import type { RunRepository } from '../../../core/database/repositories/run-repository.js';
 import type { AuditLogger } from '../../../core/logging/audit-logger.js';
 import type { TerminalPersonaResolver } from './terminal-types.js';
 
@@ -34,6 +35,7 @@ export interface TerminalPersonaSelectionDeps {
   >;
   readonly threadRepo: Pick<ThreadRepository, 'findByExternalId' | 'insert'>;
   readonly messageRepo?: Pick<MessageRepository, 'findByThread'>;
+  readonly runRepo?: Pick<RunRepository, 'findByThread'>;
   /** When provided, the persona must be currently loaded, not just in the DB. */
   readonly isPersonaLoaded?: (name: string) => boolean;
   readonly logger: pino.Logger;
@@ -49,6 +51,7 @@ export function createTerminalPersonaResolver(
     bindingRepo,
     threadRepo,
     messageRepo,
+    runRepo,
     isPersonaLoaded,
     logger,
     auditLogger,
@@ -96,7 +99,18 @@ export function createTerminalPersonaResolver(
       );
     }
 
-    if (preExisting && messageRepo) {
+    if (preExisting && runRepo) {
+      const runs = runRepo.findByThread(threadId);
+      if (runs.isErr()) {
+        return err(`could not check runs for client "${clientId}"`);
+      }
+      if (runs.value.some((run) => run.persona_id !== personaId)) {
+        return err(
+          `client "${clientId}" already has runs from another persona; ` +
+            `use a different --client-id to talk to "${persona}"`,
+        );
+      }
+    } else if (preExisting && messageRepo) {
       const defaultResult = bindingRepo.findDefaultForChannel(channelId);
       if (defaultResult.isErr()) {
         return err(`could not look up channel default for client "${clientId}"`);

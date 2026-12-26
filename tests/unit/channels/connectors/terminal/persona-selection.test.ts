@@ -196,6 +196,25 @@ describe('createTerminalPersonaResolver', () => {
     expect(okRes.isOk()).toBe(true);
   });
 
+  it('refuses the current default when the thread already has runs from another persona', async () => {
+    const { RunRepository } = await import('../../../../../src/core/database/repositories/run-repository.js');
+    const threadRepo = new ThreadRepository(db);
+    const thread = threadRepo.insert({ id: uuid(), channel_id: channelId, external_id: 't1', metadata: '{}' })._unsafeUnwrap();
+    const runRepo = new RunRepository(db);
+    runRepo.insert({ id: uuid(), thread_id: thread.id, persona_id: therapistId, provider_name: 'p', status: 'completed', sandbox_id: null, session_id: null, parent_run_id: null, queue_item_id: null, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, cost_usd: 0, error: null, started_at: null, ended_at: null });
+    const res = createTerminalPersonaResolver({
+      channelId, personaRepo: new PersonaRepository(db), bindingRepo: new BindingRepository(db),
+      threadRepo, runRepo, logger,
+    })('t1', 'assistant');
+    expect(res.isErr()).toBe(true);
+    expect(res._unsafeUnwrapErr()).toContain('runs from another persona');
+    // Requesting the persona that wrote the runs is fine.
+    expect(createTerminalPersonaResolver({
+      channelId, personaRepo: new PersonaRepository(db), bindingRepo: new BindingRepository(db),
+      threadRepo, runRepo, logger,
+    })('t1', 'ai-therapist').isOk()).toBe(true);
+  });
+
   it('does not touch a second client', async () => {
     await resolver()('eval-1', 'ai-therapist');
     expect(
