@@ -18,7 +18,12 @@ import type {
   TerminalConfig,
   ClientMessage,
   ServerMessage,
+  TerminalPersonaResolver,
 } from './terminal-types.js';
+
+export interface TerminalConnectorOptions {
+  readonly resolvePersona?: TerminalPersonaResolver;
+}
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -61,6 +66,7 @@ export class TerminalConnector implements ChannelConnector {
     private readonly config: TerminalConfig,
     private readonly channelName: string,
     private readonly logger: pino.Logger,
+    private readonly options: TerminalConnectorOptions = {},
   ) {
     if (!config.token) {
       throw new Error('TerminalConnector: config.token is required');
@@ -87,7 +93,10 @@ export class TerminalConnector implements ChannelConnector {
 
       this.wss.on('connection', (ws) => this.handleConnection(ws));
       this.wss.on('error', (wsErr) => {
-        this.logger.error({ channelName: this.name, err: wsErr }, 'terminal: WebSocket server error');
+        this.logger.error(
+          { channelName: this.name, err: wsErr },
+          'terminal: WebSocket server error',
+        );
       });
 
       this.httpServer.on('error', (httpErr) => {
@@ -157,7 +166,9 @@ export class TerminalConnector implements ChannelConnector {
   send(externalThreadId: string, output: AgentOutput): Promise<Result<void, ChannelError>> {
     const ws = this.clients.get(externalThreadId);
     if (!ws || ws.readyState !== WebSocket.OPEN) {
-      return Promise.resolve(err(new ChannelError(`terminal client "${externalThreadId}" is not connected`)));
+      return Promise.resolve(
+        err(new ChannelError(`terminal client "${externalThreadId}" is not connected`)),
+      );
     }
 
     const msg: ServerMessage = { type: 'response', body: this.format(output.body) };
@@ -194,6 +205,13 @@ export class TerminalConnector implements ChannelConnector {
   private handleConnection(ws: WebSocket): void {
     this.logger.debug({ channelName: this.name }, 'terminal: new connection');
 
+    // Without this, an invalid frame emits 'error' with no listener and
+    // becomes an uncaught exception that can stop the daemon.
+    ws.on('error', (wsErr) => {
+      this.logger.warn({ channelName: this.name, err: wsErr }, 'terminal: client socket error');
+      ws.terminate();
+    });
+
     // Auth timeout — disconnect if client doesn't authenticate in time.
     const authTimeout = setTimeout(() => {
       if (!this.authenticated.has(ws)) {
@@ -202,73 +220,142 @@ export class TerminalConnector implements ChannelConnector {
       }
     }, AUTH_TIMEOUT_MS);
 
-    ws.once('message', (data: Buffer) => {
-      let msg: ClientMessage;
-      try {
-        msg = JSON.parse(String(data)) as ClientMessage;
-      } catch {
-        this.sendError(ws, 'invalid JSON');
-        ws.close();
-        return;
-      }
-
-      if (msg.type !== 'auth') {
-        this.sendError(ws, 'first message must be auth');
-        ws.close();
-        return;
-      }
-
-      if (!this.verifyToken(msg.token)) {
-        const authError: ServerMessage = { type: 'auth_error', reason: 'invalid token' };
-        ws.send(JSON.stringify(authError));
-        ws.close();
-        return;
-      }
-
-      // Auth succeeded — clear timeout and register the client.
-      clearTimeout(authTimeout);
-      const clientId = msg.clientId;
-
-      // Close any existing connection for this clientId (prevent resource leak).
-      const existingWs = this.clients.get(clientId);
-      if (existingWs && existingWs !== ws && existingWs.readyState === WebSocket.OPEN) {
-        this.logger.debug({ channelName: this.name, clientId }, 'terminal: closing old connection for reconnecting client');
-        existingWs.close();
-      }
-
-      this.authenticated.set(ws, clientId);
-      this.clients.set(clientId, ws);
-
-      const authOk: ServerMessage = { type: 'auth_ok' };
-      ws.send(JSON.stringify(authOk));
-
-      this.logger.info(
-        { channelName: this.name, clientId, persona: msg.persona },
-        'terminal: client authenticated',
-      );
-
-      // Listen for subsequent messages.
-      ws.on('message', (msgData: Buffer) => {
-        this.handleMessage(ws, clientId, String(msgData));
-      });
-
-      ws.on('close', () => {
-        this.authenticated.delete(ws);
-        // Only remove from clients map if this ws is still the current one.
-        if (this.clients.get(clientId) === ws) {
-          this.clients.delete(clientId);
-        }
-        this.logger.debug({ channelName: this.name, clientId }, 'terminal: client disconnected');
-      });
-    });
+    ws.once('message', (data: Buffer) => this.onAuthMessage(ws, data, authTimeout));
 
     ws.on('close', () => clearTimeout(authTimeout));
+  }
+
+  private onAuthMessage(ws: WebSocket, data: Buffer, authTimeout: NodeJS.Timeout): void {
+    let msg: ClientMessage;
+    try {
+      const parsed: unknown = JSON.parse(String(data));
+      if (
+        typeof parsed !== 'object' ||
+        parsed === null ||
+        typeof (parsed as Record<string, unknown>).type !== 'string' ||
+        typeof (parsed as Record<string, unknown>).token !== 'string' ||
+        typeof (parsed as Record<string, unknown>).clientId !== 'string' ||
+        ((parsed as Record<string, unknown>).persona !== undefined &&
+          typeof (parsed as Record<string, unknown>).persona !== 'string')
+      ) {
+        throw new Error('malformed auth message');
+      }
+      msg = parsed as ClientMessage;
+    } catch {
+      this.sendError(ws, 'invalid JSON');
+      ws.close();
+      return;
+    }
+
+    if (msg.type !== 'auth') {
+      this.sendError(ws, 'first message must be auth');
+      ws.close();
+      return;
+    }
+
+    if (!this.verifyToken(msg.token)) {
+      const authError: ServerMessage = { type: 'auth_error', reason: 'invalid token' };
+      ws.send(JSON.stringify(authError));
+      ws.close();
+      return;
+    }
+
+    // Resolve a requested persona before auth_ok, so the first message
+    // cannot route to the wrong persona. No silent fallback to default.
+    let confirmedPersona: string | undefined;
+    if (msg.persona) {
+      if (!this.options.resolvePersona) {
+        ws.send(
+          JSON.stringify({
+            type: 'auth_error',
+            reason: `persona "${msg.persona}" cannot be selected: persona selection is not available on this server`,
+          } satisfies ServerMessage),
+        );
+        ws.close();
+        return;
+      }
+      let resolved: ReturnType<TerminalPersonaResolver>;
+      try {
+        resolved = this.options.resolvePersona(msg.clientId, msg.persona);
+      } catch (resolveErr) {
+        this.logger.error(
+          { channelName: this.name, err: resolveErr },
+          'terminal: persona resolution threw',
+        );
+        ws.send(
+          JSON.stringify({
+            type: 'auth_error',
+            reason: `could not resolve persona "${msg.persona}"`,
+          } satisfies ServerMessage),
+        );
+        ws.close();
+        return;
+      }
+      if (resolved.isErr()) {
+        ws.send(
+          JSON.stringify({ type: 'auth_error', reason: resolved.error } satisfies ServerMessage),
+        );
+        ws.close();
+        return;
+      }
+      confirmedPersona = resolved.value;
+    }
+
+    if (ws.readyState !== WebSocket.OPEN) return;
+    // Auth succeeded — clear timeout and register the client.
+    clearTimeout(authTimeout);
+    const clientId = msg.clientId;
+
+    // Close any existing connection for this clientId (prevent resource leak).
+    const existingWs = this.clients.get(clientId);
+    if (existingWs && existingWs !== ws && existingWs.readyState === WebSocket.OPEN) {
+      this.logger.debug(
+        { channelName: this.name, clientId },
+        'terminal: closing old connection for reconnecting client',
+      );
+      existingWs.close();
+    }
+
+    this.authenticated.set(ws, clientId);
+    this.clients.set(clientId, ws);
+
+    const authOk: ServerMessage = confirmedPersona
+      ? { type: 'auth_ok', persona: confirmedPersona }
+      : { type: 'auth_ok' };
+    ws.send(JSON.stringify(authOk));
+
+    this.logger.info(
+      { channelName: this.name, clientId, persona: msg.persona },
+      'terminal: client authenticated',
+    );
+
+    // Listen for subsequent messages.
+    ws.on('message', (msgData: Buffer) => {
+      this.handleMessage(ws, clientId, String(msgData));
+    });
+
+    ws.on('close', () => {
+      this.authenticated.delete(ws);
+      // Only remove from clients map if this ws is still the current one.
+      if (this.clients.get(clientId) === ws) {
+        this.clients.delete(clientId);
+      }
+      this.logger.debug({ channelName: this.name, clientId }, 'terminal: client disconnected');
+    });
   }
 
   private handleMessage(_ws: WebSocket, clientId: string, raw: string): void {
     let msg: ClientMessage;
     try {
-      msg = JSON.parse(raw) as ClientMessage;
+      const parsed: unknown = JSON.parse(raw);
+      if (
+        typeof parsed !== 'object' || parsed === null ||
+        typeof (parsed as Record<string, unknown>).type !== 'string' ||
+        typeof (parsed as Record<string, unknown>).content !== 'string'
+      ) {
+        throw new Error('malformed message');
+      }
+      msg = parsed as ClientMessage;
     } catch {
       this.logger.debug({ channelName: this.name, clientId }, 'terminal: malformed JSON, ignoring');
       return;

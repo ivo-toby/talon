@@ -11,6 +11,8 @@ import type pino from 'pino';
 import type { TalondConfig, BindingConfig } from '../core/config/config-types.js';
 import type { ChannelRepository } from '../core/database/repositories/channel-repository.js';
 import type { ThreadRepository } from '../core/database/repositories/thread-repository.js';
+import type { MessageRepository } from '../core/database/repositories/message-repository.js';
+import type { RunRepository } from '../core/database/repositories/run-repository.js';
 import { err, ok, type Result } from 'neverthrow';
 import { DbError } from '../core/errors/error-types.js';
 import type { BindingRepository } from '../core/database/repositories/binding-repository.js';
@@ -19,6 +21,8 @@ import type { ChannelRegistry } from './channel-registry.js';
 import type { ChannelConnector, InboundEvent } from './channel-types.js';
 import type { MessagePipeline } from '../pipeline/message-pipeline.js';
 import { createConnector } from '../daemon/channel-factory.js';
+import { createTerminalPersonaResolver } from './connectors/terminal/persona-selection.js';
+import type { AuditLogger } from '../core/logging/audit-logger.js';
 import { BrowserVoiceConnector } from './connectors/browser-voice.js';
 import type { VoiceSessionService } from '../voice/voice-types.js';
 
@@ -34,6 +38,10 @@ export interface ChannelSetupDeps {
    * absent those entries are skipped with a warning.
    */
   readonly threadRepo?: Pick<ThreadRepository, 'findByExternalId' | 'insert'>;
+  readonly messageRepo?: Pick<MessageRepository, 'findByThread'>;
+  readonly runRepo?: Pick<RunRepository, 'findByThread'>;
+  readonly isPersonaLoaded?: (name: string) => boolean;
+  readonly auditLogger?: Pick<AuditLogger, 'logTerminalPersonaSelection'>;
 }
 
 /** Durable logical channel identity used by browservoice threads. */
@@ -198,22 +206,8 @@ export function registerChannels(
   };
 
   for (const channelConfig of config.channels.filter((channel) => channel.enabled)) {
-    const connector = createConnector(
-      channelConfig.type,
-      channelConfig.name,
-      channelConfig.config,
-      logger,
-      imageSettings,
-    );
-    if (connector === null) {
-      logger.warn(
-        { channelName: channelConfig.name, channelType: channelConfig.type },
-        'channel-setup: unknown connector type; skipping',
-      );
-      continue;
-    }
-
-    // Ensure the channel exists in the database.
+    // Ensure the channel exists in the database first: terminal persona
+    // selection resolves against this channel row before `auth_ok`.
     const existing = channelRepo.findByName(channelConfig.name);
     let channelId: string;
     if (existing.isOk() && existing.value !== null) {
@@ -228,6 +222,45 @@ export function registerChannels(
         credentials_ref: null,
         enabled: 1,
       });
+    }
+
+    let terminalOptions: Parameters<typeof createConnector>[5] | undefined;
+    if (channelConfig.type === 'terminal') {
+      if (deps.threadRepo) {
+        terminalOptions = {
+          resolvePersona: createTerminalPersonaResolver({
+            channelId,
+            personaRepo,
+            bindingRepo,
+            threadRepo: deps.threadRepo,
+            ...(deps.messageRepo ? { messageRepo: deps.messageRepo } : {}),
+            ...(deps.runRepo ? { runRepo: deps.runRepo } : {}),
+            ...(deps.isPersonaLoaded ? { isPersonaLoaded: deps.isPersonaLoaded } : {}),
+            logger,
+            ...(deps.auditLogger ? { auditLogger: deps.auditLogger } : {}),
+          }),
+        };
+      } else {
+        logger.warn(
+          { channelName: channelConfig.name },
+          'channel-setup: threadRepo absent; terminal --persona selection unavailable',
+        );
+      }
+    }
+    const connector = createConnector(
+      channelConfig.type,
+      channelConfig.name,
+      channelConfig.config,
+      logger,
+      imageSettings,
+      terminalOptions,
+    );
+    if (connector === null) {
+      logger.warn(
+        { channelName: channelConfig.name, channelType: channelConfig.type },
+        'channel-setup: unknown connector type; skipping',
+      );
+      continue;
     }
 
     // Create a default binding to the first persona if none exists.

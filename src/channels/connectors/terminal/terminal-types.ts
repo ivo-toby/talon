@@ -4,6 +4,8 @@
  * Defines the config shape and WebSocket wire protocol messages.
  */
 
+import type { Result } from '../../../core/types/result.js';
+
 // ---------------------------------------------------------------------------
 // Config
 // ---------------------------------------------------------------------------
@@ -26,7 +28,7 @@ export interface AuthMessage {
   type: 'auth';
   token: string;
   clientId: string;
-  /** Optional persona override — changes channel→persona binding on connect. */
+  /** Optional persona override — resolved server-side before `auth_ok`. */
   persona?: string;
 }
 
@@ -43,7 +45,21 @@ export type ClientMessage = AuthMessage | TextMessage;
 
 export interface AuthOkMessage {
   type: 'auth_ok';
+  /** Persona the server bound this client to, when `--persona` was requested. */
+  persona?: string;
 }
+
+/**
+ * Decides a `--persona` request before `auth_ok` is sent. Returns the
+ * confirmed persona name, or an error message for an `auth_error`.
+ * The connector never writes to the database itself; the injected
+ * resolver owns that.
+ */
+// Synchronous: the connector attaches its message listener immediately
+export type TerminalPersonaResolver = (
+  clientId: string,
+  persona: string,
+) => Result<string, string>;
 
 export interface AuthErrorMessage {
   type: 'auth_error';

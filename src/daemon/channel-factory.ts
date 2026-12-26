@@ -20,6 +20,7 @@ import { WhatsAppBaileysConnector } from '../channels/connectors/whatsapp-bailey
 import { EmailConnector } from '../channels/connectors/email/email-connector.js';
 import type { EmailConfig } from '../channels/connectors/email/email-types.js';
 import { TerminalConnector } from '../channels/connectors/terminal/terminal-connector.js';
+import type { TerminalConnectorOptions } from '../channels/connectors/terminal/terminal-connector.js';
 import type { TerminalConfig } from '../channels/connectors/terminal/terminal-types.js';
 
 /**
@@ -48,6 +49,7 @@ export function createConnector(
   config: Record<string, unknown>,
   logger: pino.Logger,
   imageSettings?: ConnectorImageSettings,
+  terminalOptions?: TerminalConnectorOptions,
 ): ChannelConnector | null {
   switch (type) {
     case 'telegram':
@@ -73,7 +75,7 @@ export function createConnector(
     case 'email':
       return new EmailConnector(config as unknown as EmailConfig, name, logger, { imageSettings });
     case 'terminal':
-      return new TerminalConnector(config as unknown as TerminalConfig, name, logger);
+      return new TerminalConnector(config as unknown as TerminalConfig, name, logger, terminalOptions);
     default:
       return null;
   }

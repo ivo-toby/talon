@@ -16,6 +16,8 @@ host as the daemon's Unix user. The thread workspace is their *starting*
 directory, not a boundary, so they can reach other threads' workspaces, the
 SQLite database, channel auth state and `.env`.
 
+**Terminal token = persona choice.** `talonctl chat --persona <name>` lets anyone holding the terminal token pick any persona, including one with `nativeTools: true`, for a `--client-id`. Treat the terminal token like a credential for every persona it can name, not just the channel default. The selection is audit-logged (`terminal.persona`); the token never is.
+
 They are **off by default**. A persona only gets them with an explicit
 `nativeTools: true`, which you should reserve for personas that need a host
 shell and that only you or other trusted people talk to:

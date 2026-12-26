@@ -822,6 +822,14 @@ export class TalondDaemon {
       personaRepo: this.ctx.repos.persona,
       messagePipeline: this.ctx.messagePipeline,
       logger: this.logger,
+      threadRepo: this.ctx.repos.thread,
+      messageRepo: this.ctx.repos.message,
+      runRepo: this.ctx.repos.run,
+      isPersonaLoaded: (name) => {
+        const result = this.ctx!.personaLoader.getByName(name);
+        return result.isOk() && result.value !== undefined;
+      },
+      auditLogger: this.ctx.auditLogger,
     });
     if (newConfig.voice?.enabled && this.ctx.voiceSessionService) {
       const voiceConnector = registerVoiceConnector(

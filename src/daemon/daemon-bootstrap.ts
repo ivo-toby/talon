@@ -1345,6 +1345,13 @@ export async function bootstrap(
     messagePipeline,
     logger,
     threadRepo: repos.thread,
+    messageRepo: repos.message,
+    runRepo: repos.run,
+    isPersonaLoaded: (name) => {
+      const result = personaLoader.getByName(name);
+      return result.isOk() && result.value !== undefined;
+    },
+    auditLogger,
   });
   if (voiceSessionService && voiceChannelId) {
     const voiceConnector = registerVoiceConnector({
